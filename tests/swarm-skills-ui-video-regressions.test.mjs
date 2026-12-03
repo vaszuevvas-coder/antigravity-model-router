@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -6,20 +7,6 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
-import {
-  buildFfmpegMixArgs,
-  resolveCueAudioAsset,
-} from '../skills/programmatic-video-studio/scripts/compose-video-sfx.mjs';
-import {
-  captureHtmlTimelineSnapshots,
-  lintVideoCompositionContent,
-  lintVideoCompositionPath,
-} from '../skills/programmatic-video-studio/scripts/lint-video-composition.mjs';
-import {
-  buildSyncedMotionSfxCues,
-  computeCameraTransform,
-  generateMotionScaffoldHtml,
-} from '../skills/programmatic-video-studio/scripts/motion-rig-kit.mjs';
 import {
   auditUiContent,
   auditUiViewports,
@@ -36,6 +23,8 @@ import {
   readResponseBufferLimited,
   readResponseJsonLimited,
 } from '../skills/ui-ux-design-system/scripts/fetch-web-refs.mjs';
+
+registerSuiteLifecycle(test);
 
 const REPO_ROOT = process.cwd();
 
@@ -62,203 +51,6 @@ function runCli(scriptRelPath, args = [], opts = {}) {
     };
   }
 }
-
-// ---------------------------------------------------------------------------
-// 1. compose-video-sfx.mjs (AUD-293, AUD-292)
-// ---------------------------------------------------------------------------
-test('AUD-293 & AUD-292: resolveCueAudioAsset rejects directory/non-string cue.file; buildFfmpegMixArgs sets -ar 48000 on video-mux AAC', () => {
-  const tmp = mkTmpDir('swarm-sfx-');
-  try {
-    const dirRes = resolveCueAudioAsset(
-      { kind: 'click', timeSec: 0.5, file: tmp },
-      { outDir: tmp, preferEarshot: false }
-    );
-    assert.equal(dirRes.ok, true);
-    assert.notEqual(dirRes.engine, 'local_file', 'directory path must not be treated as local_file');
-    assert.equal(fs.statSync(dirRes.filePath).isFile(), true);
-
-    const nonStrRes = resolveCueAudioAsset(
-      { kind: 'pop', timeSec: 1.0, file: 12345 },
-      { outDir: tmp, preferEarshot: false }
-    );
-    assert.equal(nonStrRes.ok, true);
-    assert.notEqual(nonStrRes.engine, 'local_file');
-
-    const mux = buildFfmpegMixArgs({
-      videoPath: 'in.mp4',
-      outputVideoPath: 'out.mp4',
-      cueFiles: [{ filePath: dirRes.filePath, timeSec: 0.5 }],
-    });
-    assert.equal(mux.ok, true);
-    const arIdx = mux.args.indexOf('-ar');
-    assert.notEqual(arIdx, -1, 'video-mux AAC branch must include -ar');
-    assert.equal(mux.args[arIdx + 1], '48000', 'video-mux AAC branch must resample loudnorm output to 48000 Hz');
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
-});
-
-// ---------------------------------------------------------------------------
-// 2. lint-video-composition.mjs (AUD-226, AUD-772, AUD-225, AUD-421, AUD-422, AUD-423)
-// ---------------------------------------------------------------------------
-test('AUD-226 & AUD-772: JSX self-closing /> comment stripping and string-aware interpolate() paren scanner', () => {
-  const jsxWithComment = `
-import { AbsoluteFill, Sequence, interpolate, useCurrentFrame } from 'remotion';
-export const Demo = () => {
-  const frame = useCurrentFrame();
-  const op = interpolate(frame, [0, 30], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
-  const label = interpolate(frame, [0, 10], [0, 1], { easing: (t) => (")") ? t : t, extrapolateRight: 'clamp' });
-  return (
-    <AbsoluteFill style={{ opacity: op }}>
-      <Sequence from={0} /> // Math.random() should be stripped
-      <Sequence from={10} /> /* Math.random() block comment should be stripped */
-    </AbsoluteFill>
-  );
-};
-`;
-  const report = lintVideoCompositionContent(jsxWithComment, 'Demo.tsx');
-  assert.equal(report.mode, 'remotion');
-  assert.equal(
-    report.findings.some((f) => f.ruleId === 'nondeterministic-random'),
-    false,
-    'Comments after JSX self-closing /> must be stripped without triggering false-positive Math.random()'
-  );
-  assert.equal(
-    report.findings.some((f) => f.ruleId === 'remotion-unclamped-interpolate'),
-    false,
-    'Parentheses inside string literals inside interpolate() must not truncate paren scanning'
-  );
-});
-
-test('AUD-225, AUD-421, AUD-422, AUD-423: truncation reporting, directory/null guards, and snapshot failure status', () => {
-  const tmp = mkTmpDir('swarm-lint-');
-  try {
-    // AUD-422 & AUD-225: directory named demo.html, null options, undefined htmlPath
-    const dirNamedHtml = path.join(tmp, 'demo.html');
-    fs.mkdirSync(dirNamedHtml);
-    assert.deepEqual(captureHtmlTimelineSnapshots(dirNamedHtml, null), {
-      ok: false,
-      error: 'html_not_found',
-      snapshots: [],
-    });
-    assert.deepEqual(captureHtmlTimelineSnapshots(undefined, {}), {
-      ok: false,
-      error: 'html_not_found',
-      snapshots: [],
-    });
-    assert.deepEqual(captureHtmlTimelineSnapshots(null, null), {
-      ok: false,
-      error: 'html_not_found',
-      snapshots: [],
-    });
-    assert.equal(lintVideoCompositionPath(null).ok, false);
-    assert.equal(lintVideoCompositionPath('').error, 'path_not_found');
-
-    // AUD-421: scan truncation warning when maxFiles is exceeded + higher default limit
-    const scanDir = path.join(tmp, 'scan');
-    fs.mkdirSync(scanDir);
-    for (let i = 0; i < 4; i++) {
-      fs.writeFileSync(
-        path.join(scanDir, `comp-${i}.html`),
-        '<!doctype html><html><body><div data-composition-id="c">Hi</div></body></html>',
-        'utf8'
-      );
-    }
-    const capped = lintVideoCompositionPath(scanDir, { maxFiles: 2 });
-    assert.equal(capped.filesScanned, 2);
-    assert.equal(capped.truncated, true);
-    assert.equal(
-      capped.warnings.some((w) => w.ruleId === 'scan-truncated'),
-      true,
-      'must emit scan-truncated warning when maxFiles is reached'
-    );
-
-    // AUD-423 & AUD-225: captureHtmlTimelineSnapshots returns ok:false + errors when browser fails
-    const validHtml = path.join(tmp, 'valid.html');
-    fs.writeFileSync(
-      validHtml,
-      '<!doctype html><html><body><div data-composition-id="demo">OK</div></body></html>',
-      'utf8'
-    );
-    const failedSnap = captureHtmlTimelineSnapshots(validHtml, {
-      timestampsSec: [0, 1],
-      outDir: path.join(tmp, 'snaps'),
-      browserExe: path.join(tmp, 'nonexistent-browser-bin'),
-    });
-    assert.equal(failedSnap.ok, false);
-    assert.equal(failedSnap.snapshots.length, 0);
-    assert.ok(Array.isArray(failedSnap.errors) && failedSnap.errors.length === 2);
-
-    // Verify CLI source exits non-zero when snapRes && !snapRes.ok (AUD-423)
-    const cliSrc = fs.readFileSync(
-      path.resolve(REPO_ROOT, 'skills/programmatic-video-studio/scripts/lint-video-composition.mjs'),
-      'utf8'
-    );
-    assert.match(cliSrc, /hasSnapshotFailures\s*=\s*Boolean\(snapRes\s*&&\s*!snapRes\.skipped\s*&&\s*!snapRes\.ok\)/);
-    assert.match(cliSrc, /\[SNAPSHOT ERROR\]/);
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
-});
-
-// ---------------------------------------------------------------------------
-// 3. motion-rig-kit.mjs (AUD-434, AUD-432, AUD-431, AUD-433)
-// ---------------------------------------------------------------------------
-test('AUD-434, AUD-432, AUD-431, AUD-433: camera defaults, prototype-safe SFX map, script src control-char filter, duration scaling', () => {
-  // AUD-434
-  const camZero = computeCameraTransform({ stageWidth: 0, stageHeight: 0, zoom: 1.5 });
-  assert.equal(Number.isFinite(camZero.tx), true);
-  assert.equal(Number.isFinite(camZero.ty), true);
-  assert.equal(camZero.cssTransform.includes('NaN'), false);
-  assert.equal(camZero.hudTarget.x, 960);
-  assert.equal(camZero.hudTarget.y, 540);
-
-  const camBad = computeCameraTransform({ stageWidth: 'bad', stageHeight: 'bad', zoom: 1.2 });
-  assert.equal(camBad.cssTransform.includes('NaN'), false);
-  assert.equal(camBad.hudTarget.x, 960);
-  assert.equal(camBad.hudTarget.y, 540);
-
-  // AUD-432
-  const cues = buildSyncedMotionSfxCues([
-    { type: 'constructor', timeSec: 0.5, x: '' },
-    { type: '__proto__', timeSec: 1.2, x: null },
-  ]);
-  assert.equal(cues.length, 2);
-  for (const c of cues) {
-    assert.equal(c.kind, 'click');
-    assert.equal(Number.isFinite(c.gain), true);
-    assert.equal(c.pan, 0, 'empty/null x must default to stage center (pan=0)');
-  }
-
-  // AUD-431
-  const ctrlBypass = generateMotionScaffoldHtml({
-    gsapSrc: '\x01data:text/javascript,alert(1)',
-  });
-  assert.equal(ctrlBypass.html.includes('<script src='), false, 'leading C0 control char must be blocked');
-
-  const tabBypass = generateMotionScaffoldHtml({
-    gsapSrc: 'da\tta:text/javascript,alert(1)',
-  });
-  assert.equal(tabBypass.html.includes('<script src='), false, 'embedded tab in data: URI must be blocked');
-
-  const validGsap = generateMotionScaffoldHtml({
-    gsapSrc: 'https://cdn.example/gsap.min.js',
-  });
-  assert.equal(validGsap.html.includes('<script src="https://cdn.example/gsap.min.js"></script>'), true);
-
-  // AUD-433
-  const shortComp = generateMotionScaffoldHtml({ durationSec: 3.0 });
-  assert.equal(shortComp.durationSec, 3.0);
-  assert.ok(shortComp.sfxCues.length > 0);
-  for (const cue of shortComp.sfxCues) {
-    assert.ok(cue.timeSec >= 0 && cue.timeSec <= 3.0, `short duration cue ${cue.timeSec} must be <= 3.0`);
-  }
-  assert.match(shortComp.html, /\(realT\s*\/\s*CFG\.durationSec\)\s*\*\s*6\.0/);
-
-  const longComp = generateMotionScaffoldHtml({ durationSec: 12.0 });
-  const maxLongCue = Math.max(...longComp.sfxCues.map((c) => c.timeSec));
-  assert.ok(maxLongCue > 6.0 && maxLongCue <= 12.0, `long duration cues should scale past 6s (got max=${maxLongCue})`);
-});
 
 // ---------------------------------------------------------------------------
 // 4. audit-ui.mjs (AUD-231, AUD-232, AUD-233, AUD-230)

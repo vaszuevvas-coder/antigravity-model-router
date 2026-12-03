@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import { fileURLToPath } from 'node:url';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -30,19 +31,14 @@ import {
   searchOpenMedia,
 } from '../skills/ui-ux-design-system/scripts/fetch-open-media.mjs';
 import {
-  analyzeWavBufferAcousticMetrics,
-  buildFfmpegMixArgs,
-  extractTimelineAudioCues,
-  resolveCueAudioAsset,
-  synthesizeProceduralWavBuffer,
-} from '../skills/programmatic-video-studio/scripts/compose-video-sfx.mjs';
-import {
   diffInteractiveSnapshots,
   extractCompactInteractiveRefTree,
   runWebappDogfoodAudit,
 } from '../skills/deep-stress-auditor/scripts/run-webapp-dogfood.mjs';
 import { detectShallowPassThroughModule } from '../skills/deep-stress-auditor/scripts/lib/graph-and-contracts.mjs';
 import { assessDiffSurgicalDiscipline } from '../core/completion-gates.mjs';
+
+registerSuiteLifecycle(test);
 
 test('Wave 1: Grill-Me state schema, directives, curated skill presets & rebuilt Panel UI controls', () => {
   assert.equal(DEFAULT_STATE.grillMode, 'auto');
@@ -154,72 +150,6 @@ test('Wave 2: UI second-gen anti-slop checks & Openverse zero-LLM media fetcher'
   });
   assert.equal(mockRes.ok, true);
   assert.equal(mockRes.items.length, 1);
-});
-
-test('Wave 3: Video & game SFX extraction, pure-Node PCM WAV synthesis & acoustic critique', () => {
-  const hfSource = `
-    <div id="hero" data-start="0.5" data-sfx="whoosh"></div>
-    <script>
-      const tl = gsap.timeline({ paused: true });
-      tl.fromTo('#card', { opacity: 0, y: 20 }, { opacity: 1, y: 0, duration: 0.4 }, 1.25);
-    </script>
-  `;
-  const hfParsed = extractTimelineAudioCues(hfSource, 'promo.html');
-  assert.equal(hfParsed.cues.length >= 2, true);
-  assert.equal(hfParsed.cues[0].kind, 'whoosh');
-  assert.equal(hfParsed.cues[0].timeSec, 0.5);
-
-  const remotionSource = `
-    const fps = 60;
-    <Sequence from={90} name="success badge" />
-  `;
-  const remParsed = extractTimelineAudioCues(remotionSource, 'Demo.tsx');
-  assert.equal(remParsed.fps, 60);
-  assert.equal(remParsed.cues[0].timeSec, 1.5);
-  assert.equal(remParsed.cues[0].kind, 'success');
-
-  for (const kind of ['click', 'whoosh', 'chime', 'success']) {
-    const wav = synthesizeProceduralWavBuffer(kind);
-    assert.equal(wav.toString('ascii', 0, 4), 'RIFF');
-    assert.equal(wav.toString('ascii', 8, 12), 'WAVE');
-    const metrics = analyzeWavBufferAcousticMetrics(wav);
-    assert.equal(metrics.ok, true, `${kind} WAV critique failed: ${JSON.stringify(metrics)}`);
-    assert.equal(metrics.clippingSamples, 0);
-    assert.ok(metrics.peakDb <= -2.5 && metrics.peakDb >= -4.0);
-  }
-
-  // Silent WAV buffer should fail acoustic critique
-  const silentWav = Buffer.alloc(44 + 4800 * 2);
-  silentWav.write('RIFF', 0, 'ascii');
-  silentWav.writeUInt32LE(36 + 4800 * 2, 4);
-  silentWav.write('WAVEfmt ', 8, 'ascii');
-  silentWav.writeUInt32LE(16, 16);
-  silentWav.writeUInt16LE(1, 20);
-  silentWav.writeUInt16LE(1, 22);
-  silentWav.writeUInt32LE(48000, 24);
-  silentWav.writeUInt32LE(96000, 28);
-  silentWav.writeUInt16LE(2, 32);
-  silentWav.writeUInt16LE(16, 34);
-  silentWav.write('data', 36, 'ascii');
-  silentWav.writeUInt32LE(4800 * 2, 40);
-  const silentCritique = analyzeWavBufferAcousticMetrics(silentWav);
-  assert.equal(silentCritique.ok, false);
-  assert.ok(silentCritique.issues.includes('too_quiet_or_silent'));
-
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sfx-test-'));
-  try {
-    const resolved = resolveCueAudioAsset({ timeSec: 0.4, kind: 'pop', label: 'pop_card' }, { outDir: tmpDir, preferEarshot: false });
-    assert.equal(resolved.ok, true);
-    assert.equal(resolved.engine, 'builtin_pcm_synth');
-    assert.equal(fs.existsSync(resolved.filePath), true);
-
-    const mix = buildFfmpegMixArgs({ videoPath: 'demo.mp4', cueFiles: [resolved], outputVideoPath: 'out.mp4', targetLufs: -16 });
-    assert.equal(mix.ok, true);
-    assert.ok(mix.args.join(' ').includes('adelay=400|400'));
-    assert.ok(mix.args.join(' ').includes('loudnorm=I=-16'));
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
 });
 
 test('Wave 4: Dogfood QA @eN refs & delta, Ousterhout shallow detector & Karpathy surgical guard', async () => {

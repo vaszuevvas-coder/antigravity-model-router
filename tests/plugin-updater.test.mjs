@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -21,6 +22,8 @@ import {
   resolveSafeInstallTarget,
   validateExtractedTreeSafe,
 } from '../core/plugin-updater.mjs';
+
+registerSuiteLifecycle(test);
 
 function makeTmpDir(prefix = 'amr-updater-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -516,7 +519,7 @@ test('7. Transport fallback hooks (fallbackHttpFn & fallbackDownloadFn) recover 
     assert.equal(applyRes.targetVersion, '4.0.1');
     assert.equal(downloadFallbackCalls, 1);
   } finally {
-    fs.rmSync(installedRoot, { recursive: true, force: true });
+    fs.rmSync(installedRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   }
 });
 

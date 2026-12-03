@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -9,6 +10,8 @@ import { parseAuditCliArgs, runStressAudit } from '../skills/deep-stress-auditor
 import { auditFileItem } from '../skills/deep-stress-auditor/scripts/lib/file-worker-tasks.mjs';
 import { parseAllowList } from '../skills/deep-stress-auditor/scripts/lib/deslop-lint.mjs';
 import { inspectBufferEncoding } from '../skills/deep-stress-auditor/scripts/lib/stack-detector.mjs';
+
+registerSuiteLifecycle(test);
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 

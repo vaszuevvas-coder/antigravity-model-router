@@ -136,23 +136,6 @@ export function recommendProjectSetup(opts = {}) {
     (nonDocUiFiles.length >= 2 && (backendFilesCount < 50 || nonDocUiFiles.length * 10 >= files.length)) ||
     (traitSet.has('browser') && nonDocUiFiles.length >= 1 && backendFilesCount < 40);
 
-  const hasProgrammaticVideo =
-    deps.has('remotion') ||
-    deps.has('@remotion/cli') ||
-    deps.has('hyperframes') ||
-    (deps.has('gsap') && files.filter((f) => /\.(?:html?|tsx?|jsx?|mjs)$/i.test(f.relPath || '')).slice(0, 20).some((f) => /data-composition-id|window\.__timelines|useCurrentFrame/i.test(readTextSafe(f.file, 32_000))));
-
-  const hasShaderOrVfx = files.some((f) => /\.(?:glsl|frag|vert|isf|ofx)$/i.test(f.relPath || '')) ||
-    (langSet.has('c_cpp') && files.filter((f) => /\.(?:c|cpp|h|hpp)$/i.test(f.relPath || '')).slice(0, 12).some((f) => /OfxActionLoad/i.test(readTextSafe(f.file, 32_000)))) ||
-    files.filter((f) => /gamestate_integration/i.test(f.relPath || '')).slice(0, 4).some((f) => /gamestate_integration/i.test(readTextSafe(f.file, 16_000)));
-
-  const hasGameSignals =
-    deps.has('phaser') ||
-    deps.has('three') ||
-    deps.has('pixi.js') ||
-    deps.has('babylonjs') ||
-    existsSync(join(absRoot, 'project.godot'));
-
   const hasTypedOrSystemsLang =
     langSet.has('typescript') || langSet.has('rust') || langSet.has('go') || langSet.has('c_cpp') || langSet.has('java');
   const hasEnvFiles = files.some((f) => /(?:^|\/)\.env(?:\.|$)/i.test(f.relPath || '')) || existsSync(join(absRoot, '.env'));
@@ -197,25 +180,11 @@ export function recommendProjectSetup(opts = {}) {
       'Web UI/CSS/JSX detected — DESIGN.md tokens, palette matrix, and audit-ui checks are recommended.'
     );
   }
-  if (hasProgrammaticVideo) {
+  if (deps.has('playwright') || deps.has('@playwright/test')) {
     addSkill(
-      'programmatic-video-studio',
-      'Обнаружены зависимости или композиции Remotion/HyperFrames/GSAP.',
-      'Remotion/HyperFrames/GSAP dependencies or compositions detected.'
-    );
-  }
-  if (hasShaderOrVfx) {
-    addSkill(
-      'vj-video-fx-studio',
-      'Обнаружены шейдеры GLSL/ISF или плагины OpenFX/GSI.',
-      'GLSL/ISF shaders or OpenFX/GSI plugins detected.'
-    );
-  }
-  if (hasGameSignals) {
-    addSkill(
-      'game-systems-architect',
-      'Обнаружен игровой движок/сцена (Phaser/Three/Pixi/Godot).',
-      'Game engine/scene dependencies detected (Phaser/Three/Pixi/Godot).'
+      'playwright-cli',
+      'Обнаружен Playwright — доступен CLI-запуск браузерных E2E-тестов и сетевых моков.',
+      'Playwright detected — CLI-driven browser E2E testing and route mocking are available.'
     );
   }
   if (stack.totalFiles >= 12) {

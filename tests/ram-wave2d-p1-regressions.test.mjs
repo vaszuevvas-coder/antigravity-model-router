@@ -173,8 +173,7 @@ test('AUD-447: searchWorkspaceSemantic snapshots ws.files and skips background r
     ramVectorCache.clear();
     if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
     else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
-    server.closeAllConnections?.();
-    await new Promise((resolve) => server.close(resolve));
+    await new Promise((resolve) => { server.close(resolve); server.closeAllConnections?.(); });
     safeRmDir(wsDir);
     safeRmDir(stateDir);
   }

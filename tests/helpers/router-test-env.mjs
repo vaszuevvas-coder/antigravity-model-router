@@ -77,6 +77,32 @@ export function makeTempDir(prefix = 'amr-test-') {
   return dir;
 }
 
+export async function closeServerSafely(server, timeoutMs = 2000) {
+  if (!server || typeof server.close !== 'function') return;
+  if (server.listening === false) {
+    try { server.closeAllConnections?.(); } catch {}
+    return;
+  }
+  await new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(done, Math.max(100, Number(timeoutMs) || 2000));
+    timer.unref?.();
+    try {
+      server.close(done);
+      server.closeIdleConnections?.();
+      server.closeAllConnections?.();
+    } catch {
+      done();
+    }
+  });
+}
+
 export function registerSuiteLifecycle(testRunner, { cleanupFns = [] } = {}) {
   testRunner.after(async () => {
     for (const fn of cleanupFns) {

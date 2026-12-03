@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -18,6 +19,8 @@ import {
   loadState,
   startSidecarPanel,
 } from '../sidecars/panel/server.mjs';
+
+registerSuiteLifecycle(test);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -1149,7 +1152,7 @@ test('Real Headless Chromium/Edge CDP: narrow 320x700 panel layout, scroll, coll
     });
     const phase2LayoutAudit = await cdp.evaluate(async () => {
       const cw = document.documentElement.clientWidth;
-      const tabs = ['cockpit', 'behavior', 'economy', 'hardware', 'bugs', 'memory', 'settings'];
+      const tabs = ['tasks', 'cockpit', 'behavior', 'economy', 'hardware', 'bugs', 'memory', 'settings'];
       const tabMetrics = [];
       for (const t of tabs) {
         const btn = document.getElementById('fullTabBtn-' + t);
@@ -1163,15 +1166,22 @@ test('Real Headless Chromium/Edge CDP: narrow 320x700 panel layout, scroll, coll
         });
       }
       const railRect = document.getElementById('fullTabsBar')?.getBoundingClientRect() || null;
+      const hwPillsInHeaderTop = Boolean(document.querySelector('.lg-header-top #hwLiveHeaderPills'));
       const progressParentId = document.getElementById('agLiveProgressWrap')?.parentElement?.id || '';
-      const guardParentId = document.getElementById('fullGuardRailWrap')?.parentElement?.id || '';
+      const guardEl = document.getElementById('fullGuardRailWrap');
+      const guardInWindowBody = Boolean(guardEl && guardEl.parentElement && guardEl.parentElement.classList.contains('window-body'));
+      const guardTabPanel = guardEl ? guardEl.getAttribute('data-tab-panel') : '';
+      const guardInStickyHud = Boolean(guardEl && guardEl.closest('#lgStickyHud'));
       const presetParentId = document.getElementById('unifiedPresetBar')?.parentElement?.id || '';
       const guardDragHandle = Boolean(document.querySelector('#fullGuardRailWrap [data-role="drag-handle"]'));
       const presetDragHandle = Boolean(document.querySelector('#unifiedPresetBar [data-role="drag-handle"]'));
-      return { cw, tabMetrics, railRight: railRect ? railRect.right : 0, progressParentId, guardParentId, presetParentId, guardDragHandle, presetDragHandle };
+      return { cw, tabMetrics, railRight: railRect ? railRect.right : 0, hwPillsInHeaderTop, progressParentId, guardInWindowBody, guardTabPanel, guardInStickyHud, presetParentId, guardDragHandle, presetDragHandle };
     });
+    assert.equal(phase2LayoutAudit.hwPillsInHeaderTop, true, '#hwLiveHeaderPills must be inline inside .lg-header-top');
     assert.equal(phase2LayoutAudit.progressParentId, 'lgStickyHud', '#agLiveProgressWrap must be embedded in #lgStickyHud');
-    assert.equal(phase2LayoutAudit.guardParentId, 'lgStickyHud', '#fullGuardRailWrap must be pinned in #lgStickyHud');
+    assert.equal(phase2LayoutAudit.guardInWindowBody, true, '#fullGuardRailWrap must be housed inside .window-body');
+    assert.equal(phase2LayoutAudit.guardTabPanel, 'bugs', '#fullGuardRailWrap must belong to Bugs tab (data-tab-panel="bugs")');
+    assert.equal(phase2LayoutAudit.guardInStickyHud, false, '#fullGuardRailWrap must NOT be inside #lgStickyHud');
     assert.equal(phase2LayoutAudit.presetParentId, 'fullTabsBar', '#unifiedPresetBar must be pinned in #fullTabsBar');
     assert.equal(phase2LayoutAudit.guardDragHandle, false, '#fullGuardRailWrap must NOT have drag handle when pinned');
     assert.equal(phase2LayoutAudit.presetDragHandle, false, '#unifiedPresetBar must NOT have drag handle when pinned');
@@ -1262,7 +1272,7 @@ test('Real Headless Chromium/Edge CDP: narrow 320x700 panel layout, scroll, coll
       assert.equal(r.guardCardBorderTop, '0px', `Embedded category rubrics must have 0px border at scale=${r.scaleVal}`);
       assert.equal(r.windowScrollY, 0, `Outer window must stay fixed (scrollY=0) at scale=${r.scaleVal}, got ${r.windowScrollY}`);
       assert.ok(r.bodyScrollTop > 100, `Expected .window-body to scroll at scale=${r.scaleVal}, got scrollTop=${r.bodyScrollTop}`);
-      assert.ok(r.hudHeight > 120, `Expected compact multi-chat sticky HUD (>120px) with 2 active chats at scale=${r.scaleVal}, got ${r.hudHeight}`);
+      assert.ok(r.hudHeight >= 36 && r.hudHeight <= 150, `Expected ultra-compact sticky HUD (36..150px) with 2 active chats in 1-row ticker at scale=${r.scaleVal}, got ${r.hudHeight}`);
       assert.equal(r.hudTopAfter, r.hudTopBefore, `HUD must not shift vertically on scroll at scale=${r.scaleVal}`);
       assert.equal(r.railTop, r.railTopBefore, `Left rail must not shift vertically on scroll at scale=${r.scaleVal}`);
       assert.ok(r.shellBottom <= r.innerHeight + 2, `Fixed .lg-shell overflowed viewport bottom at scale=${r.scaleVal}: ${r.shellBottom} > ${r.innerHeight}`);

@@ -450,8 +450,7 @@ test('Contour 1C — Multi-Context & Bilingual/Adversarial RAM Query Matrix + Mu
     assert.deepEqual(csr.intersectTerms(['ram', 'arena']), ['b.mjs']);
   } finally {
     try { await lspBridge.shutdownAll(); } catch {}
-    server.closeAllConnections?.();
-    await new Promise((r) => server.close(r));
+    await new Promise((r) => { server.close(r); server.closeAllConnections?.(); });
     ram.close();
     safeRmDir(wsAlpha);
     safeRmDir(wsBeta);
@@ -617,8 +616,7 @@ test('Contour 2B — Int8 MRL Coarse-to-Fine Vector Search (>96 chunks), Concurr
     assert.equal(chatNetworkHits, hitsBeforeOom + 1, 'OOM fault injection must reach POST /api/chat');
     assert.match(String(oomRes.error || ''), /500|VRAM OOM/i);
   } finally {
-    mockOllamaServer.closeAllConnections?.();
-    await new Promise((r) => mockOllamaServer.close(r));
+    await new Promise((r) => { mockOllamaServer.close(r); mockOllamaServer.closeAllConnections?.(); });
   }
 
   // 3. UTF-16LE / UTF-16BE / Binary NUL guard & secret redaction in distillLocalFile
@@ -1259,10 +1257,8 @@ test('AUD-095..097: hardware-profiler mock GPU cache isolation, locked syncMcpRa
     assert.ok((performance.now() - tDrip) < 1500, 'Slow-drip HTTP stream must hit hard deadline instead of hanging');
   } finally {
     for (const iv of dripTimers) clearInterval(iv);
-    prematureSrv.closeAllConnections?.();
-    await new Promise((r) => prematureSrv.close(r));
-    dripSrv.closeAllConnections?.();
-    await new Promise((r) => dripSrv.close(r));
+    await new Promise((r) => { prematureSrv.close(r); prematureSrv.closeAllConnections?.(); });
+    await new Promise((r) => { dripSrv.close(r); dripSrv.closeAllConnections?.(); });
   }
 });
 

@@ -33,7 +33,6 @@ import { auditSkill } from '../skills/skill-architect/scripts/audit-skill.mjs';
 import { formatUxBrief, queryUxMatrix } from '../skills/ui-ux-design-system/scripts/query-ux-matrix.mjs';
 import { auditUiContent, computeWcagContrastRatio } from '../skills/ui-ux-design-system/scripts/audit-ui.mjs';
 import { extractDesignTokensFromWorkspace, generateDesignMdFromCode } from '../skills/ui-ux-design-system/scripts/extract-design-md.mjs';
-import { lintVideoCompositionContent } from '../skills/programmatic-video-studio/scripts/lint-video-composition.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -112,7 +111,7 @@ test('2. Wave 3.1: claude-code-setup Doctor recommender, CLI & /api/setup-recomm
     assert.equal(rec.recommendedToggles.uiDesignPreviewGate, true);
     assert.equal(rec.recommendedToggles.configProtection, true);
     assert.ok(rec.recommendedLocalSkills.some((s) => s.slug === 'ui-ux-design-system'));
-    assert.ok(rec.recommendedLocalSkills.some((s) => s.slug === 'programmatic-video-studio'));
+    assert.ok(rec.recommendedLocalSkills.some((s) => s.slug === 'playwright-cli'));
     assert.ok(rec.projectHygieneSuggestions.some((h) => h.kind === 'agentignore'));
     assert.ok(rec.projectHygieneSuggestions.some((h) => h.kind === 'design_md'));
     assert.ok(rec.externalIntegrations.some((e) => e.id === 'playwright'));
@@ -365,67 +364,6 @@ test('3. Wave 3.2: find-skills Bridge with offline fallback, quarantine AgentShi
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
-
-test('4. Wave 3.3: programmatic-video-studio (HyperFrames + Remotion linter & 100/100 skill audit)', () => {
-  const skillAudit = auditSkill('programmatic-video-studio', { skillsRoot: path.join(ROOT_DIR, 'skills') });
-  assert.equal(skillAudit.ok, true);
-  assert.equal(skillAudit.score, 100);
-  assert.equal(skillAudit.grade, 'A');
-  assert.equal(skillAudit.triggerEval.recall, 1);
-
-  const badHyperFrames = `
-    <div id="root"><h1 id="t">Hi</h1></div>
-    <script>
-      const tl = gsap.timeline();
-      tl.to('#t', { opacity: Math.random() });
-    </script>
-  `;
-  const badHfRes = lintVideoCompositionContent(badHyperFrames, 'promo.html');
-  assert.equal(badHfRes.ok, false);
-  assert.equal(badHfRes.mode, 'hyperframes');
-  assert.ok(badHfRes.findings.some((f) => f.ruleId === 'hyperframes-unpaused-timeline'));
-  assert.ok(badHfRes.findings.some((f) => f.ruleId === 'hyperframes-missing-registry'));
-  assert.ok(badHfRes.findings.some((f) => f.ruleId === 'nondeterministic-random'));
-
-  const goodHyperFrames = `
-    <div id="root" data-composition-id="launch" data-duration="3">
-      <h1 id="t">Launch</h1>
-    </div>
-    <script>
-      const tl = gsap.timeline({ paused: true });
-      tl.fromTo('#t', { opacity: 0, y: 20 }, { opacity: 1, y: 0, duration: 0.6 }, 0);
-      window.__timelines = window.__timelines || {};
-      window.__timelines.launch = tl;
-    </script>
-  `;
-  const goodHfRes = lintVideoCompositionContent(goodHyperFrames, 'launch.html');
-  assert.equal(goodHfRes.ok, true);
-  assert.equal(goodHfRes.findings.length, 0);
-
-  const badRemotion = `
-    import { useCurrentFrame } from 'remotion';
-    export const Demo = () => {
-      const f = useCurrentFrame();
-      requestAnimationFrame(() => {});
-      return <div style={{ transition: 'opacity 0.3s' }}>{f}</div>;
-    };
-  `;
-  const badRemRes = lintVideoCompositionContent(badRemotion, 'Demo.tsx');
-  assert.equal(badRemRes.ok, false);
-  assert.equal(badRemRes.mode, 'remotion');
-  assert.ok(badRemRes.findings.some((f) => f.ruleId === 'remotion-css-transition'));
-  assert.ok(badRemRes.findings.some((f) => f.ruleId === 'remotion-async-timer'));
-
-  const goodRemotion = `
-    import { AbsoluteFill, interpolate, useCurrentFrame } from 'remotion';
-    export const Demo = () => {
-      const frame = useCurrentFrame();
-      const opacity = interpolate(frame, [0, 20], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
-      return <AbsoluteFill style={{ opacity }}>Clean</AbsoluteFill>;
-    };
-  `;
-  assert.equal(lintVideoCompositionContent(goodRemotion, 'Clean.tsx').ok, true);
 });
 
 test('5. Wave 3.4: Impeccable extract-design-md.mjs & WCAG Contrast + i18n overflow in audit-ui.mjs', () => {

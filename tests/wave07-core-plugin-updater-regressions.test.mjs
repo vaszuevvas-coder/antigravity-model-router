@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 
 import {
   applyPluginUpdate,
@@ -13,6 +14,8 @@ import {
   restoreRollbackTree,
 } from '../core/plugin-updater.mjs';
 import { atomicWriteJsonSync } from '../core/safe-json.mjs';
+
+registerSuiteLifecycle(test);
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));

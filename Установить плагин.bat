@@ -219,12 +219,15 @@ for /f "delims=0123456789" %%X in ("!_NODE_MAJOR!") do (
   set "_NODE_MAJOR="
   goto :EOF
 )
-if !_NODE_MAJOR! LSS 22 (
+if !_NODE_MAJOR! GEQ 22 (
   endlocal
-  set "_NODE_MAJOR="
-  goto :EOF
+  goto :ACCEPT_NODE_CANDIDATE
 )
 endlocal
+set "_NODE_MAJOR="
+goto :EOF
+
+:ACCEPT_NODE_CANDIDATE
 set "NODE_EXE=%~1"
 set "_NODE_MAJOR="
 goto :EOF

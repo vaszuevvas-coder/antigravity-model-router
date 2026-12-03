@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -27,6 +28,8 @@ import {
   isPathAllowedByWorkflowLease,
   resolveActiveWorkflowWaveLease,
 } from '../core/hook-runner.mjs';
+
+registerSuiteLifecycle(test);
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const LEDGER_CLI = path.join(ROOT_DIR, 'skills', 'deep-stress-auditor', 'scripts', 'audit-ledger.mjs');

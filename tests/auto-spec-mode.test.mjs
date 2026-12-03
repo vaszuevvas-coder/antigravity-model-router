@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,6 +17,8 @@ import {
   ALLOWED_STATE_KEYS,
   sanitizeStatePatch,
 } from '../sidecars/panel/lib/panel-state-skills.mjs';
+
+registerSuiteLifecycle(test);
 
 test('autoSpecMode: state schema, prompt overrides, directive gating & Panel UI sync', () => {
   assert.equal(DEFAULT_STATE.autoSpecMode, 'auto');

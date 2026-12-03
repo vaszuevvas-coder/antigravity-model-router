@@ -663,6 +663,22 @@
             if (typeof btn.setAttribute === 'function') {
               btn.setAttribute('aria-pressed', active ? 'true' : 'false');
             }
+            const checkEl = typeof btn.querySelector === 'function'
+              ? btn.querySelector('.color-preset-check')
+              : null;
+            if (active && !checkEl && typeof document !== 'undefined' && typeof document.createElement === 'function' && typeof btn.appendChild === 'function') {
+              const span = document.createElement('span');
+              span.className = 'color-preset-check';
+              span.setAttribute('aria-hidden', 'true');
+              span.textContent = '✓';
+              btn.appendChild(span);
+            } else if (!active && checkEl) {
+              if (typeof checkEl.remove === 'function') {
+                checkEl.remove();
+              } else if (checkEl.parentNode && typeof checkEl.parentNode.removeChild === 'function') {
+                checkEl.parentNode.removeChild(checkEl);
+              }
+            }
           }
         } else {
           let html = '';
@@ -674,12 +690,15 @@
               '<button type="button" class="win-btn color-preset-chip' + (active ? ' active' : '') + '"' +
               ' data-action="applyPanelColorPreset" data-arg="' + p.id + '"' +
               ' aria-pressed="' + (active ? 'true' : 'false') + '">' +
+              '<span class="color-preset-chip-main">' +
               '<span class="color-preset-dots" aria-hidden="true">' +
               '<i style="background:' + p.dots[0] + '"></i>' +
               '<i style="background:' + p.dots[1] + '"></i>' +
               '<i style="background:' + p.dots[2] + '"></i>' +
               '</span>' +
-              '<span>' + lbl + '</span>' +
+              '<span class="color-preset-name">' + lbl + '</span>' +
+              '</span>' +
+              (active ? '<span class="color-preset-check" aria-hidden="true">✓</span>' : '') +
               '</button>';
           }
           presetsRow.innerHTML = html;
@@ -705,15 +724,25 @@
         if (resetOne) resetOne.disabled = !isCustom;
       }
 
+      const effCard = bucket.cardBg || defaults.cardBg;
+      const effText = bucket.textMain || defaults.textMain;
+      const ratio = panelColorContrastRatio(effText, effCard);
+      const rStr = ratio.toFixed(1) + ':1';
+
+      const wcagBadge = document.getElementById('colorPaletteWcagBadge');
+      if (wcagBadge) {
+        const grade = ratio >= 7 ? 'AAA' : (ratio >= 4.5 ? 'AA' : L('Низкий', 'Low'));
+        wcagBadge.textContent = rStr + ' · ' + grade;
+        wcagBadge.classList.toggle('is-aaa', ratio >= 7);
+        wcagBadge.classList.toggle('is-aa', ratio >= 4.5 && ratio < 7);
+        wcagBadge.classList.toggle('is-low', ratio < 4.5);
+      }
+
       const warnEl = document.getElementById('colorPaletteContrastWarn');
       const warnTxt = document.getElementById('colorPaletteContrastText');
       if (warnEl && warnTxt) {
-        const effCard = bucket.cardBg || defaults.cardBg;
-        const effText = bucket.textMain || defaults.textMain;
-        const ratio = panelColorContrastRatio(effText, effCard);
         if (ratio < 4.5) {
           warnEl.hidden = false;
-          const rStr = ratio.toFixed(1) + ':1';
           warnTxt.textContent = L(
             'Низкий контраст текста и карточек (' + rStr + ', норма ≥ 4.5:1)',
             'Low text-to-card contrast (' + rStr + ', WCAG min 4.5:1)'

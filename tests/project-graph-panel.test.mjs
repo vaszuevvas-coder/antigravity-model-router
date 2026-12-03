@@ -5828,6 +5828,9 @@ test('35. Project Map chat & composer handoff attaches connected modules, folder
         setAttribute: (k, v) => attrs.set(String(k), String(v)),
         getAttribute: (k) => (attrs.has(String(k)) ? attrs.get(String(k)) : null),
         removeAttribute: (k) => attrs.delete(String(k)),
+        appendChild() {},
+        removeChild() {},
+        options: [],
         focus() {},
         closest: () => null,
         getContext: () => null,
@@ -6054,6 +6057,9 @@ test('36. Project Map AI presets (risks/bugs/tests) enforce structured read-only
         setAttribute: (k, v) => attrs.set(String(k), String(v)),
         getAttribute: (k) => (attrs.has(String(k)) ? attrs.get(String(k)) : null),
         removeAttribute: (k) => attrs.delete(String(k)),
+        appendChild() {},
+        removeChild() {},
+        options: [],
         focus() {},
         closest: () => null,
         getContext: () => null,
@@ -6734,6 +6740,918 @@ test('38. Project Map editorial redesign: .worktrees default exclusion, View/Exp
   assert.ok(uiHtml.includes('class="pg-canvas-zoom-dock pg-zoom-group"'), 'Floating canvas zoom dock must exist');
   assert.ok(uiHtml.includes('id="pgActionCopyBtn"') && uiHtml.includes('<span>Копировать</span>'), 'Copy button must be renamed from duplicate Путь to Копировать');
   assert.ok(uiHtml.includes("relPct < 75\n            ? 'var(--status-err)'"), 'Reliability KPI must color by percentage threshold instead of folder isFragile flag');
+});
+
+test('39. Interactive cycle focus, step badges, ring isolation, AST symbols jump, cart & AI audit from right bar', async () => {
+  assert.equal(buildPanelUi({ repoRoot: ROOT_DIR, checkOnly: true }).ok, true, 'ui.html must be in sync with ui-src');
+  const html = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8').replace(/\r\n/g, '\n');
+  const mainScriptMatch = html.match(/<script>\s*([\s\S]*?)\s*<\/script>\s*<\/body>/i);
+  assert.ok(mainScriptMatch, 'Main script block must exist in ui.html');
+
+  const chatPosts = [];
+  const makeClassList = () => {
+    const set = new Set();
+    return {
+      add: (...cs) => cs.forEach((c) => set.add(c)),
+      remove: (...cs) => cs.forEach((c) => set.delete(c)),
+      toggle: (c, force) => {
+        if (force === true) { set.add(c); return true; }
+        if (force === false) { set.delete(c); return false; }
+        if (set.has(c)) { set.delete(c); return false; }
+        set.add(c);
+        return true;
+      },
+      contains: (c) => set.has(c),
+    };
+  };
+  const attachBus = (obj) => {
+    obj.addEventListener = () => {};
+    obj.removeEventListener = () => {};
+    obj.dispatchEvent = () => {};
+    return obj;
+  };
+  const els = new Map();
+  const canvasDrawTexts = [];
+  const canvasCtx = {
+    save() {}, restore() {}, setTransform() {}, clearRect() {},
+    beginPath() {}, moveTo() {}, lineTo() {}, quadraticCurveTo() {}, bezierCurveTo() {},
+    arc() {}, closePath() {}, fill() {}, stroke() {}, fillRect() {}, strokeRect() {}, rect() {}, clip() {},
+    setLineDash() {}, strokeText() {},
+    measureText: (txt) => ({ width: String(txt || '').length * 6 }),
+    fillText: (txt, x, y) => canvasDrawTexts.push({ txt: String(txt), x, y }),
+    font: '', fillStyle: '', strokeStyle: '', lineWidth: 1, globalAlpha: 1,
+    textAlign: 'left', textBaseline: 'top', lineJoin: 'round', lineCap: 'round',
+  };
+  const getEl = (id) => {
+    if (!els.has(id)) {
+      const attrs = new Map();
+      const el = attachBus({
+        id,
+        tagName: id === 'projectGraphCanvas' ? 'CANVAS' : 'DIV',
+        hidden: false,
+        classList: makeClassList(),
+        style: { display: '', setProperty() {}, removeProperty() {} },
+        dataset: {},
+        value: '',
+        textContent: '',
+        innerHTML: '',
+        setAttribute: (k, v) => attrs.set(String(k), String(v)),
+        getAttribute: (k) => (attrs.has(String(k)) ? attrs.get(String(k)) : null),
+        removeAttribute: (k) => attrs.delete(String(k)),
+        appendChild() {},
+        removeChild() {},
+        options: [],
+        focus() {},
+        closest: () => null,
+        getContext: (kind) => (id === 'projectGraphCanvas' && kind === '2d' ? canvasCtx : null),
+        getBoundingClientRect: () => ({ width: 920, height: 640, left: 0, top: 0 }),
+        querySelectorAll: () => [],
+        querySelector: () => null,
+      });
+      els.set(id, el);
+    }
+    return els.get(id);
+  };
+  const doc = attachBus({
+    body: getEl('body'),
+    documentElement: getEl('html'),
+    activeElement: null,
+    getElementById: (id) => getEl(id),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    createElement: (tag) => getEl('tmp_' + tag),
+  });
+  const activeTimers = new Set();
+  const safeSetTimeout = (fn, ms) => {
+    const id = setTimeout(() => { activeTimers.delete(id); fn(); }, Math.min(Number(ms) || 0, 20));
+    if (id && typeof id.unref === 'function') id.unref();
+    activeTimers.add(id);
+    return id;
+  };
+  const safeClearTimeout = (id) => { activeTimers.delete(id); clearTimeout(id); };
+  const win = attachBus({
+    location: { search: '?token=tok1&lang=ru', href: 'http://127.0.0.1:4242/?token=tok1&lang=ru' },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    navigator: { clipboard: { writeText: async () => {} } },
+    matchMedia: () => ({ matches: true }),
+    requestAnimationFrame: () => 0,
+    cancelAnimationFrame() {},
+    setTimeout: safeSetTimeout,
+    clearTimeout: safeClearTimeout,
+    setInterval: () => 0,
+    clearInterval() {},
+    devicePixelRatio: 1,
+    innerWidth: 1280,
+    innerHeight: 800,
+    sidecar: { token: 'tok1' },
+    fetch: async (url, opts = {}) => {
+      const u = String(url || '');
+      if (u.includes('/api/chat-send')) {
+        chatPosts.push(opts.body ? JSON.parse(opts.body) : {});
+        return { ok: true, status: 200, json: async () => ({ ok: true, mode: 'new_conversation', conversationId: 'chat-cyc-1' }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+  win.window = win;
+  win.document = doc;
+
+  const ctx = vm.createContext({
+    window: win,
+    document: doc,
+    navigator: win.navigator,
+    localStorage: win.localStorage,
+    fetch: win.fetch,
+    URLSearchParams,
+    Map, Set, Array, Object, Number, String, Boolean, Math, Date, JSON, RegExp, Error, Promise, Float32Array,
+    setTimeout: safeSetTimeout,
+    clearTimeout: safeClearTimeout,
+    setInterval: () => 0,
+    clearInterval() {},
+    requestAnimationFrame: () => 0,
+    cancelAnimationFrame() {},
+    performance: { now: () => 1000 },
+    console: { log() {}, warn() {}, error() {} },
+  });
+
+  try {
+    vm.runInContext(mainScriptMatch[1], ctx);
+    const res = await vm.runInContext(`(async () => {
+      const raw = {
+        ok: true,
+        nodes: [
+          { id: 'core/alpha.mjs', label: 'alpha.mjs', dir: 'core', lines: 120, inDeg: 2, outDeg: 1, isGod: true },
+          { id: 'core/beta.mjs', label: 'beta.mjs', dir: 'core', lines: 95, inDeg: 1, outDeg: 1 },
+          { id: 'core/gamma.mjs', label: 'gamma.mjs', dir: 'core', lines: 80, inDeg: 1, outDeg: 1 },
+          { id: 'ui/app.mjs', label: 'app.mjs', dir: 'ui', lines: 60, inDeg: 0, outDeg: 1 },
+          { id: 'ui/helper.mjs', label: 'helper.mjs', dir: 'ui', lines: 40, inDeg: 1, outDeg: 0 },
+        ],
+        edges: [
+          { source: 'core/alpha.mjs', target: 'core/beta.mjs', kind: 'import' },
+          { source: 'core/beta.mjs', target: 'core/gamma.mjs', kind: 'import' },
+          { source: 'core/gamma.mjs', target: 'core/alpha.mjs', kind: 'import' },
+          { source: 'ui/app.mjs', target: 'core/alpha.mjs', kind: 'import' },
+          { source: 'ui/app.mjs', target: 'ui/helper.mjs', kind: 'import' },
+        ],
+        cycles: [['core/alpha.mjs', 'core/beta.mjs', 'core/gamma.mjs', 'core/alpha.mjs']],
+        cycleNodeIds: ['core/alpha.mjs', 'core/beta.mjs', 'core/gamma.mjs'],
+        cycleEdgeKeys: [
+          'core/alpha.mjs->core/beta.mjs',
+          'core/beta.mjs->core/gamma.mjs',
+          'core/gamma.mjs->core/alpha.mjs',
+        ],
+        orphanIds: [],
+        clusters: [{ id: 'core', label: 'core', size: 3 }, { id: 'ui', label: 'ui', size: 2 }],
+      };
+
+      let openedSymbolFile = '';
+      pgOpenFileSymbols = async (f) => { openedSymbolFile = f; };
+      if (typeof applyUiLanguageDom === 'function') applyUiLanguageDom('ru', true);
+
+      pgState.open = true;
+      pgState.width = 920;
+      pgState.height = 640;
+      pgState.rawGraphData = raw;
+      pgState.viewLevel = 'folders';
+      pgSyncCycleSetsFromRaw(raw);
+      pgHydrateSimulation(raw);
+
+      // 1) Click cycle from macro folders view -> switches to files, highlights full map, fits camera, renders drawer
+      pgSelectCycleIdx(0);
+      const afterSelectView = pgState.viewLevel;
+      const afterSelectNodesCount = pgState.nodes.length;
+      const afterSelectIso = pgState.cycleIsolateActive;
+      const stepMapEntries = Array.from(pgState.activeCycleStepMap.entries());
+      const drawerHtmlFull = document.getElementById('pgInspLensPanel').innerHTML;
+
+      // 2) Draw frame to verify step badges '1', '2', '3' appear on canvas
+      pgDrawGraph();
+
+      // 3) Toggle ring isolation -> only 3 cycle nodes in a ring layout, isCycleIsolated=true
+      pgToggleCycleIsolate();
+      const isoFlag = Boolean(pgState.graphData && pgState.graphData.isCycleIsolated);
+      const isoNodeIds = pgState.nodes.map((n) => n.id).sort();
+      const isoPositions = pgState.nodes.map((n) => ({ id: n.id, x: n.x, y: n.y }));
+      const drawerHtmlIso = document.getElementById('pgInspLensPanel').innerHTML;
+
+      // 4) Focus individual step node & open AST functions via 'ƒ' button
+      pgFocusCycleNode('core/beta.mjs');
+      const focusedNodeId = pgState.selectedNodeId;
+      pgOpenCycleFileSymbols('core/gamma.mjs');
+
+      // 5) Add cycle to cart + send cycle analysis to Composer and Chat
+      pgAddCycleToCart(0);
+      const cartFiles = Array.from(pgState.contextCart).sort();
+      await pgDiagnoseActiveCycle('composer');
+      const composerVal = document.getElementById('smartComposerInput').value;
+      await pgDiagnoseActiveCycle('chat');
+
+      // 6) Deselect active cycle -> clears isolation and restores saved 'folders' view
+      pgSelectCycleIdx(0);
+      const viewAfterDeselect = pgState.viewLevel;
+      const activeIdxAfterDeselect = pgState.activeCycleIdx;
+      const isoAfterDeselect = pgState.cycleIsolateActive;
+      const isMacroAfterDeselect = Boolean(pgState.graphData && pgState.graphData.isMacro);
+
+      // 7) Switching lens away from cycles while isolated restores full file graph
+      pgSelectCycleIdx(0);
+      pgToggleCycleIsolate();
+      pgSetLens('arch');
+      const nodesAfterLensSwitch = pgState.nodes.length;
+      const isoAfterLensSwitch = pgState.cycleIsolateActive;
+
+      return {
+        afterSelectView,
+        afterSelectNodesCount,
+        afterSelectIso,
+        stepMapEntries,
+        drawerHtmlFull,
+        isoFlag,
+        isoNodeIds,
+        isoPositions,
+        drawerHtmlIso,
+        focusedNodeId,
+        openedSymbolFile,
+        cartFiles,
+        composerVal,
+        viewAfterDeselect,
+        activeIdxAfterDeselect,
+        isoAfterDeselect,
+        isMacroAfterDeselect,
+        nodesAfterLensSwitch,
+        isoAfterLensSwitch,
+      };
+    })()`, ctx);
+
+    assert.equal(res.afterSelectView, 'files', 'Selecting cycle from folders view must auto-switch to files');
+    const plain = JSON.parse(JSON.stringify(res));
+    assert.equal(plain.afterSelectNodesCount, 5, 'Default cycle selection keeps full map context with fitBounds');
+    assert.equal(plain.afterSelectIso, false, 'Ring isolation must be opt-in via toggle button');
+    assert.deepEqual(plain.stepMapEntries, [
+      ['core/alpha.mjs', 1],
+      ['core/beta.mjs', 2],
+      ['core/gamma.mjs', 3],
+    ], 'activeCycleStepMap must number unique cycle files 1..N in chain order');
+    assert.ok(plain.drawerHtmlFull.includes('data-action="pgToggleCycleIsolate"'), 'Active cycle drawer must expose isolate toggle');
+    assert.ok(plain.drawerHtmlFull.includes('data-action="pgOpenCycleFileSymbols"'), 'Active cycle drawer must expose AST symbols jump button');
+    assert.ok(plain.drawerHtmlFull.includes('data-action="pgAddCycleToCart"'), 'Active cycle drawer must expose add-to-cart button');
+    assert.ok(plain.drawerHtmlFull.includes('data-action="pgDiagnoseActiveCycle"'), 'Active cycle drawer must expose AI & Composer audit buttons');
+
+    const drawnBadges = new Set(canvasDrawTexts.map((t) => t.txt));
+    assert.ok(drawnBadges.has('1') && drawnBadges.has('2') && drawnBadges.has('3'), 'Canvas must render red numbered step badges 1..3 for active cycle');
+
+    assert.equal(plain.isoFlag, true, 'pgToggleCycleIsolate must mark graphData.isCycleIsolated=true');
+    assert.deepEqual(plain.isoNodeIds, ['core/alpha.mjs', 'core/beta.mjs', 'core/gamma.mjs'], 'Isolated ring must include only active cycle files');
+    const radii = plain.isoPositions.map((p) => Math.round(Math.hypot(p.x, p.y)));
+    assert.ok(radii.every((r) => r >= 120 && Math.abs(r - radii[0]) <= 2), 'Isolated 3-node cycle must be arranged evenly on a ring');
+    assert.ok(plain.drawerHtmlIso.includes('Показать всю карту'), 'Toggle label must flip to full map mode when isolated');
+
+    assert.equal(plain.focusedNodeId, 'core/beta.mjs', 'pgFocusCycleNode must focus clicked cycle step');
+    assert.equal(plain.openedSymbolFile, 'core/gamma.mjs', 'pgOpenCycleFileSymbols must open AST symbols for clicked step');
+    assert.deepEqual(plain.cartFiles, ['core/alpha.mjs', 'core/beta.mjs', 'core/gamma.mjs'], 'pgAddCycleToCart must add all unique cycle files');
+    assert.ok(plain.composerVal.includes('@file:core/alpha.mjs') && plain.composerVal.includes('core/alpha.mjs → core/beta.mjs → core/gamma.mjs → core/alpha.mjs'), 'Composer cycle prompt must include @file tokens and full cycle chain');
+    assert.equal(chatPosts.length, 1, 'Chat cycle audit must dispatch prompt via /api/chat-send');
+    assert.ok(String(chatPosts[0]?.message || '').includes('Цикл #1'), 'Chat cycle audit must include Cycle #1 diagnostic prompt');
+
+    assert.equal(plain.viewAfterDeselect, 'folders', 'Deselecting cycle must restore previous folders view');
+    assert.equal(plain.activeIdxAfterDeselect, -1);
+    assert.equal(plain.isoAfterDeselect, false);
+    assert.equal(plain.isMacroAfterDeselect, true, 'Macro folders graph must be restored on cycle deselect');
+
+    assert.equal(plain.nodesAfterLensSwitch, 5, 'Leaving cycles lens while isolated must restore full file graph');
+    assert.equal(plain.isoAfterLensSwitch, false);
+  } finally {
+    for (const id of activeTimers) clearTimeout(id);
+  }
+});
+
+test('40. Cloud (force) mode pins dragged folder, file, and symbol nodes across clicks, other drags, physics ticks, and Undo/Redo', async () => {
+  const vm = await import('node:vm');
+  const html = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
+  const mainScriptMatch = html.match(/<script>\s*([\s\S]*?)\s*<\/script>\s*<\/body>/i);
+  assert.ok(mainScriptMatch, 'Main script block must exist in ui.html');
+
+  const attachBus = (obj) => {
+    const map = new Map();
+    obj.addEventListener = (type, fn) => {
+      if (!map.has(type)) map.set(type, new Set());
+      map.get(type).add(fn);
+    };
+    obj.removeEventListener = (type, fn) => {
+      if (map.has(type)) map.get(type).delete(fn);
+    };
+    obj.dispatchEvent = (ev = {}) => {
+      const listeners = map.get(ev.type);
+      if (!listeners) return true;
+      for (const fn of Array.from(listeners)) fn(ev);
+      return true;
+    };
+    return obj;
+  };
+  const makeClassList = () => {
+    const set = new Set();
+    return {
+      add: (...cls) => cls.forEach((c) => set.add(c)),
+      remove: (...cls) => cls.forEach((c) => set.delete(c)),
+      toggle: (c, force) => {
+        if (typeof force === 'boolean') {
+          if (force) set.add(c);
+          else set.delete(c);
+          return force;
+        }
+        if (set.has(c)) { set.delete(c); return false; }
+        set.add(c);
+        return true;
+      },
+      contains: (c) => set.has(c),
+    };
+  };
+
+  const els = new Map();
+  const canvasCtx = {
+    setTransform() {}, clearRect() {}, save() {}, restore() {}, translate() {}, scale() {},
+    beginPath() {}, moveTo() {}, lineTo() {}, quadraticCurveTo() {}, bezierCurveTo() {}, closePath() {},
+    arc() {}, stroke() {}, fill() {}, clip() {}, fillRect() {}, strokeRect() {}, roundRect() {}, setLineDash() {},
+    measureText: (txt) => ({ width: String(txt || '').length * 6 }),
+    fillText() {},
+    font: '', fillStyle: '', strokeStyle: '', lineWidth: 1, globalAlpha: 1,
+    textAlign: 'left', textBaseline: 'top', lineJoin: 'round', lineCap: 'round',
+  };
+  const getEl = (id) => {
+    if (!els.has(id)) {
+      const attrs = new Map();
+      const el = attachBus({
+        id,
+        tagName: id === 'projectGraphCanvas' ? 'CANVAS' : 'DIV',
+        hidden: false,
+        classList: makeClassList(),
+        style: { display: '', setProperty() {}, removeProperty() {} },
+        dataset: {},
+        value: '',
+        textContent: '',
+        innerHTML: '',
+        setAttribute: (k, v) => attrs.set(String(k), String(v)),
+        getAttribute: (k) => (attrs.has(String(k)) ? attrs.get(String(k)) : null),
+        removeAttribute: (k) => attrs.delete(String(k)),
+        appendChild() {},
+        removeChild() {},
+        options: [],
+        focus() {},
+        closest: () => null,
+        getContext: (kind) => (id === 'projectGraphCanvas' && kind === '2d' ? canvasCtx : null),
+        getBoundingClientRect: () => ({ width: 1000, height: 700, left: 0, top: 0 }),
+        querySelectorAll: () => [],
+        querySelector: () => null,
+      });
+      els.set(id, el);
+    }
+    return els.get(id);
+  };
+  const doc = attachBus({
+    body: getEl('body'),
+    documentElement: getEl('html'),
+    activeElement: null,
+    getElementById: (id) => getEl(id),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    createElement: (tag) => getEl('tmp_' + tag),
+  });
+  const activeTimers = new Set();
+  const safeSetTimeout = (fn, ms) => {
+    const id = setTimeout(() => { activeTimers.delete(id); fn(); }, Math.min(Number(ms) || 0, 20));
+    if (id && typeof id.unref === 'function') id.unref();
+    activeTimers.add(id);
+    return id;
+  };
+  const safeClearTimeout = (id) => { activeTimers.delete(id); clearTimeout(id); };
+  const win = attachBus({
+    location: { search: '?token=tok1&lang=ru', href: 'http://127.0.0.1:4242/?token=tok1&lang=ru' },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    navigator: { clipboard: { writeText: async () => {} } },
+    matchMedia: () => ({ matches: false }),
+    requestAnimationFrame: () => 0,
+    cancelAnimationFrame() {},
+    setTimeout: safeSetTimeout,
+    clearTimeout: safeClearTimeout,
+    setInterval: () => 0,
+    clearInterval() {},
+    devicePixelRatio: 1,
+    innerWidth: 1280,
+    innerHeight: 800,
+    sidecar: { token: 'tok1' },
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) }),
+  });
+  win.window = win;
+  win.document = doc;
+
+  const ctx = vm.createContext({
+    window: win,
+    document: doc,
+    navigator: win.navigator,
+    localStorage: win.localStorage,
+    fetch: win.fetch,
+    URLSearchParams,
+    Map, Set, Array, Object, Number, String, Boolean, Math, Date, JSON, RegExp, Error, Promise, Float32Array,
+    setTimeout: safeSetTimeout,
+    clearTimeout: safeClearTimeout,
+    setInterval: () => 0,
+    clearInterval() {},
+    requestAnimationFrame: () => 0,
+    cancelAnimationFrame() {},
+    performance: { now: () => 1000 },
+    console: { log() {}, warn() {}, error() {} },
+  });
+
+  try {
+    vm.runInContext(mainScriptMatch[1], ctx);
+
+    const rawGraph = {
+      ok: true,
+      workspaceName: 'cloud-pin-test',
+      shownNodes: 4,
+      shownEdges: 3,
+      clusters: [
+        { id: 'core', label: 'core', size: 2 },
+        { id: 'ui', label: 'ui', size: 2 },
+      ],
+      nodes: [
+        { id: 'core/a.mjs', label: 'a.mjs', clusterId: 'core', inDeg: 2, outDeg: 1 },
+        { id: 'core/b.mjs', label: 'b.mjs', clusterId: 'core', inDeg: 1, outDeg: 1 },
+        { id: 'ui/c.mjs', label: 'c.mjs', clusterId: 'ui', inDeg: 1, outDeg: 1 },
+        { id: 'ui/d.mjs', label: 'd.mjs', clusterId: 'ui', inDeg: 0, outDeg: 1 },
+      ],
+      edges: [
+        { source: 'core/a.mjs', target: 'core/b.mjs', kind: 'import', weight: 1 },
+        { source: 'core/b.mjs', target: 'ui/c.mjs', kind: 'import', weight: 1 },
+        { source: 'ui/c.mjs', target: 'ui/d.mjs', kind: 'import', weight: 1 },
+      ],
+    };
+
+    const symbolGraph = {
+      ok: true,
+      isSymbolsView: true,
+      file: 'core/a.mjs',
+      workspaceName: 'cloud-pin-test',
+      shownNodes: 2,
+      shownEdges: 1,
+      clusters: [{ id: 'core/a.mjs', label: 'core/a.mjs', size: 2 }],
+      nodes: [
+        { id: 'sym:core/a.mjs:alpha', label: 'alpha', isSymbol: true, file: 'core/a.mjs', clusterId: 'core/a.mjs', inDeg: 1, outDeg: 1 },
+        { id: 'sym:core/a.mjs:beta', label: 'beta', isSymbol: true, file: 'core/a.mjs', clusterId: 'core/a.mjs', inDeg: 1, outDeg: 0 },
+      ],
+      edges: [
+        { source: 'sym:core/a.mjs:alpha', target: 'sym:core/a.mjs:beta', kind: 'import', weight: 1 },
+      ],
+    };
+
+    const res = vm.runInContext(`(() => {
+      const canvas = document.getElementById('projectGraphCanvas');
+      pgState.open = true;
+      pgState.width = 1000;
+      pgState.height = 700;
+      pgState.rawGraphData = ${JSON.stringify(rawGraph)};
+      pgState.layoutMode = 'force';
+      pgBindCanvasEvents();
+
+      function dragNodeBy(node, dxScreen, dyScreen, pid) {
+        const sp = pgWorldToScreen(node.x, node.y);
+        canvas.dispatchEvent({ type: 'pointerdown', button: 0, pointerType: 'mouse', pointerId: pid, clientX: sp.x, clientY: sp.y });
+        canvas.dispatchEvent({ type: 'pointermove', pointerType: 'mouse', buttons: 1, pointerId: pid, clientX: sp.x + dxScreen, clientY: sp.y + dyScreen });
+        canvas.dispatchEvent({ type: 'pointerup', pointerType: 'mouse', pointerId: pid, clientX: sp.x + dxScreen, clientY: sp.y + dyScreen });
+      }
+
+      function clickNode(node, pid) {
+        const sp = pgWorldToScreen(node.x, node.y);
+        canvas.dispatchEvent({ type: 'pointerdown', button: 0, pointerType: 'mouse', pointerId: pid, clientX: sp.x, clientY: sp.y });
+        canvas.dispatchEvent({ type: 'pointerup', pointerType: 'mouse', pointerId: pid, clientX: sp.x, clientY: sp.y });
+      }
+
+      function pumpPhysics(steps) {
+        for (let i = 0; i < steps; i++) pgStepPhysics(0.18);
+      }
+
+      // 1) Folders level in cloud mode
+      pgState.viewLevel = 'folders';
+      pgHydrateSimulation(pgState.rawGraphData);
+      pgState.alpha = 0;
+      const folderA = pgState.nodes[0];
+      const folderB = pgState.nodes[1];
+      dragNodeBy(folderA, 480, -320, 101);
+      const folderAPinnedX = folderA.x;
+      const folderAPinnedY = folderA.y;
+      const folderAFx = folderA.fx;
+      const folderAFy = folderA.fy;
+
+      // Click folder B (no drag) -> alpha must stay 0, folder B stays unpinned, folder A stays pinned across physics ticks
+      pgState.alpha = 0;
+      clickNode(folderB, 102);
+      const alphaAfterClickB = pgState.alpha;
+      const folderBFxAfterClick = folderB.fx;
+      pumpPhysics(60);
+      const folderADriftAfterClickB = Math.hypot(folderA.x - folderAPinnedX, folderA.y - folderAPinnedY);
+
+      // Click pinned folder A (no drag) -> must keep its pin
+      clickNode(folderA, 103);
+      const folderAFxAfterSelfClick = folderA.fx;
+      pumpPhysics(40);
+      const folderADriftAfterSelfClick = Math.hypot(folderA.x - folderAPinnedX, folderA.y - folderAPinnedY);
+
+      // Drag folder B far away -> both folder A and folder B stay pinned across physics
+      dragNodeBy(folderB, -420, 290, 104);
+      const folderBPinnedX = folderB.x;
+      const folderBPinnedY = folderB.y;
+      pumpPhysics(60);
+      const folderADriftAfterDragB = Math.hypot(folderA.x - folderAPinnedX, folderA.y - folderAPinnedY);
+      const folderBDriftAfterDragB = Math.hypot(folderB.x - folderBPinnedX, folderB.y - folderBPinnedY);
+
+      // 2) Files level in cloud mode + Undo/Redo pin preservation
+      pgState.viewLevel = 'files';
+      pgHydrateSimulation(pgState.rawGraphData);
+      pgState.alpha = 0;
+      const fileA = pgState.nodeById.get('core/a.mjs');
+      const fileB = pgState.nodeById.get('ui/c.mjs');
+      const fileAOrigX = fileA.x;
+      const fileAOrigY = fileA.y;
+
+      dragNodeBy(fileA, 520, 260, 201);
+      const fileAPos1X = fileA.x;
+      const fileAPos1Y = fileA.y;
+      clickNode(fileB, 202);
+      pumpPhysics(60);
+      const fileADriftAfterClickB = Math.hypot(fileA.x - fileAPos1X, fileA.y - fileAPos1Y);
+
+      // Second drag from already-pinned pos1 -> pos2, then Undo should keep pos1 pinned
+      dragNodeBy(fileA, 120, -110, 203);
+      const fileAPos2X = fileA.x;
+      const fileAPos2Y = fileA.y;
+      pgUndoNodeMove();
+      const fileAFxAfterUndoToPos1 = fileA.fx;
+      pumpPhysics(50);
+      const fileADriftAtPos1AfterUndo = Math.hypot(fileA.x - fileAPos1X, fileA.y - fileAPos1Y);
+
+      // Undo back to original unpinned state -> fx/fy cleared
+      pgUndoNodeMove();
+      const fileADistOrigAfterUndo2 = Math.hypot(fileA.x - fileAOrigX, fileA.y - fileAOrigY);
+      const fileAFxAfterUndoOrig = fileA.fx;
+
+      // Redo back to pos1 -> pinned again and survives physics
+      pgRedoNodeMove();
+      const fileAFxAfterRedo = fileA.fx;
+      pumpPhysics(50);
+      const fileADriftAfterRedo = Math.hypot(fileA.x - fileAPos1X, fileA.y - fileAPos1Y);
+
+      // 3) Symbols level in cloud mode
+      pgState.viewLevel = 'symbols';
+      pgState.symbolGraphData = ${JSON.stringify(symbolGraph)};
+      pgHydrateSimulation(pgState.symbolGraphData);
+      pgState.alpha = 0;
+      const symA = pgState.nodeById.get('sym:core/a.mjs:alpha');
+      const symB = pgState.nodeById.get('sym:core/a.mjs:beta');
+      dragNodeBy(symA, 380, -240, 301);
+      const symAPinnedX = symA.x;
+      const symAPinnedY = symA.y;
+      clickNode(symB, 302);
+      pumpPhysics(60);
+      const symADriftAfterClickB = Math.hypot(symA.x - symAPinnedX, symA.y - symAPinnedY);
+
+      return {
+        folderAFx,
+        folderAFy,
+        folderAPinnedX,
+        folderAPinnedY,
+        alphaAfterClickB,
+        folderBFxAfterClick,
+        folderADriftAfterClickB,
+        folderAFxAfterSelfClick,
+        folderADriftAfterSelfClick,
+        folderADriftAfterDragB,
+        folderBDriftAfterDragB,
+        fileADriftAfterClickB,
+        fileAPos2Moved: Math.hypot(fileAPos2X - fileAPos1X, fileAPos2Y - fileAPos1Y),
+        fileAFxAfterUndoToPos1,
+        fileADriftAtPos1AfterUndo,
+        fileADistOrigAfterUndo2,
+        fileAFxAfterUndoOrig,
+        fileAFxAfterRedo,
+        fileADriftAfterRedo,
+        symADriftAfterClickB,
+        symAFx: symA.fx,
+      };
+    })()`, ctx);
+
+    assert.equal(res.folderAFx, res.folderAPinnedX, 'Dragged folder must stay pinned on fx in cloud mode');
+    assert.equal(res.folderAFy, res.folderAPinnedY, 'Dragged folder must stay pinned on fy in cloud mode');
+    assert.equal(res.alphaAfterClickB, 0, 'Clicking another node without dragging must not spike physics alpha');
+    assert.equal(res.folderBFxAfterClick, null, 'Clicking an unpinned node without dragging must leave it unpinned');
+    assert.equal(res.folderADriftAfterClickB, 0, 'Pinned folder must not return to center after clicking another folder');
+    assert.equal(res.folderAFxAfterSelfClick, res.folderAPinnedX, 'Clicking a pinned folder must preserve its pin');
+    assert.equal(res.folderADriftAfterSelfClick, 0, 'Pinned folder must not drift after self-click');
+    assert.equal(res.folderADriftAfterDragB, 0, 'First pinned folder must stay fixed after dragging another folder');
+    assert.equal(res.folderBDriftAfterDragB, 0, 'Second dragged folder must stay fixed at its drop coordinates');
+
+    assert.equal(res.fileADriftAfterClickB, 0, 'Pinned file must not return to center after selecting another file');
+    assert.ok(res.fileAPos2Moved > 40, 'Pinned file must remain re-draggable');
+    assert.ok(Number.isFinite(res.fileAFxAfterUndoToPos1), 'Undo from 2nd drag to 1st drag must preserve pin');
+    assert.equal(res.fileADriftAtPos1AfterUndo, 0, 'Node undone back to 1st pinned position must stay fixed');
+    assert.ok(res.fileADistOrigAfterUndo2 < 1e-6, 'Second undo must restore original position');
+    assert.equal(res.fileAFxAfterUndoOrig, null, 'Undo back to original unpinned position must release pin');
+    assert.ok(Number.isFinite(res.fileAFxAfterRedo), 'Redo to moved position must restore pin in cloud mode');
+    assert.equal(res.fileADriftAfterRedo, 0, 'Redone pinned node must stay fixed across physics ticks');
+
+    assert.ok(Number.isFinite(res.symAFx), 'Dragged symbol node must stay pinned in cloud mode');
+    assert.equal(res.symADriftAfterClickB, 0, 'Pinned symbol node must not return to center after selecting another symbol');
+  } finally {
+    for (const id of activeTimers) clearTimeout(id);
+  }
+});
+
+test('41. Cloud (force) archipelago layout: separated cluster islands, hull outlier exclusion, cubic highways, quiet dense edges & duplicate label disambiguation', async () => {
+  const vm = await import('node:vm');
+  const html = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
+  const mainScriptMatch = html.match(/<script>\s*([\s\S]*?)\s*<\/script>\s*<\/body>/i);
+  assert.ok(mainScriptMatch, 'Main script block must exist in ui.html');
+
+  const attachBus = (obj) => {
+    const map = new Map();
+    obj.addEventListener = (type, fn) => {
+      if (!map.has(type)) map.set(type, new Set());
+      map.get(type).add(fn);
+    };
+    obj.removeEventListener = (type, fn) => {
+      if (map.has(type)) map.get(type).delete(fn);
+    };
+    obj.dispatchEvent = (ev = {}) => {
+      const listeners = map.get(ev.type);
+      if (!listeners) return true;
+      for (const fn of Array.from(listeners)) fn(ev);
+      return true;
+    };
+    return obj;
+  };
+  const makeClassList = () => {
+    const set = new Set();
+    return {
+      add: (...cls) => cls.forEach((c) => set.add(c)),
+      remove: (...cls) => cls.forEach((c) => set.delete(c)),
+      toggle: (c, force) => {
+        if (typeof force === 'boolean') {
+          if (force) set.add(c);
+          else set.delete(c);
+          return force;
+        }
+        if (set.has(c)) { set.delete(c); return false; }
+        set.add(c);
+        return true;
+      },
+      contains: (c) => set.has(c),
+    };
+  };
+
+  const els = new Map();
+  const hullPolygonMaxX = [];
+  const drawnEdgeStyles = [];
+  let inHullCurve = false;
+  let curCurveMaxX = -Infinity;
+  const canvasCtx = {
+    setTransform() {}, clearRect() {}, save() {}, restore() {}, translate() {}, scale() {},
+    beginPath() { curCurveMaxX = -Infinity; inHullCurve = false; },
+    moveTo(x) { if (x > curCurveMaxX) curCurveMaxX = x; },
+    lineTo(x) { if (x > curCurveMaxX) curCurveMaxX = x; },
+    quadraticCurveTo(cx, cy, x) {
+      inHullCurve = true;
+      if (cx > curCurveMaxX) curCurveMaxX = cx;
+      if (x > curCurveMaxX) curCurveMaxX = x;
+    },
+    bezierCurveTo() {},
+    closePath() {
+      if (inHullCurve && Number.isFinite(curCurveMaxX)) hullPolygonMaxX.push(curCurveMaxX);
+    },
+    arc() {},
+    stroke() {
+      if (canvasCtx.strokeStyle) drawnEdgeStyles.push({ style: String(canvasCtx.strokeStyle), alpha: canvasCtx.globalAlpha, lw: canvasCtx.lineWidth });
+    },
+    fill() {}, clip() {}, fillRect() {}, strokeRect() {}, roundRect() {}, setLineDash() {},
+    measureText: (txt) => ({ width: String(txt || '').length * 6 }),
+    fillText() {},
+    font: '', fillStyle: '', strokeStyle: '', lineWidth: 1, globalAlpha: 1,
+    textAlign: 'left', textBaseline: 'top', lineJoin: 'round', lineCap: 'round',
+  };
+  const getEl = (id) => {
+    if (!els.has(id)) {
+      const attrs = new Map();
+      const el = attachBus({
+        id,
+        tagName: id === 'projectGraphCanvas' ? 'CANVAS' : 'DIV',
+        hidden: false,
+        classList: makeClassList(),
+        style: { display: '', setProperty() {}, removeProperty() {} },
+        dataset: {},
+        value: '',
+        textContent: '',
+        innerHTML: '',
+        setAttribute: (k, v) => attrs.set(String(k), String(v)),
+        getAttribute: (k) => (attrs.has(String(k)) ? attrs.get(String(k)) : null),
+        removeAttribute: (k) => attrs.delete(String(k)),
+        appendChild() {},
+        removeChild() {},
+        options: [],
+        focus() {},
+        closest: () => null,
+        getContext: (kind) => (id === 'projectGraphCanvas' && kind === '2d' ? canvasCtx : null),
+        getBoundingClientRect: () => ({ width: 1200, height: 800, left: 0, top: 0 }),
+        querySelectorAll: () => [],
+        querySelector: () => null,
+      });
+      els.set(id, el);
+    }
+    return els.get(id);
+  };
+  const doc = attachBus({
+    body: getEl('body'),
+    documentElement: getEl('html'),
+    activeElement: null,
+    getElementById: (id) => getEl(id),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    createElement: (tag) => getEl('tmp_' + tag),
+  });
+  const activeTimers = new Set();
+  const safeSetTimeout = (fn, ms) => {
+    const id = setTimeout(() => { activeTimers.delete(id); fn(); }, Math.min(Number(ms) || 0, 20));
+    if (id && typeof id.unref === 'function') id.unref();
+    activeTimers.add(id);
+    return id;
+  };
+  const safeClearTimeout = (id) => { activeTimers.delete(id); clearTimeout(id); };
+  const win = attachBus({
+    location: { search: '?token=tok1&lang=ru', href: 'http://127.0.0.1:4242/?token=tok1&lang=ru' },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    navigator: { clipboard: { writeText: async () => {} } },
+    matchMedia: () => ({ matches: false }),
+    requestAnimationFrame: () => 0,
+    cancelAnimationFrame() {},
+    setTimeout: safeSetTimeout,
+    clearTimeout: safeClearTimeout,
+    setInterval: () => 0,
+    clearInterval() {},
+    devicePixelRatio: 1,
+    innerWidth: 1280,
+    innerHeight: 800,
+    sidecar: { token: 'tok1' },
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) }),
+  });
+  win.window = win;
+  win.document = doc;
+
+  const ctx = vm.createContext({
+    window: win,
+    document: doc,
+    navigator: win.navigator,
+    localStorage: win.localStorage,
+    fetch: win.fetch,
+    URLSearchParams,
+    Map, Set, Array, Object, Number, String, Boolean, Math, Date, JSON, RegExp, Error, Promise, Float32Array,
+    setTimeout: safeSetTimeout,
+    clearTimeout: safeClearTimeout,
+    setInterval: () => 0,
+    clearInterval() {},
+    requestAnimationFrame: () => 0,
+    cancelAnimationFrame() {},
+    performance: { now: () => 1000 },
+    console: { log() {}, warn() {}, error() {} },
+  });
+
+  try {
+    vm.runInContext(mainScriptMatch[1], ctx);
+
+    // Build a realistic 88-node multi-cluster repository with heavy cross-cluster coupling & duplicate index.js files
+    const specs = [
+      { dir: 'service', count: 36 },
+      { dir: 'controllers', count: 22 },
+      { dir: 'utils', count: 18 },
+      { dir: 'middlewares', count: 12 },
+    ];
+    const nodes = [];
+    const edges = [];
+    for (const sp of specs) {
+      nodes.push({ id: `${sp.dir}/index.js`, label: 'index.js', clusterId: sp.dir, inDeg: 6, outDeg: 4, isGod: sp.dir === 'service' });
+      for (let i = 1; i < sp.count; i++) {
+        const fname = (sp.dir === 'service' && i === 1) ? 'app.js' : `${sp.dir}-mod-${i}.js`;
+        nodes.push({ id: `${sp.dir}/${fname}`, label: fname, clusterId: sp.dir, inDeg: 2, outDeg: 2 });
+        edges.push({ source: `${sp.dir}/${fname}`, target: `${sp.dir}/index.js`, kind: 'import', weight: 1 });
+      }
+    }
+    // Heavy cross-cluster imports (previously collapsed all clusters into a 55px center hairball)
+    for (let i = 1; i <= 18; i++) {
+      edges.push({ source: `controllers/controllers-mod-${i}.js`, target: `service/service-mod-${i + 1}.js`, kind: 'import', weight: 1 });
+      edges.push({ source: `service/service-mod-${i + 1}.js`, target: `utils/utils-mod-${(i % 17) + 1}.js`, kind: 'import', weight: 1 });
+    }
+    for (let i = 1; i <= 10; i++) {
+      edges.push({ source: `middlewares/middlewares-mod-${i}.js`, target: `controllers/controllers-mod-${i}.js`, kind: 'import', weight: 1 });
+    }
+
+    const rawGraph = {
+      ok: true,
+      workspaceName: 'large-cloud-repo',
+      shownNodes: nodes.length,
+      shownEdges: edges.length,
+      clusters: specs.map((s) => ({ id: s.dir, label: s.dir, size: s.count })),
+      nodes,
+      edges,
+    };
+
+    const res = vm.runInContext(`(() => {
+      pgState.open = true;
+      pgState.width = 1200;
+      pgState.height = 800;
+      pgState.rawGraphData = ${JSON.stringify(rawGraph)};
+      pgState.viewLevel = 'files';
+      pgState.layoutMode = 'force';
+      pgState.showHulls = true;
+      pgState.edgeBundling = true;
+      pgState.selectedNodeId = '';
+      pgHydrateSimulation(pgState.rawGraphData);
+
+      // Run 80 extra physics steps to ensure clusters stay separated under heavy cross-cluster links
+      for (let s = 0; s < 80; s++) pgStepPhysics(0.08 * (1 - s / 90));
+      pgFitView();
+      pgState.selectedNodeId = '';
+
+      // Measure cluster centroids and pairwise distances
+      const cStats = {};
+      for (const n of pgState.nodes) {
+        const g = n.subsystemKey || n.clusterId;
+        if (!cStats[g]) cStats[g] = { sx: 0, sy: 0, count: 0, r: n.anchorR || 80 };
+        cStats[g].sx += n.x;
+        cStats[g].sy += n.y;
+        cStats[g].count += 1;
+      }
+      const cKeys = Object.keys(cStats);
+      for (const k of cKeys) {
+        cStats[k].cx = cStats[k].sx / cStats[k].count;
+        cStats[k].cy = cStats[k].sy / cStats[k].count;
+      }
+      let minPairCenterDist = Infinity;
+      for (let i = 0; i < cKeys.length; i++) {
+        for (let j = i + 1; j < cKeys.length; j++) {
+          const a = cStats[cKeys[i]];
+          const b = cStats[cKeys[j]];
+          const d = Math.hypot(a.cx - b.cx, a.cy - b.cy);
+          if (d < minPairCenterDist) minPairCenterDist = d;
+        }
+      }
+
+      // Verify duplicate filename disambiguation vs unique filename
+      const dispServiceIdx = pgState.nodeById.get('service/index.js')._displayLabel;
+      const dispControllersIdx = pgState.nodeById.get('controllers/index.js')._displayLabel;
+      const dispUniqueApp = pgState.nodeById.get('service/app.js')._displayLabel;
+
+      // Verify cubic highway bundling for cross-cluster cloud edge & relaxed active bundle
+      pgDrawGraph();
+      const centroids = pgComputeBundleCentroids(pgState.nodes, false);
+      const crossEdge = pgState.edges.find((e) => e.source.clusterId === 'controllers' && e.target.clusterId === 'service');
+      const quietGeom = pgComputeBundledEdgeGeom(crossEdge, crossEdge.source._sx, crossEdge.source._sy, crossEdge.target._sx, crossEdge.target._sy, false, false, centroids, false);
+      const activeGeom = pgComputeBundledEdgeGeom(crossEdge, crossEdge.source._sx, crossEdge.source._sy, crossEdge.target._sx, crossEdge.target._sy, false, false, centroids, true);
+
+      // Pin one node of 'utils' far away (+2200 world X) -> hull & bundle centroid must NOT stretch to +2200
+      const utilsOutlier = pgState.nodeById.get('utils/utils-mod-1.js');
+      const utilsCoreCentroidBefore = centroids.get('utils');
+      utilsOutlier.x = utilsCoreCentroidBefore ? (pgState.camX + 2200) : 2200;
+      utilsOutlier.y = pgState.camY - 400;
+      utilsOutlier.fx = utilsOutlier.x;
+      utilsOutlier.fy = utilsOutlier.y;
+      pgDrawGraph();
+      const outlierScreenX = utilsOutlier._sx;
+      const centroidsAfterPin = pgComputeBundleCentroids(pgState.nodes, false);
+      const utilsCentroidAfterPin = centroidsAfterPin.get('utils');
+      const utilsCentroidDrift = Math.hypot(utilsCentroidAfterPin.x - utilsCoreCentroidBefore.x, utilsCentroidAfterPin.y - utilsCoreCentroidBefore.y);
+
+      return {
+        minPairCenterDist,
+        dispServiceIdx,
+        dispControllersIdx,
+        dispUniqueApp,
+        quietIsCubic: Boolean(quietGeom && quietGeom.isCubic),
+        activeIsCubic: Boolean(activeGeom && activeGeom.isCubic),
+        quietActiveCpDelta: quietGeom && activeGeom ? Math.hypot(quietGeom.cp1x - activeGeom.cp1x, quietGeom.cp1y - activeGeom.cp1y) : 0,
+        outlierScreenX,
+        utilsCentroidDrift,
+      };
+    })()`, ctx);
+
+    assert.ok(res.minPairCenterDist >= 180, `Cluster islands must stay clearly separated (min center dist=${Math.round(res.minPairCenterDist)}px)`);
+    assert.equal(res.dispServiceIdx, 'service/index.js', 'Duplicate index.js must include parent directory');
+    assert.equal(res.dispControllersIdx, 'controllers/index.js', 'Duplicate controllers/index.js must include parent directory');
+    assert.equal(res.dispUniqueApp, 'app.js', 'Unique filename must stay short without parent directory');
+    assert.equal(res.quietIsCubic, true, 'Cross-cluster cloud edges must use cubic highway bundling');
+    assert.equal(res.activeIsCubic, true, 'Active cross-cluster cloud edges must also return cubic geometry');
+    assert.ok(res.quietActiveCpDelta > 1, 'Active cross-cluster edges must fan out differently from tightly bundled background highways');
+    assert.ok(res.utilsCentroidDrift < 15, `Pinned outlier must not drag cluster bundle centroid (drift=${Math.round(res.utilsCentroidDrift)}px)`);
+    assert.ok(hullPolygonMaxX.length > 0 && Math.max(...hullPolygonMaxX) < res.outlierScreenX - 200, 'Hull polygon must exclude far pinned outlier instead of stretching across the canvas');
+    assert.ok(drawnEdgeStyles.some((s) => s.style.includes('rgba(176, 196, 232, 0.085)')), 'Dense cloud must draw quiet background cross-cluster highways');
+  } finally {
+    for (const id of activeTimers) clearTimeout(id);
+  }
 });
 
 

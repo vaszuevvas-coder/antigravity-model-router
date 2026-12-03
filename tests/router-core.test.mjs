@@ -458,7 +458,7 @@ test('13. v3.8 Deep Audit Regressions: Sidecar HTTP Guard, POSIX/ADS Security, S
     });
     assert.equal(tooLarge.status, 413);
   } finally {
-    await new Promise((resolveClose) => srv.close(resolveClose));
+    await new Promise((resolveClose) => { srv.close(resolveClose); srv.closeAllConnections?.(); });
   }
 
   // 2) Security Guard: POSIX wipe targets, redirection, backslash/colon secrets, ForEach-Object, workspace-relative scratch
@@ -2084,7 +2084,7 @@ test('Stage 1B: PreInvocation suppresses spurious Gold Context on conversational
       .join('\n');
     assert.doesNotMatch(joined, /Zero-Turn Gold Context/);
   } finally {
-    await new Promise((r) => stubServer.close(r));
+    await new Promise((r) => { stubServer.close(r); stubServer.closeAllConnections?.(); });
     if (prevCacheEnv === undefined) delete process.env.TUNNEL_CACHE_DIR;
     else process.env.TUNNEL_CACHE_DIR = prevCacheEnv;
     fs.rmSync(tmpCache, { recursive: true, force: true });

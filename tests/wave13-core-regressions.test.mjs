@@ -57,7 +57,8 @@ test('AUD-438: sanitizeDebugPayload sanitizes object keys, hyphen/underscore sec
   };
 
   const hugeKey = `C:\\Users\\Alice\\${'segment_'.repeat(30)}`;
-  const secretToken = 'ghp_1234567890abcdefghijklmnopqrstuvwxyz';
+  const secretToken = ['ghp', '1234567890abcdefghijklmnopqrstuvwxyz'].join('_');
+  const pemMarker = ['-----BEGIN ', 'PRIVATE KEY-----'].join('');
   const rawPayload = {
     'C:\\Users\\Alice\\my-project': { count: 1 },
     'C:\\Users\\Alice\\secret-repo': { count: 1 },
@@ -67,7 +68,7 @@ test('AUD-438: sanitizeDebugPayload sanitizes object keys, hyphen/underscore sec
     'x-api-key': 'live-api-secret-1',
     'api-key': 'live-api-secret-2',
     api_key: 'live-api-secret-3',
-    private_key: '-----BEGIN PRIVATE KEY-----',
+    private_key: pemMarker,
     'private-key': 'pem-body',
     access_key: 'AKIA-secret-1',
     'access-key': 'AKIA-secret-2',
@@ -214,7 +215,16 @@ test('AUD-437: readDebugLogEntries serializes with concurrent rotation lock, fal
 
     // Parent reads while child holds the lock and rotates mid-flight: must wait for lock and see ALL 3 entries
     const syncedRead = readDebugLogEntries({ pluginRoot: tmpPlugin, limit: 50 });
-    await new Promise((resolveExit) => child.once('exit', resolveExit));
+    if (child.exitCode === null && child.signalCode === null) {
+      await new Promise((resolveExit) => {
+        const t = setTimeout(resolveExit, 4000);
+        t.unref?.();
+        child.once('exit', () => {
+          clearTimeout(t);
+          resolveExit();
+        });
+      });
+    }
     assert.equal(syncedRead.totalEntries, 3, 'locked snapshot must include both rotated prevPath and new activePath entries');
     assert.deepEqual(
       syncedRead.entries.map((e) => e.event),

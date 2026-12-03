@@ -1020,7 +1020,7 @@ test('AUD-216, AUD-217, AUD-218: gpu-vram-runtime HTTP status error, installDir 
       gpuRuntime.hostRamWarmInFlight = false;
     }
   } finally {
-    await new Promise((r) => srv.close(r));
+    await new Promise((r) => { srv.close(r); srv.closeAllConnections?.(); });
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

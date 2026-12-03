@@ -172,8 +172,8 @@ test('AUD-720: runLocalProjectChat never leaks stale body.think into Hop 2 or Co
 });
 
 test('AUD-724: 2nd-hop self-grounding redacts secrets from fetchExtraSlicesFn before Hop 2, Corrective Retry, and Claim Verification', async () => {
-  const secretGhp = 'ghp_1234567890abcdef1234567890abcdef1234';
-  const secretOpenAi = 'sk-proj-abcdefghijklmnopqrstuvwxyz1234567890';
+  const secretGhp = ['ghp', '1234567890abcdef1234567890abcdef1234'].join('_');
+  const secretOpenAi = ['sk', 'proj', 'abcdefghijklmnopqrstuvwxyz1234567890'].join('-');
   const capturedPayloads = [];
   let chatCalls = 0;
 
@@ -254,56 +254,59 @@ test('AUD-724: 2nd-hop self-grounding redacts secrets from fetchExtraSlicesFn be
 test('AUD-730: findSymbolSlicesFastImpl does not mislabel neighboring helper or nested method as requested large symbol', () => {
   const tmpWs = makeTempDir('amr-w21-aud730-');
   const engine = new RamMemoryEngine({ budgetMb: 64 });
+  try {
+    // File 1: Large function validateAndSaveConfig (280 lines) followed immediately by 2-line helper save()
+    const fnBodyLines = [];
+    fnBodyLines.push('export function validateAndSaveConfig(config) {');
+    for (let i = 1; i <= 278; i++) {
+      fnBodyLines.push(`  const step${i} = config.step${i} ?? ${i};`);
+    }
+    fnBodyLines.push('  return step1;');
+    fnBodyLines.push('}');
+    fnBodyLines.push('');
+    fnBodyLines.push('export function save(payload) {');
+    fnBodyLines.push('  return payload;');
+    fnBodyLines.push('}');
+    fs.writeFileSync(path.join(tmpWs, 'config-service.mjs'), `${fnBodyLines.join('\n')}\n`, 'utf8');
 
-  // File 1: Large function validateAndSaveConfig (280 lines) followed immediately by 2-line helper save()
-  const fnBodyLines = [];
-  fnBodyLines.push('export function validateAndSaveConfig(config) {');
-  for (let i = 1; i <= 278; i++) {
-    fnBodyLines.push(`  const step${i} = config.step${i} ?? ${i};`);
+    // File 2: Large class BigController (240 lines) containing short method control() whose name is a substring of BigController
+    const clsLines = [];
+    clsLines.push('export class BigController {');
+    clsLines.push('  control() {');
+    clsLines.push('    return "nested-control";');
+    clsLines.push('  }');
+    for (let i = 1; i <= 235; i++) {
+      clsLines.push(`  // padding line ${i}`);
+    }
+    clsLines.push('}');
+    fs.writeFileSync(path.join(tmpWs, 'big-controller.mjs'), `${clsLines.join('\n')}\n`, 'utf8');
+
+    const slices = findSymbolSlicesFastImpl(engine, tmpWs, ['validateAndSaveConfig', 'BigController'], {
+      maxSlices: 3,
+      maxLinesPerSlice: 24,
+    });
+
+    const cfgSlice = slices.find((s) => s.symbol === 'validateAndSaveConfig');
+    assert.ok(cfgSlice, 'Expected slice for validateAndSaveConfig');
+    assert.equal(cfgSlice.startLine, 1, `Expected validateAndSaveConfig to start at L1, got L${cfgSlice.startLine}`);
+    assert.match(cfgSlice.snippetText, /export function validateAndSaveConfig/);
+    assert.doesNotMatch(cfgSlice.snippetText, /export function save\(payload\)/);
+
+    const clsSlice = slices.find((s) => s.symbol === 'BigController');
+    assert.ok(clsSlice, 'Expected slice for BigController');
+    assert.equal(clsSlice.startLine, 1, `Expected BigController to start at L1, got L${clsSlice.startLine}`);
+    assert.match(clsSlice.snippetText, /export class BigController/);
+
+    // Short exact symbol lookup still slices only the requested helper cleanly
+    const saveSlices = findSymbolSlicesFastImpl(engine, tmpWs, ['save'], { maxSlices: 2, maxLinesPerSlice: 24 });
+    assert.equal(saveSlices.length, 1);
+    assert.equal(saveSlices[0].symbol, 'save');
+    assert.equal(saveSlices[0].startLine, 283);
+    assert.equal(saveSlices[0].endLine, 285);
+    assert.match(saveSlices[0].snippetText, /export function save\(payload\)/);
+  } finally {
+    engine.close();
   }
-  fnBodyLines.push('  return step1;');
-  fnBodyLines.push('}');
-  fnBodyLines.push('');
-  fnBodyLines.push('export function save(payload) {');
-  fnBodyLines.push('  return payload;');
-  fnBodyLines.push('}');
-  fs.writeFileSync(path.join(tmpWs, 'config-service.mjs'), `${fnBodyLines.join('\n')}\n`, 'utf8');
-
-  // File 2: Large class BigController (240 lines) containing short method control() whose name is a substring of BigController
-  const clsLines = [];
-  clsLines.push('export class BigController {');
-  clsLines.push('  control() {');
-  clsLines.push('    return "nested-control";');
-  clsLines.push('  }');
-  for (let i = 1; i <= 235; i++) {
-    clsLines.push(`  // padding line ${i}`);
-  }
-  clsLines.push('}');
-  fs.writeFileSync(path.join(tmpWs, 'big-controller.mjs'), `${clsLines.join('\n')}\n`, 'utf8');
-
-  const slices = findSymbolSlicesFastImpl(engine, tmpWs, ['validateAndSaveConfig', 'BigController'], {
-    maxSlices: 3,
-    maxLinesPerSlice: 24,
-  });
-
-  const cfgSlice = slices.find((s) => s.symbol === 'validateAndSaveConfig');
-  assert.ok(cfgSlice, 'Expected slice for validateAndSaveConfig');
-  assert.equal(cfgSlice.startLine, 1, `Expected validateAndSaveConfig to start at L1, got L${cfgSlice.startLine}`);
-  assert.match(cfgSlice.snippetText, /export function validateAndSaveConfig/);
-  assert.doesNotMatch(cfgSlice.snippetText, /export function save\(payload\)/);
-
-  const clsSlice = slices.find((s) => s.symbol === 'BigController');
-  assert.ok(clsSlice, 'Expected slice for BigController');
-  assert.equal(clsSlice.startLine, 1, `Expected BigController to start at L1, got L${clsSlice.startLine}`);
-  assert.match(clsSlice.snippetText, /export class BigController/);
-
-  // Short exact symbol lookup still slices only the requested helper cleanly
-  const saveSlices = findSymbolSlicesFastImpl(engine, tmpWs, ['save'], { maxSlices: 2, maxLinesPerSlice: 24 });
-  assert.equal(saveSlices.length, 1);
-  assert.equal(saveSlices[0].symbol, 'save');
-  assert.equal(saveSlices[0].startLine, 283);
-  assert.equal(saveSlices[0].endLine, 285);
-  assert.match(saveSlices[0].snippetText, /export function save\(payload\)/);
 });
 
 test('AUD-715: mapLlmArbiterJsonToClass rejects invalid/missing edit depth and avoids escalating clear non-deep wide edits', async () => {

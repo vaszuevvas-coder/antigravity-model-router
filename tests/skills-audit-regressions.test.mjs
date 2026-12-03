@@ -18,7 +18,6 @@ import { runCodemod } from '../skills/ast-codemod-refactor/scripts/run-codemod.m
 import { sliceSourceCode } from '../skills/program-slicer-ocd/scripts/slice-variable.mjs';
 import { auditSkill, evaluateSkillTriggers, parseYamlFrontmatter } from '../skills/skill-architect/scripts/audit-skill.mjs';
 import { aggregateEvalIteration } from '../skills/skill-architect/scripts/eval-skill-benchmark.mjs';
-import { lintVideoCompositionContent } from '../skills/programmatic-video-studio/scripts/lint-video-composition.mjs';
 import { readResponseBufferLimited, validatePublicRefUrl } from '../skills/ui-ux-design-system/scripts/fetch-web-refs.mjs';
 import { normalizeOpenverseResults, searchOpenMedia } from '../skills/ui-ux-design-system/scripts/fetch-open-media.mjs';
 import { generateDesignMdFromCode } from '../skills/ui-ux-design-system/scripts/extract-design-md.mjs';
@@ -252,20 +251,6 @@ test('10. audit-skill handles BOM/nullish inputs and eval-skill-benchmark avoids
   }
 });
 
-test('11. lintVideoCompositionContent detects second unclamped interpolate() in semicolon-free JSX', () => {
-  const code = `
-    import { interpolate, useCurrentFrame } from 'remotion';
-    export const Demo = () => {
-      const f = useCurrentFrame();
-      const a = interpolate(f, [0, 10], [0, 1], { extrapolateRight: 'clamp' })
-      const b = interpolate(f, [10, 20], [0, 100])
-      return <div>{a + b}</div>
-    }
-  `;
-  const res = lintVideoCompositionContent(code, 'Demo.tsx');
-  assert.ok(res.findings.some((f) => f.ruleId === 'remotion-unclamped-interpolate'));
-});
-
 test('12. fetch-web-refs streaming cap, fetch-open-media SSRF redirect & licenseUrl, and extract-design-md single file', async () => {
   let cancelled = false;
   const stream = new ReadableStream({
@@ -342,10 +327,6 @@ test('14. Batch 7A fixes: dogfood nested DOM & SSRF, video comment masking, slic
   const blockedImds = await runWebappDogfoodAudit({ target: 'http://[fd00:ec2::254]/latest/meta-data/', useAgentBrowser: false });
   assert.equal(blockedImds.ok, false);
   assert.equal(blockedImds.error, 'blocked_target_url');
-
-  const lintClean = lintVideoCompositionContent('// Avoid Math.random() and setTimeout() inside Remotion\nimport { useCurrentFrame } from "remotion";\nconst x = useCurrentFrame();\n', 'Comp.tsx');
-  assert.equal(lintClean.ok, true);
-  assert.equal(lintClean.findings.length, 0);
 
   const slicedArrow = sliceSourceCode([
     'const order = getOrder();',

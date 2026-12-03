@@ -370,14 +370,15 @@ test('AUD-649: getTaskProgressSnapshot bounds lock contention wait and avoids sa
       eval: true,
       workerData: { progressFile, lockDir, cidA, cidB, ws, sameTs, sab },
     });
+    const workerExitPromise = new Promise((resolve, reject) => {
+      worker.once('exit', () => resolve());
+      worker.once('error', reject);
+    });
     Atomics.wait(signal, 0, 0, 2000);
 
     try {
       const mergedSnap = getTaskProgressSnapshot({ workspaceRoot: ws, brainDirs: [], now: sameTs + 500 });
-      await new Promise((resolve, reject) => {
-        worker.once('exit', () => resolve());
-        worker.once('error', reject);
-      });
+      await workerExitPromise;
 
       const persisted = JSON.parse(fs.readFileSync(progressFile, 'utf8'));
       assert.equal(persisted.chats[cidA]?.percent, 84, 'Same-ms concurrent hook update on cidA must not be clobbered');

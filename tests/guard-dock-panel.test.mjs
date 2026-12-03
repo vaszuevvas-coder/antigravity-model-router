@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -12,6 +13,8 @@ import { buildPanelUi } from '../core/panel-ui-builder.mjs';
 import { knowledgeHub } from '../core/sqlite-knowledge-hub.mjs';
 import { startSidecarPanel } from '../sidecars/panel/server.mjs';
 import { invalidateGuardPulseCache } from '../sidecars/panel/lib/panel-telemetry-collectors.mjs';
+
+registerSuiteLifecycle(test);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -229,11 +232,12 @@ test('2. Hybrid Guard Dock (Variant B Lite + Variant C Full) compiled cleanly in
   }
 });
 
-test('3. Header Stack button & #setupDoctorBox are anchored inside #fullGuardRailWrap inside #lgStickyHud while #smartProjectBanner is removed', async () => {
+test('3. Guard Rail (#fullGuardRailWrap), Stack button & #setupDoctorBox are housed inside Bugs tab (.window-body) while #smartProjectBanner is removed', async () => {
   const vm = await import('node:vm');
   const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
   assert.equal(uiHtml.includes('id="smartProjectBanner"'), false, '#smartProjectBanner must be removed from ui.html');
-  assert.match(uiHtml, /<header class="lg-header lg-sticky-hud" id="lgStickyHud">[\s\S]*id="agLiveProgressWrap"[\s\S]*id="fullGuardRailWrap"[\s\S]*id="smartBannerDoctorBtn"[\s\S]*id="fullGuardDrawer"[\s\S]*id="setupDoctorBox"[\s\S]*<\/header>/, '#smartBannerDoctorBtn and #setupDoctorBox must be pinned inside #fullGuardRailWrap inside #lgStickyHud');
+  assert.doesNotMatch(uiHtml, /<header class="lg-header lg-sticky-hud" id="lgStickyHud">[\s\S]*id="fullGuardRailWrap"[\s\S]*<\/header>/, '#fullGuardRailWrap must NOT live inside #lgStickyHud (0px header shift)');
+  assert.match(uiHtml, /<div class="window-body">[\s\S]*<div class="gd-full-wrap" id="fullGuardRailWrap" data-tab-panel="bugs">[\s\S]*id="smartBannerDoctorBtn"[\s\S]*id="fullGuardDrawer"[\s\S]*id="setupDoctorBox"[\s\S]*id="bugsTopViewBar"/, '#smartBannerDoctorBtn, #fullGuardDrawer, and #setupDoctorBox must be anchored inside #fullGuardRailWrap[data-tab-panel="bugs"] inside .window-body');
   const m = uiHtml.match(/<script>([\s\S]*?)<\/script>\s*<\/body>/i);
   assert.ok(m, 'ui.html script tag not found');
   const fnMatch = m[1].match(/function syncPinnedWindowBodyCompanions\(\)[\s\S]*?\n\s{4}\}/);

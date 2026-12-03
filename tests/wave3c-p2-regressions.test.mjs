@@ -575,8 +575,7 @@ test('Subgroup 2.1 (AUD-269, AUD-271, AUD-272): project-graph-builder same-name 
     assert.equal(secondTargets.some((t) => t.includes('helperBeta')), true);
     assert.equal(secondTargets.some((t) => t.includes('helperAlpha')), false);
   } finally {
-    engine.stopAllWatchers?.();
-    engine.clearWorkspace?.(ws);
+    engine.close();
   }
 });
 
@@ -1013,8 +1012,7 @@ test('Subgroup 3.3 (AUD-376, 377, 379..381): ram-graph-queries lazy graphs, #sym
     assert.equal(verTest.ok, true);
     assert.equal(wsObj.simHashIndex?.has('tests/dup.test.mjs') || false, false);
   } finally {
-    engine.stopAllWatchers?.();
-    engine.clearWorkspace?.(ws);
+    engine.close();
   }
 });
 

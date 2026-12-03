@@ -344,8 +344,12 @@ test('Smart Composer (Ghost Text): two-stage RAM+GPU continuation, overlap sanit
 
   // 4) Server block order migration & UI HTML invariants
   const idxWrap = DEFAULT_PANEL_BLOCK_ORDER.indexOf('agLiveProgressWrap');
+  const idxTasks = DEFAULT_PANEL_BLOCK_ORDER.indexOf('tasksProgressCard');
   const idxComposer = DEFAULT_PANEL_BLOCK_ORDER.indexOf('smartComposerCard');
-  assert.ok(idxWrap >= 0 && idxComposer === idxWrap + 1, 'smartComposerCard must immediately follow agLiveProgressWrap');
+  assert.ok(
+    idxWrap >= 0 && idxTasks === idxWrap + 1 && idxComposer === idxTasks + 1,
+    'tasksProgressCard and smartComposerCard must immediately follow agLiveProgressWrap'
+  );
   assert.equal(COLLAPSIBLE_PANEL_CARD_IDS.size, 0);
 
   const migratedPatch = sanitizeStatePatch({

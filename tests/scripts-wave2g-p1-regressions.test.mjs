@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -19,6 +20,8 @@ import {
 } from '../scripts/pack-release.mjs';
 import { classifyModelToken } from '../scripts/benchmark-model-routing.mjs';
 import { synthesizeEdgeNeuralSegment } from '../scripts/lib/edge-tts-v2.mjs';
+
+registerSuiteLifecycle(test);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -584,8 +587,6 @@ test('AUD-546, AUD-550..552, AUD-557, AUD-560, AUD-563..565: CDP scripts fail fa
     'scripts/capture-live-media.mjs',
     'scripts/capture-shorts-ru-media.mjs',
     'scripts/run-mega-diagnostic.mjs',
-    'scripts/render-promo-video.mjs',
-    'scripts/render-shorts-ru.mjs',
   ];
   for (const rel of cdpFiles) {
     const text = fs.readFileSync(path.join(ROOT_DIR, rel), 'utf8');
@@ -604,12 +605,10 @@ test('AUD-546, AUD-550..552, AUD-557, AUD-560, AUD-563..565: CDP scripts fail fa
   const { launchBrowserCdp: launchMegaCdp } = await import('../scripts/run-mega-diagnostic.mjs');
   const { launchBrowserCdp: launchLiveCdp } = await import('../scripts/capture-live-media.mjs');
   const { launchBrowserCdp: launchShortsCdp } = await import('../scripts/capture-shorts-ru-media.mjs');
-  const { launchCdp: launchPromoCdp } = await import('../scripts/render-promo-video.mjs');
-  const { launchCdp: launchRuCdp } = await import('../scripts/render-shorts-ru.mjs');
 
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-wave2g-cdp-'));
   try {
-    for (const launcher of [launchMegaCdp, launchLiveCdp, launchShortsCdp, launchPromoCdp, launchRuCdp]) {
+    for (const launcher of [launchMegaCdp, launchLiveCdp, launchShortsCdp]) {
       const t0 = Date.now();
       await assert.rejects(
         launcher(path.join(tmpRoot, 'nonexistent-browser-bin.exe'), path.join(tmpRoot, 'profile')),
@@ -631,10 +630,9 @@ test('AUD-546, AUD-550..552, AUD-557, AUD-560, AUD-563..565: CDP scripts fail fa
 });
 
 test('AUD-558 & AUD-559: FFmpeg pipe controllers handle ENOENT, early exit without drain deadlock, and idempotent abort()', async () => {
-  const { createFfmpegPipeController: createPromoFf } = await import('../scripts/render-promo-video.mjs');
-  const { createFfmpegPipeController: createShortsFf } = await import('../scripts/render-shorts-ru.mjs');
+  const { createFfmpegPipeController: createSharedFf } = await import('../scripts/lib/media-runtime.mjs');
 
-  for (const createCtrl of [createPromoFf, createShortsFf]) {
+  for (const createCtrl of [createSharedFf]) {
     // 1) ENOENT spawn must reject cleanly via controller without uncaught 'error' event
     const missingProc = spawn('__nonexistent_ffmpeg_wave2g_bin__', [], {
       stdio: ['pipe', 'ignore', 'pipe'],
@@ -932,208 +930,8 @@ test('AUD-650, AUD-651 & AUD-652: capture-showcase-8m-media checks webglActive/r
   assert.match(src, /tmpDir cleanup failed/);
 });
 
-test('AUD-461, AUD-463 & AUD-464: render-promo-video resumes pipes, validates promo frames and wraps ffmpeg with timeout & stderr', async () => {
-  const { assertPromoFramesPresent, runFfmpegSync } = await import('../scripts/render-promo-video.mjs');
-  const promoSrc = fs.readFileSync(path.join(ROOT_DIR, 'scripts', 'render-promo-video.mjs'), 'utf8');
-  assert.match(promoSrc, /cleanupListeners[\s\S]*?proc\.stderr\?\.resume\?\.\(\);[\s\S]*?proc\.stdout\?\.resume\?\.\(\);/);
-  assert.doesNotMatch(promoSrc, /execFileSync\('ffmpeg'/);
-
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-wave2g-promo-'));
-  try {
-    assert.throws(
-      () => assertPromoFramesPresent(tmpRoot),
-      /Missing captured promo frames.*capture-live-media\.mjs/i
-    );
-    fs.mkdirSync(path.join(tmpRoot, 'cockpit'), { recursive: true });
-    fs.mkdirSync(path.join(tmpRoot, 'map'), { recursive: true });
-    fs.writeFileSync(path.join(tmpRoot, 'cockpit', 'frame-0001.png'), 'png');
-    fs.writeFileSync(path.join(tmpRoot, 'map', 'frame-0001.png'), 'png');
-    assert.doesNotThrow(() => assertPromoFramesPresent(tmpRoot));
-    assert.throws(
-      () => assertPromoFramesPresent(tmpRoot, { clips: { cockpitFrameCount: 10, mapFrameCount: 1 } }),
-      /Incomplete cockpit promo frames \(1\/10\)/
-    );
-  } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
-  }
-
-  let capturedOpts = null;
-  assert.throws(
-    () =>
-      runFfmpegSync(['-version'], {
-        timeoutMs: 1234,
-        label: 'ffmpeg test mux',
-        execFileSyncImpl(_bin, _args, opts) {
-          capturedOpts = opts;
-          const err = new Error('Command failed');
-          err.status = 1;
-          err.stderr = 'Invalid codec parameters';
-          throw err;
-        },
-      }),
-    /ffmpeg test mux failed \(exit=1\): Invalid codec parameters/
-  );
-  assert.equal(capturedOpts.timeout, 1234);
-  assert.equal(capturedOpts.encoding, 'utf8');
-});
-
-test('AUD-424 & AUD-425: render-shorts-ru strips <breath> for non-Gemini TTS and rescales overflowing chapters', async () => {
-  const { sanitizeTtsTextForProvider, alignShortsTimeline } = await import('../scripts/render-shorts-ru.mjs');
-  assert.equal(
-    sanitizeTtsTextForProvider('<breath> Тяжёлая <pause/> модель', { hasGeminiKey: false }),
-    'Тяжёлая модель'
-  );
-  assert.equal(
-    sanitizeTtsTextForProvider('<breath> Тяжёлая модель', { hasGeminiKey: true }),
-    '<breath> Тяжёлая модель'
-  );
-
-  // Single-take overflow (> 20.82s) must produce strictly increasing chapter bounds within 20.00s
-  const singleTakeOverflow = Array.from({ length: 5 }, (_, i) => ({
-    id: `s${i + 1}`,
-    singleTake: true,
-    audioPath: 'mono.wav',
-    engine: 'gemini',
-    monologueSpeechStartMs: 0,
-    monologueSpeechEndMs: 29500,
-    monologueDurationSec: 30.0,
-    speechStartMs: i * 5900,
-    speechEndMs: (i + 1) * 5900 - 100,
-    words: [],
-  }));
-  const stRes = alignShortsTimeline(singleTakeOverflow);
-  assert.equal(stRes.chapters[0].start, 0);
-  assert.equal(stRes.chapters[stRes.chapters.length - 1].end, 20);
-  for (let i = 0; i < stRes.chapters.length; i++) {
-    assert.ok(stRes.chapters[i].start < stRes.chapters[i].end, `single-take ch${i} invalid`);
-    if (i > 0) assert.equal(stRes.chapters[i].start, stRes.chapters[i - 1].end);
-  }
-
-  // Multi-segment overflow + short rawTts (<5) must rescale earlier chapters (<20) instead of scale=1.0
-  const multiOverflow = [
-    { id: 's1', engine: 'edge', audioPath: '1.wav', durationSec: 9.0, speechStartMs: 0, speechEndMs: 8800, words: [] },
-    { id: 's2', engine: 'edge', audioPath: '2.wav', durationSec: 9.0, speechStartMs: 0, speechEndMs: 8800, words: [] },
-    { id: 's3', engine: 'edge', audioPath: '3.wav', durationSec: 9.0, speechStartMs: 0, speechEndMs: 8800, words: [] },
-  ];
-  const msRes = alignShortsTimeline(multiOverflow);
-  assert.equal(msRes.chapters.length, 5);
-  assert.equal(msRes.chapters[0].start, 0);
-  assert.equal(msRes.chapters[4].end, 20);
-  assert.ok(msRes.chapters[3].end < 20, `Expected rescaled ch4.end < 20, got ${msRes.chapters[3].end}`);
-  for (let i = 0; i < msRes.chapters.length; i++) {
-    assert.ok(msRes.chapters[i].start < msRes.chapters[i].end, `multi ch${i} invalid`);
-    if (i > 0) assert.equal(msRes.chapters[i].start, msRes.chapters[i - 1].end);
-  }
-});
-
-test('AUD-658, AUD-660 & AUD-744: render-showcase-8m-ru validates chapter cache/concat, drains non-zero ffmpeg errors, kills on non-win32 and settles aborted workers', async () => {
-  const {
-    computeChapterCacheKey,
-    selectPendingChapterJobs,
-    createFfmpegPipeController: createShowcaseFf,
-    runChapterWorkerPool,
-  } = await import('../scripts/render-showcase-8m-ru.mjs');
-
-  const src = fs.readFileSync(path.join(ROOT_DIR, 'scripts', 'render-showcase-8m-ru.mjs'), 'utf8');
-  const mediaRuntimeSrc = fs.readFileSync(path.join(ROOT_DIR, 'scripts', 'lib', 'media-runtime.mjs'), 'utf8');
-  assert.match(src, /if\s*\(onlyChapter\)\s*\{[\s\S]*?return;/);
-  assert.match(src, /createSharedFfmpegPipeController\(/);
-  assert.match(mediaRuntimeSrc, /if\s*\(!ff\.killed\s*&&\s*ff\.exitCode\s*==\s*null\s*&&\s*ff\.signalCode\s*==\s*null\)\s*ff\.kill\('SIGKILL'\)/);
-
-  // AUD-658: cache key changes with frame/audio/htmlHash; --chapter selects only target chapter
-  const k1 = computeChapterCacheKey({
-    chapter: { id: 'ch01' },
-    startFrame: 0,
-    endFrame: 300,
-    scenes: [{ id: 'sc1', chapterId: 'ch01', startSec: 0, endSec: 10, durationSec: 10, audioDurationSec: 9.5 }],
-    htmlHash: 'hashA',
-  });
-  const k2 = computeChapterCacheKey({
-    chapter: { id: 'ch01' },
-    startFrame: 0,
-    endFrame: 300,
-    scenes: [{ id: 'sc1', chapterId: 'ch01', startSec: 0, endSec: 10, durationSec: 10, audioDurationSec: 11.2 }],
-    htmlHash: 'hashA',
-  });
-  assert.notEqual(k1, k2);
-
-  const jobs = [
-    { chapter: { id: 'ch01' }, outMp4Path: 'ch01.mp4', cacheMetaPath: 'ch01.mp4.cache.json', cacheKey: k1 },
-    { chapter: { id: 'ch02' }, outMp4Path: 'ch02.mp4', cacheMetaPath: 'ch02.mp4.cache.json', cacheKey: 'k2' },
-  ];
-  const onlyCh02 = selectPendingChapterJobs(jobs, { onlyChapter: 'ch02' });
-  assert.deepEqual(onlyCh02.map((j) => j.chapter.id), ['ch02']);
-  const staleCache = selectPendingChapterJobs(jobs, {
-    statFile: () => ({ size: 100000 }),
-    readCacheKey: (p) => (p.includes('ch01') ? 'old-stale-hash' : 'k2'),
-  });
-  assert.deepEqual(staleCache.map((j) => j.chapter.id), ['ch01']);
-
-  // AUD-660: non-zero exit rejects active drain waiter immediately with FFmpeg error
-  const drainWaiter = new EventEmitter();
-  drainWaiter.writableEnded = false;
-  drainWaiter.destroyed = false;
-  drainWaiter.write = () => false; // force backpressure drain wait
-  drainWaiter.end = () => {};
-  drainWaiter.destroy = () => { drainWaiter.destroyed = true; };
-  const fakeFf = new EventEmitter();
-  fakeFf.stdin = drainWaiter;
-  fakeFf.stderr = new EventEmitter();
-  fakeFf.killed = false;
-  fakeFf.exitCode = null;
-  let sigkillCount = 0;
-  fakeFf.kill = (sig) => { if (sig === 'SIGKILL') sigkillCount += 1; fakeFf.killed = true; };
-
-  const ctrl = createShowcaseFf(fakeFf);
-  const writePromise = ctrl.writeFrame(Buffer.from('frame'));
-  fakeFf.stderr.emit('data', Buffer.from('codec fail stderr'));
-  fakeFf.exitCode = 1;
-  fakeFf.emit('close', 1);
-  await assert.rejects(writePromise, /FFmpeg failed \(1\): codec fail stderr/);
-
-  // Active (not yet exited) process must receive SIGKILL on abort()
-  const liveFf = new EventEmitter();
-  liveFf.stdin = { destroy() {} };
-  liveFf.stderr = new EventEmitter();
-  liveFf.killed = false;
-  liveFf.exitCode = null;
-  liveFf.kill = (sig) => { if (sig === 'SIGKILL') sigkillCount += 1; liveFf.killed = true; };
-  const liveCtrl = createShowcaseFf(liveFf);
-  liveCtrl.abort();
-  assert.equal(sigkillCount, 1);
-
-  // AUD-744: failing worker aborts active handles and waits for all workers to settle before rejecting
-  let siblingSettled = false;
-  let abortedHandles = 0;
-  await assert.rejects(
-    runChapterWorkerPool([{ id: 1 }, { id: 2 }, { id: 3 }], {
-      concurrency: 2,
-      async renderJob(job, _wId, ctx) {
-        const handle = { abort() { abortedHandles += 1; } };
-        ctx.registerHandle(handle);
-        try {
-          if (job.id === 1) {
-            await new Promise((r) => setTimeout(r, 15));
-            throw new Error('worker-1-boom');
-          }
-          await new Promise((r) => setTimeout(r, 60));
-          siblingSettled = true;
-        } finally {
-          ctx.unregisterHandle(handle);
-        }
-      },
-    }),
-    /worker-1-boom/
-  );
-  assert.equal(siblingSettled, true, 'All workers must settle before worker pool rejects');
-  assert.ok(abortedHandles >= 1, 'Active handles must be aborted on first worker failure');
-});
-
-test('Shared media-runtime helpers and encodeStereoPcm16Wav clamp preserve contracts and edge safety', async () => {
+test('Shared media-runtime helpers preserve contracts and edge safety', async () => {
   const { decodeMonoWavSamples, createFfmpegPipeController } = await import('../scripts/lib/media-runtime.mjs');
-  const { encodeStereoPcm16Wav } = await import(
-    '../skills/programmatic-video-studio/scripts/compose-video-sfx.mjs'
-  );
 
   // Short/invalid WAV buffers return empty Float32Array instead of throwing
   assert.equal(decodeMonoWavSamples(null).length, 0);
@@ -1161,14 +959,6 @@ test('Shared media-runtime helpers and encodeStereoPcm16Wav clamp preserve contr
   assert.equal(decoded.length, 3);
   assert.ok(Math.abs(decoded[1] - 0.5) < 0.001);
   assert.ok(Math.abs(decoded[2] + 0.5) < 0.001);
-
-  // encodeStereoPcm16Wav honors custom clamp and caps invalid/over-1 clamp values safely
-  const clampedWav = encodeStereoPcm16Wav(new Float32Array([1.5]), new Float32Array([-1.5]), 48000, { clamp: 0.98 });
-  assert.equal(clampedWav.readInt16LE(44), Math.round(0.98 * 32767));
-  assert.equal(clampedWav.readInt16LE(46), Math.round(-0.98 * 32767));
-  const cappedWav = encodeStereoPcm16Wav(new Float32Array([1.5]), new Float32Array([-1.5]), 48000, { clamp: 2.5 });
-  assert.equal(cappedWav.readInt16LE(44), 32767);
-  assert.equal(cappedWav.readInt16LE(46), -32767);
 
   // createFfmpegPipeController respects errorPrefix on non-zero exit
   const proc = spawn(process.execPath, ['-e', 'process.exit(2)'], {

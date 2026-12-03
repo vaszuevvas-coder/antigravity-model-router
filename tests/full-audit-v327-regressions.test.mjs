@@ -284,7 +284,7 @@ test('5 & 6. Composer @symbol: beyond first 80 symbols + HTTP 400 on malformed J
     assert.equal(badJson.ok, false);
     assert.equal(badJson.error, 'Invalid JSON payload');
   } finally {
-    await new Promise((resolve) => srv.close(resolve));
+    await new Promise((resolve) => { srv.close(resolve); srv.closeAllConnections?.(); });
   }
 });
 

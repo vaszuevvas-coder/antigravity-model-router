@@ -44,10 +44,29 @@
 
     <header class="lg-header lg-sticky-hud" id="lgStickyHud">
       <div class="lg-header-top">
-        <div class="lg-brand">
-          <span class="lg-brand-orb" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M2 8h3.5M10.5 8H14M5.5 8L8 4.5 10.5 8 8 11.5z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-          <span class="lg-brand-title" title="Что делает: панель управления роутером The Tunnel, локальным ускорением (RAM/GPU/CPU) и контурами защиты кода.
+        <div class="lg-header-brand-cluster">
+          <div class="lg-brand">
+            <span class="lg-brand-orb" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M2 8h3.5M10.5 8H14M5.5 8L8 4.5 10.5 8 8 11.5z" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+            <span class="lg-brand-title" title="Что делает: панель управления роутером The Tunnel, локальным ускорением (RAM/GPU/CPU) и контурами защиты кода.
 Зачем: экономит квоту облачных моделей и удерживает агента от лишних чтений и ошибок.">The Tunnel</span>
+          </div>
+          <div class="hw-header-live-bar hw-header-inline-pills" id="hwLiveHeaderPills">
+            <button type="button" class="hw-live-pill is-off" id="topRamLivePill" data-action="toggleLiteRamOnly" aria-pressed="false" title="Что делает: показывает статус кэша проекта в оперативной памяти (RAM) и мгновенных AST-срезов.
+Зачем: агент читает нужные строки из ОЗУ за <1 мс вместо повторного чтения целых файлов. Клик включает или выключает RAM-кэш.">
+              <span class="hw-live-dot"></span>
+              <span class="hw-live-text" id="topRamLiveText">RAM · Ожидание</span>
+            </button>
+            <button type="button" class="hw-live-pill is-off" id="topGpuLivePill" data-action="toggleLiteGpuOnly" aria-pressed="false" title="Что делает: показывает статус локальной видеомодели Ollama (сжатие логов, смысловой поиск, ревью диффов).
+Зачем: берёт рутинную фильтрацию на вашу видеокарту и экономит токены облачной модели. Клик включает или выключает локальную GPU.">
+              <span class="hw-live-dot"></span>
+              <span class="hw-live-text" id="topGpuLiveText">GPU · Ожидание</span>
+            </button>
+            <button type="button" class="hw-live-pill is-off" id="topCpuLivePill" data-action="toggleLiteCpuOnly" aria-pressed="false" title="Что делает: показывает загрузку пула потоков процессора на разборе AST, триграмм-поиске и микро-тестах.
+Зачем: ускоряет поиск и проверки без тормозов интерфейса. Клик включает или выключает многопоточный пул CPU.">
+              <span class="hw-live-dot"></span>
+              <span class="hw-live-text" id="topCpuLiveText">CPU · Ожидание</span>
+            </button>
+          </div>
         </div>
         <div class="lg-header-actions">
           <button class="lg-icon-btn theme-header-btn" type="button" id="panelThemeToggleBtn" data-action="togglePanelTheme" aria-pressed="false" title="Переключить тему интерфейса (Тёмная / Светлая)" aria-label="Переключить тему">
@@ -80,12 +99,10 @@
         </div>
       </div>
 
-      <!-- Встроенный в Sticky HUD компактный мульти-чатовый прогресс задач -->
+      <!-- Компактный Sticky HUD: авторежим проекта (скрытый переключатель) и авто-тикер активных задач -->
       <div class="ag-progress-wrap" id="agLiveProgressWrap">
-        <div class="ag-progress-top-row">
+        <div class="ag-progress-top-row is-ws-switcher-hidden">
           <div class="ag-progress-header-left">
-            <span class="ag-progress-heading" id="agProgressHeadingText" title="Что делает: в реальном времени отслеживает ход выполнения задач, запущенных субагентов и фоновые команды во всех активных чатах.
-Зачем: позволяет контролировать прогресс и зависшие этапы, не переключаясь между окнами.">Прогресс задач</span>
             <div class="lg-select-wrap ws-switcher-wrap" id="panelWorkspaceSelectWrap">
               <select id="sel-panelWorkspace" class="lg-select-native" tabindex="-1" aria-hidden="true" data-change-action="selectPanelWorkspace"></select>
               <div class="ws-switcher-capsule" id="wsSwitcherCapsule">
@@ -102,10 +119,92 @@
           </div>
           <div class="ag-progress-header-right">
             <div id="agRecentProjectsBar" style="display: flex; gap: 4px; flex-wrap: wrap;"></div>
-            <button type="button" id="btnRecentCompletedTasks" class="win-btn ws-reset-auto-btn ag-recent-completed-btn" data-action="toggleRecentCompletedPopover" aria-expanded="false" aria-haspopup="true" style="display: none;" title="Недавние выполненные задачи" aria-label="Недавние выполненные задачи">
-              <span class="ag-recent-completed-label" data-i18n-ru="✓ Недавние" data-i18n-en="✓ Recent">✓ Недавние</span>
-              <span class="ag-recent-completed-count">0</span>
+          </div>
+        </div>
+        <!-- Авто-скрывающийся 1-строчный тикер активных задач (до 3 пилюль; 0px в простое и на вкладке «Задачи») -->
+        <div class="ag-header-ticker" id="agHeaderTaskTicker" style="display: none;" role="region" aria-label="Активные задачи"></div>
+      </div>
+    </header>
+
+    <div class="full-workspace-shell" id="fullWorkspaceShell">
+      <!-- Левое вертикальное меню 8 категорий + Единый профиль -->
+      <aside class="full-left-rail" id="fullTabsBar">
+        <div class="full-rail-nav" role="tablist" aria-label="Разделы панели">
+          <div class="full-rail-group">
+            <button type="button" class="full-rail-btn" id="fullTabBtn-tasks" role="tab" aria-selected="false" data-full-tab="tasks" data-action="setPanelFullTab" data-arg="tasks" title="Задачи: прогресс активных чатов, шаги, субагенты, фоновые команды и история недавних задач">
+              <span class="full-tab-tasks-dot" id="fullTabTasksDot" style="display: none;" aria-hidden="true"></span>
+              <span class="full-rail-badge" id="fullTabBadge-tasks" aria-hidden="true"></span>
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 4.5l1.3 1.3 2.4-2.5M8 4.5h5.5M2.5 8.5l1.3 1.3 2.4-2.5M8 8.5h5.5M2.8 12.2h2.4M8 12.2h5.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span>Задачи</span>
             </button>
+            <button type="button" class="full-rail-btn is-active" id="fullTabBtn-cockpit" role="tab" aria-selected="true" data-full-tab="cockpit" data-action="setPanelFullTab" data-arg="cockpit" title="Умный чат: ввод промпта с автодополнением из RAM, @файлами, скриншотами и локальным RAG">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 3.5h11v7.5H6.5L3.5 13.5V11h-1z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/></svg>
+              <span>Умный чат</span>
+            </button>
+            <button type="button" class="full-rail-btn" id="fullTabBtn-behavior" role="tab" aria-selected="false" data-full-tab="behavior" data-action="setPanelFullTab" data-arg="behavior" title="Поведение агента: тариф, советник/автопилот, превью дизайна A/B/C и Командный Рой">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 4.5h10M3 8h10M3 11.5h10" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="5.5" cy="4.5" r="1.4" fill="currentColor"/><circle cx="10.5" cy="8" r="1.4" fill="currentColor"/><circle cx="6.5" cy="11.5" r="1.4" fill="currentColor"/></svg>
+              <span>Поведение</span>
+            </button>
+            <button type="button" class="full-rail-btn" id="fullTabBtn-economy" role="tab" aria-selected="false" data-full-tab="economy" data-action="setPanelFullTab" data-arg="economy" title="Статистика: реальная экономия токенов по слоям и счётчик ходов за 5 часов">
+              <span class="full-tab-alert-dot" id="fullTabEconomyDot" style="display: none;" aria-hidden="true"></span>
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 12.5V8.5M6.5 12.5V5M10.5 12.5V7M14 12.5V3.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/></svg>
+              <span>Статистика</span>
+            </button>
+            <button type="button" class="full-rail-btn" id="fullTabBtn-hardware" role="tab" aria-selected="false" data-full-tab="hardware" data-action="setPanelFullTab" data-arg="hardware" title="Ресурсы ПК: RAM, GPU VRAM, CPU потоки, модели Ollama и движки ускорения">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5" stroke="currentColor" stroke-width="1.35"/><path d="M6 1.5v2M10 1.5v2M6 12.5v2M10 12.5v2M1.5 6h2M1.5 10h2M12.5 6h2M12.5 10h2" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>
+              <span>Ресурсы</span>
+            </button>
+            <button type="button" class="full-rail-btn" id="fullTabBtn-bugs" role="tab" aria-selected="false" data-full-tab="bugs" data-action="setPanelFullTab" data-arg="bugs" title="Баги и Дозор: Фоновый Дозор, снимки отката, Git-песочницы, Circuit Breaker и хрупкость файлов">
+              <span class="full-tab-alert-dot is-warn" id="fullTabCoreDot" style="display: none;" aria-hidden="true"></span>
+              <span class="full-rail-badge" id="fullTabBadge-bugs" aria-hidden="true"></span>
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3.5v9M4.5 6.5h7M4.5 10h7M5.5 4.5a2.5 2.5 0 0 1 5 0v5a2.5 2.5 0 0 1-5 0v-5z" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>
+              <span>Баги</span>
+            </button>
+            <button type="button" class="full-rail-btn" id="fullTabBtn-memory" role="tab" aria-selected="false" data-full-tab="memory" data-action="setPanelFullTab" data-arg="memory" title="Память проекта: контекст эпох, модули разведки, NVMe SQLite, реестр граблей и инстинкты">
+              <span class="full-rail-badge" id="fullTabBadge-memory" aria-hidden="true"></span>
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><ellipse cx="8" cy="4" rx="4.8" ry="1.8" stroke="currentColor" stroke-width="1.3"/><path d="M3.2 4v4c0 1 2.15 1.8 4.8 1.8s4.8-.8 4.8-1.8V4M3.2 8v4c0 1 2.15 1.8 4.8 1.8s4.8-.8 4.8-1.8V8" stroke="currentColor" stroke-width="1.3"/></svg>
+              <span>Память</span>
+            </button>
+            <button type="button" class="full-rail-btn" id="fullTabBtn-settings" role="tab" aria-selected="false" data-full-tab="settings" data-action="setPanelFullTab" data-arg="settings" title="Настройки: навыки ИИ-Пилота, профиль хуков, контуры безопасности, AgentShield и бэкап профиля">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6.6 2.2h2.8l.45 1.65a4.6 4.6 0 0 1 1.15.66l1.62-.46 1.4 2.42-1.18 1.2c.06.22.09.45.09.68s-.03.46-.09.68l1.18 1.2-1.4 2.42-1.62-.46a4.6 4.6 0 0 1-1.15.66l-.45 1.65H6.6l-.45-1.65a4.6 4.6 0 0 1-1.15-.66l-1.62.46-1.4-2.42 1.18-1.2A4.5 4.5 0 0 1 3.07 8c0-.23.03-.46.09-.68l-1.18-1.2 1.4-2.42 1.62.46c.35-.28.74-.5 1.15-.66L6.6 2.2z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" stroke="currentColor" stroke-width="1.25"/></svg>
+              <span>Настройки</span>
+            </button>
+          </div>
+        </div>
+        <div class="full-rail-divider" aria-hidden="true"></div>
+        <!-- ЕДИНЫЙ ПРОФИЛЬ (Эконом / Баланс / Турбо), прикреплённый к левому пульту -->
+        <div class="unified-preset-bar" id="unifiedPresetBar" role="region" aria-label="Единый профиль работы">
+          <span class="unified-preset-caption" data-i18n-ru="Режим" data-i18n-en="Mode">Режим</span>
+          <div class="unified-preset-top">
+            <div class="unified-preset-actions">
+              <span class="preset-custom-pill" id="unifiedPresetCustomPill" style="display: none;">Свой</span>
+              <div class="win-btn-group unified-preset-group" id="unifiedPresetGroup" role="group" aria-label="Выбор единого профиля">
+                <button type="button" class="win-btn" data-unified-preset="eco" data-action="applyUnifiedPreset" data-arg="eco" title="Беречь квоту и ресурсы: Ускорение Эконом · Дозор Тихий · Хуки Лёгкий · Разведка Базовый · Защита Лёгкий">
+                  <svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M13.2 2.8C8.2 2.8 4.4 5.4 3.5 10.2c-.2 1.1.7 2 1.8 1.8 4.8-.9 7.9-4.2 7.9-9.2zM3.2 12.8L8.4 7.6" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span>Эконом</span>
+                </button>
+                <button type="button" class="win-btn" data-unified-preset="balance" data-action="applyUnifiedPreset" data-arg="balance" title="Рекомендуемый режим на каждый день: Ускорение Баланс · Дозор Полный · Хуки Стандарт · Разведка Полный · Защита Стандарт">
+                  <svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.2v11.6M4.5 13.8h7M3 5.2h10M3 5.2L1.8 8.6a1.7 1.7 0 0 0 2.4 0L3 5.2zM13 5.2l-1.2 3.4a1.7 1.7 0 0 0 2.4 0L13 5.2z" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span>Баланс</span>
+                </button>
+                <button type="button" class="win-btn" data-unified-preset="turbo" data-action="applyUnifiedPreset" data-arg="turbo" title="Максимум защиты и скорости: Ускорение Максимум · Дозор Максимум · Хуки Строгий · Разведка Полный · Защита Параноик">
+                  <svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M9 1.8L4 8.8h4l-1 5.4 5-7H8l1-5.4z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/></svg>
+                  <span>Турбо</span>
+                </button>
+              </div>
+            </div>
+          </div>
+          <div class="unified-preset-summary" id="unifiedPresetSummary">Ускорение: Баланс · Дозор: Полный · Хуки: Стандарт · Разведка: Полный · Защита: Стандарт</div>
+        </div>
+      </aside>
+
+      <div class="window-body">
+      <!-- 0. ЗАДАЧИ: живой прогресс активных чатов, субагентов, фоновых команд и история -->
+      <section class="lg-card ag-tasks-card" id="tasksProgressCard" data-tab-panel="tasks">
+        <div class="lg-card-head">
+          <span class="lg-card-title" id="agProgressHeadingText" title="Что делает: в реальном времени отслеживает ход выполнения задач, запущенных субагентов и фоновые команды во всех активных чатах.
+Зачем: позволяет контролировать прогресс и зависшие этапы, не переключаясь между окнами.">Прогресс задач</span>
+          <div class="lg-card-head-actions">
             <button type="button" id="btnResetStaleProgress" class="win-btn ws-reset-auto-btn ag-progress-clear-btn" data-action="resetStaleProgressChats" style="display: none;" title="Сбросить зависшие или завершённые карточки чатов" aria-label="Сбросить зависшие или завершённые карточки чатов">
               <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                 <path d="M12.8 2.2L8.4 6.6M5.8 6.8l3.4 3.4M4.4 8.2l5.2-1.4-1.4 5.2-5.4 1.8 1.6-5.6zM2.2 13.8l2-1.2" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
@@ -113,31 +212,6 @@
             </button>
           </div>
         </div>
-        <div class="ag-recent-completed-popover" id="agRecentCompletedPopover" aria-hidden="true" style="display: none;">
-          <div class="ag-recent-completed-popover-head">
-            <span class="ag-recent-completed-popover-title" data-i18n-ru="Недавние задачи" data-i18n-en="Recent tasks">Недавние задачи</span>
-            <button type="button" class="ag-recent-clear-btn" data-action="clearRecentCompletedTasks" data-i18n-ru="Очистить" data-i18n-en="Clear">Очистить</button>
-          </div>
-          <div class="ag-recent-completed-list" id="agRecentCompletedList"></div>
-        </div>
-        <div class="hw-header-live-bar" id="hwLiveHeaderPills">
-          <button type="button" class="hw-live-pill is-off" id="topRamLivePill" data-action="toggleLiteRamOnly" aria-pressed="false" title="Что делает: показывает статус кэша проекта в оперативной памяти (RAM) и мгновенных AST-срезов.
-Зачем: агент читает нужные строки из ОЗУ за <1 мс вместо повторного чтения целых файлов. Клик включает или выключает RAM-кэш.">
-            <span class="hw-live-dot"></span>
-            <span class="hw-live-text" id="topRamLiveText">RAM · Ожидание</span>
-          </button>
-          <button type="button" class="hw-live-pill is-off" id="topGpuLivePill" data-action="toggleLiteGpuOnly" aria-pressed="false" title="Что делает: показывает статус локальной видеомодели Ollama (сжатие логов, смысловой поиск, ревью диффов).
-Зачем: берёт рутинную фильтрацию на вашу видеокарту и экономит токены облачной модели. Клик включает или выключает локальную GPU.">
-            <span class="hw-live-dot"></span>
-            <span class="hw-live-text" id="topGpuLiveText">GPU · Ожидание</span>
-          </button>
-          <button type="button" class="hw-live-pill is-off" id="topCpuLivePill" data-action="toggleLiteCpuOnly" aria-pressed="false" title="Что делает: показывает загрузку пула потоков процессора на разборе AST, триграмм-поиске и микро-тестах.
-Зачем: ускоряет поиск и проверки без тормозов интерфейса. Клик включает или выключает многопоточный пул CPU.">
-            <span class="hw-live-dot"></span>
-            <span class="hw-live-text" id="topCpuLiveText">CPU · Ожидание</span>
-          </button>
-        </div>
-
         <div class="ag-chats-stack" id="agActiveChatsStack">
           <div class="ag-chat-task-item" data-cid="__primary_slot__">
             <div class="ag-progress-capsule">
@@ -190,127 +264,22 @@
             <div class="ag-context-pills-row" style="display: none;"></div>
           </div>
         </div>
-      </div>
-
-      <!-- FULL GUARD RAIL: закреплённая под прогрессом полоса уведомлений защиты -->
-      <div class="gd-full-wrap" id="fullGuardRailWrap">
-        <div class="gd-full-rail" role="toolbar" aria-label="Пульс защиты и инстинктов">
-          <div class="gd-rail-icons" id="fullGuardButtons" role="tablist" aria-label="Контуры защиты">
-            <div class="gd-rail-active-pill" id="fullGuardActivePill" aria-hidden="true"></div>
-            <button type="button" class="gd-rail-btn" id="gdFullBtn-bugs" data-action="toggleGuardTab" data-arg="full:bugs" role="tab" aria-selected="false" aria-label="Баги и Фоновый Дозор" title="Баги и Дозор: сломанные контракты, находки BugBot, клоны и сбои Wiretap. Нажмите для списка и починки в 1 клик.">
-              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3.5v9M4.5 6.5h7M4.5 10h7M5.5 4.5a2.5 2.5 0 0 1 5 0v5a2.5 2.5 0 0 1-5 0v-5z" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>
-              <span class="gd-rail-label">Баги</span>
-              <span class="gd-rail-badge is-ok" id="gdFullBadge-bugs"></span>
+        <!-- Сворачиваемый блок недавних завершённых задач (свёрнут при активных задачах, раскрыт в простое) -->
+        <div class="ag-recent-section" id="agRecentCompletedSection" style="display: none;">
+          <div class="ag-recent-section-head">
+            <button type="button" id="btnRecentCompletedTasks" class="ag-recent-toggle-btn" data-action="toggleRecentCompletedPopover" aria-expanded="false" aria-controls="agRecentCompletedPopover" title="Недавние выполненные задачи" aria-label="Недавние выполненные задачи">
+              <svg class="ag-recent-chevron" width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6 3.75L10.25 8L6 12.25" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span class="ag-recent-completed-label" data-i18n-ru="✓ Недавние" data-i18n-en="✓ Recent">✓ Недавние</span>
+              <span class="ag-recent-completed-count">0</span>
             </button>
-            <button type="button" class="gd-rail-btn" id="gdFullBtn-shield" data-action="toggleGuardTab" data-arg="full:shield" role="tab" aria-selected="false" aria-label="Безопасность AgentShield" title="Щит (AgentShield): проверка MCP, хуков и SKILL.md на утечки секретов и prompt-injection.">
-              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.2l5 2v4c0 3-2.1 5-5 5.8-2.9-.8-5-2.8-5-5.8v-4l5-2z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/></svg>
-              <span class="gd-rail-label">Щит</span>
-              <span class="gd-rail-badge is-ok" id="gdFullBadge-shield"></span>
-            </button>
-            <button type="button" class="gd-rail-btn" id="gdFullBtn-instincts" data-action="toggleGuardTab" data-arg="full:instincts" role="tab" aria-selected="false" aria-label="Инстинкты проекта" title="Инстинкты проекта: накопленные паттерны, готовые к превращению в постоянный навык SKILL.md.">
-              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M9 2L4.2 8.8H8L7 14l4.8-6.8H8L9 2z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/></svg>
-              <span class="gd-rail-label">Инстинкты</span>
-              <span class="gd-rail-badge is-ok" id="gdFullBadge-instincts"></span>
-            </button>
-            <button type="button" class="gd-rail-btn" id="gdFullBtn-risks" data-action="toggleGuardTab" data-arg="full:risks" role="tab" aria-selected="false" aria-label="Риски: грабли, хрупкость и Circuit Breaker" title="Риски: Реестр грабель, хрупкие файлы Bayesian v2 и автомат Circuit Breaker.">
-              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.5L13.8 12.8H2.2L8 2.5zM8 6.5v3" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              <span class="gd-rail-label">Риски</span>
-              <span class="gd-rail-badge is-ok" id="gdFullBadge-risks"></span>
-            </button>
-            <button type="button" class="gd-rail-btn" id="gdFullBtn-env" data-action="toggleGuardTab" data-arg="full:env" role="tab" aria-selected="false" aria-label="Среда, GATES.md и техдолг" title="Среда и контроль: Health-Doctor, чеклист GATES.md и техдолг shortcut:.">
-              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.35"/><path d="M5.6 8.2l1.6 1.6 3.3-3.4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              <span class="gd-rail-label">Среда</span>
-              <span class="gd-rail-badge is-ok" id="gdFullBadge-env"></span>
-            </button>
-            <button type="button" class="gd-rail-btn" id="smartBannerDoctorBtn" data-action="toggleSetupDoctor" aria-expanded="false" aria-label="Стек проекта и диагностика" title="Что делает: проверяет стек проекта, .agentignore, DESIGN.md, GATES.md и здоровье локальных служб с починкой в 1 клик.
-Зачем: быстро находит проблемы окружения и настраивает профильные навыки под язык и фреймворк.">
-              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2 5.5l6-3 6 3-6 3-6-3zM2 8.5l6 3 6-3M2 11.5l6 3 6-3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              <span class="gd-rail-label">Стек</span>
-            </button>
-            <button type="button" class="gd-rail-btn gd-rail-action-btn" id="btnFullGuardAuditAll" data-action="runGuardAudit" data-arg="all" aria-label="Проверить всё" title="Запустить все локальные проверки сразу (0 облачных токенов): Дозор, AgentShield, Инстинкты, Риски и Среда">
-              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.35-3.42M13 2.5v2.4h-2.4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              <span class="gd-rail-label" id="btnFullGuardAuditAllLabel">Всё</span>
-            </button>
-            <button type="button" class="gd-rail-btn gd-rail-action-btn" id="btnFullGuardDeepAudit" data-action="sendDeepStressAuditToChat" aria-label="Глубокий стресс-аудит" title="Запустить глубокий стресс-аудит безопасности, гонок, утечек и контрактов в чат">
-              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2 8h2.4l1.6-4.2L8.2 12l1.8-4H14" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              <span class="gd-rail-label">Аудит</span>
-            </button>
+            <button type="button" class="ag-recent-clear-btn" data-action="clearRecentCompletedTasks" data-i18n-ru="Очистить" data-i18n-en="Clear">Очистить</button>
+          </div>
+          <div class="ag-recent-completed-popover ag-recent-collapsible-body" id="agRecentCompletedPopover" aria-hidden="true" style="display: none;">
+            <div class="ag-recent-completed-list" id="agRecentCompletedList"></div>
           </div>
         </div>
-        <div class="gd-drawer gd-full-drawer" id="fullGuardDrawer" style="display: none;">
-          <div class="gd-drawer-head" id="fullGuardDrawerHead"></div>
-          <div class="gd-drawer-body" id="fullGuardDrawerBody"></div>
-        </div>
-        <div class="sunken-box" id="setupDoctorBox" style="display: none; font-size: 11px;"></div>
-      </div>
-    </header>
+      </section>
 
-    <div class="full-workspace-shell" id="fullWorkspaceShell">
-      <!-- Левое вертикальное меню 7 категорий + Единый профиль -->
-      <aside class="full-left-rail" id="fullTabsBar">
-        <div class="full-rail-nav" role="tablist" aria-label="Разделы панели">
-          <div class="full-rail-group">
-            <button type="button" class="full-rail-btn is-active" id="fullTabBtn-cockpit" role="tab" aria-selected="true" data-full-tab="cockpit" data-action="setPanelFullTab" data-arg="cockpit" title="Умный чат: ввод промпта с автодополнением из RAM, @файлами, скриншотами и локальным RAG">
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 3.5h11v7.5H6.5L3.5 13.5V11h-1z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/></svg>
-              <span>Умный чат</span>
-            </button>
-            <button type="button" class="full-rail-btn" id="fullTabBtn-behavior" role="tab" aria-selected="false" data-full-tab="behavior" data-action="setPanelFullTab" data-arg="behavior" title="Поведение агента: тариф, советник/автопилот, превью дизайна A/B/C и Командный Рой">
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 4.5h10M3 8h10M3 11.5h10" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="5.5" cy="4.5" r="1.4" fill="currentColor"/><circle cx="10.5" cy="8" r="1.4" fill="currentColor"/><circle cx="6.5" cy="11.5" r="1.4" fill="currentColor"/></svg>
-              <span>Поведение</span>
-            </button>
-            <button type="button" class="full-rail-btn" id="fullTabBtn-economy" role="tab" aria-selected="false" data-full-tab="economy" data-action="setPanelFullTab" data-arg="economy" title="Статистика: реальная экономия токенов по слоям и счётчик ходов за 5 часов">
-              <span class="full-tab-alert-dot" id="fullTabEconomyDot" style="display: none;" aria-hidden="true"></span>
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 12.5V8.5M6.5 12.5V5M10.5 12.5V7M14 12.5V3.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/></svg>
-              <span>Статистика</span>
-            </button>
-            <button type="button" class="full-rail-btn" id="fullTabBtn-hardware" role="tab" aria-selected="false" data-full-tab="hardware" data-action="setPanelFullTab" data-arg="hardware" title="Ресурсы ПК: RAM, GPU VRAM, CPU потоки, модели Ollama и движки ускорения">
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5" stroke="currentColor" stroke-width="1.35"/><path d="M6 1.5v2M10 1.5v2M6 12.5v2M10 12.5v2M1.5 6h2M1.5 10h2M12.5 6h2M12.5 10h2" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>
-              <span>Ресурсы</span>
-            </button>
-            <button type="button" class="full-rail-btn" id="fullTabBtn-bugs" role="tab" aria-selected="false" data-full-tab="bugs" data-action="setPanelFullTab" data-arg="bugs" title="Баги и Дозор: Фоновый Дозор, снимки отката, Git-песочницы, Circuit Breaker и хрупкость файлов">
-              <span class="full-tab-alert-dot is-warn" id="fullTabCoreDot" style="display: none;" aria-hidden="true"></span>
-              <span class="full-rail-badge" id="fullTabBadge-bugs" aria-hidden="true"></span>
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3.5v9M4.5 6.5h7M4.5 10h7M5.5 4.5a2.5 2.5 0 0 1 5 0v5a2.5 2.5 0 0 1-5 0v-5z" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>
-              <span>Баги</span>
-            </button>
-            <button type="button" class="full-rail-btn" id="fullTabBtn-memory" role="tab" aria-selected="false" data-full-tab="memory" data-action="setPanelFullTab" data-arg="memory" title="Память проекта: контекст эпох, модули разведки, NVMe SQLite, реестр граблей и инстинкты">
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><ellipse cx="8" cy="4" rx="4.8" ry="1.8" stroke="currentColor" stroke-width="1.3"/><path d="M3.2 4v4c0 1 2.15 1.8 4.8 1.8s4.8-.8 4.8-1.8V4M3.2 8v4c0 1 2.15 1.8 4.8 1.8s4.8-.8 4.8-1.8V8" stroke="currentColor" stroke-width="1.3"/></svg>
-              <span>Память</span>
-            </button>
-            <button type="button" class="full-rail-btn" id="fullTabBtn-settings" role="tab" aria-selected="false" data-full-tab="settings" data-action="setPanelFullTab" data-arg="settings" title="Настройки: навыки ИИ-Пилота, профиль хуков, контуры безопасности, AgentShield и бэкап профиля">
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6.6 2.2h2.8l.45 1.65a4.6 4.6 0 0 1 1.15.66l1.62-.46 1.4 2.42-1.18 1.2c.06.22.09.45.09.68s-.03.46-.09.68l1.18 1.2-1.4 2.42-1.62-.46a4.6 4.6 0 0 1-1.15.66l-.45 1.65H6.6l-.45-1.65a4.6 4.6 0 0 1-1.15-.66l-1.62.46-1.4-2.42 1.18-1.2A4.5 4.5 0 0 1 3.07 8c0-.23.03-.46.09-.68l-1.18-1.2 1.4-2.42 1.62.46c.35-.28.74-.5 1.15-.66L6.6 2.2z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" stroke="currentColor" stroke-width="1.25"/></svg>
-              <span>Настройки</span>
-            </button>
-          </div>
-        </div>
-        <div class="full-rail-divider" aria-hidden="true"></div>
-        <!-- ЕДИНЫЙ ПРОФИЛЬ (Эконом / Баланс / Турбо), прикреплённый к левому пульту -->
-        <div class="unified-preset-bar" id="unifiedPresetBar" role="region" aria-label="Единый профиль работы">
-          <span class="unified-preset-caption" data-i18n-ru="Режим" data-i18n-en="Mode">Режим</span>
-          <div class="unified-preset-top">
-            <div class="unified-preset-actions">
-              <span class="preset-custom-pill" id="unifiedPresetCustomPill" style="display: none;">Свой</span>
-              <div class="win-btn-group unified-preset-group" id="unifiedPresetGroup" role="group" aria-label="Выбор единого профиля">
-                <button type="button" class="win-btn" data-unified-preset="eco" data-action="applyUnifiedPreset" data-arg="eco" title="Беречь квоту и ресурсы: Ускорение Эконом · Дозор Тихий · Хуки Лёгкий · Разведка Базовый · Защита Лёгкий">
-                  <svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M13.2 2.8C8.2 2.8 4.4 5.4 3.5 10.2c-.2 1.1.7 2 1.8 1.8 4.8-.9 7.9-4.2 7.9-9.2zM3.2 12.8L8.4 7.6" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                  <span>Эконом</span>
-                </button>
-                <button type="button" class="win-btn" data-unified-preset="balance" data-action="applyUnifiedPreset" data-arg="balance" title="Рекомендуемый режим на каждый день: Ускорение Баланс · Дозор Полный · Хуки Стандарт · Разведка Полный · Защита Стандарт">
-                  <svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.2v11.6M4.5 13.8h7M3 5.2h10M3 5.2L1.8 8.6a1.7 1.7 0 0 0 2.4 0L3 5.2zM13 5.2l-1.2 3.4a1.7 1.7 0 0 0 2.4 0L13 5.2z" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                  <span>Баланс</span>
-                </button>
-                <button type="button" class="win-btn" data-unified-preset="turbo" data-action="applyUnifiedPreset" data-arg="turbo" title="Максимум защиты и скорости: Ускорение Максимум · Дозор Максимум · Хуки Строгий · Разведка Полный · Защита Параноик">
-                  <svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M9 1.8L4 8.8h4l-1 5.4 5-7H8l1-5.4z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/></svg>
-                  <span>Турбо</span>
-                </button>
-              </div>
-            </div>
-          </div>
-          <div class="unified-preset-summary" id="unifiedPresetSummary">Ускорение: Баланс · Дозор: Полный · Хуки: Стандарт · Разведка: Полный · Защита: Стандарт</div>
-        </div>
-      </aside>
-
-      <div class="window-body">
       <!-- 1. УМНЫЙ ЧАТ (GHOST TEXT: RAM <10мс + OLLAMA GPU, 0 ТОКЕНОВ GEMINI) -->
       <section class="lg-card" id="smartComposerCard" data-tab-panel="cockpit">
         <div class="lg-card-head">
@@ -1233,6 +1202,58 @@
         </div>
       </section>
 
+      <!-- 5. БАГИ: ПАНЕЛЬ КОНТУРОВ ЗАЩИТЫ И БЫСТРОЙ ПОЧИНКИ (внутри вкладки, 0px сдвига шапки) -->
+      <div class="gd-full-wrap" id="fullGuardRailWrap" data-tab-panel="bugs">
+        <div class="gd-full-rail" role="toolbar" aria-label="Пульс защиты и инстинктов">
+          <div class="gd-rail-icons" id="fullGuardButtons" role="tablist" aria-label="Контуры защиты">
+            <div class="gd-rail-active-pill" id="fullGuardActivePill" aria-hidden="true"></div>
+            <button type="button" class="gd-rail-btn" id="gdFullBtn-bugs" data-action="toggleGuardTab" data-arg="full:bugs" role="tab" aria-selected="false" aria-label="Баги и Фоновый Дозор" title="Баги и Дозор: сломанные контракты, находки BugBot, клоны и сбои Wiretap. Нажмите для списка и починки в 1 клик.">
+              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3.5v9M4.5 6.5h7M4.5 10h7M5.5 4.5a2.5 2.5 0 0 1 5 0v5a2.5 2.5 0 0 1-5 0v-5z" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>
+              <span class="gd-rail-label">Баги</span>
+              <span class="gd-rail-badge is-ok" id="gdFullBadge-bugs"></span>
+            </button>
+            <button type="button" class="gd-rail-btn" id="gdFullBtn-shield" data-action="toggleGuardTab" data-arg="full:shield" role="tab" aria-selected="false" aria-label="Безопасность AgentShield" title="Щит (AgentShield): проверка MCP, хуков и SKILL.md на утечки секретов и prompt-injection.">
+              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.2l5 2v4c0 3-2.1 5-5 5.8-2.9-.8-5-2.8-5-5.8v-4l5-2z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/></svg>
+              <span class="gd-rail-label">Щит</span>
+              <span class="gd-rail-badge is-ok" id="gdFullBadge-shield"></span>
+            </button>
+            <button type="button" class="gd-rail-btn" id="gdFullBtn-instincts" data-action="toggleGuardTab" data-arg="full:instincts" role="tab" aria-selected="false" aria-label="Инстинкты проекта" title="Инстинкты проекта: накопленные паттерны, готовые к превращению в постоянный навык SKILL.md.">
+              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M9 2L4.2 8.8H8L7 14l4.8-6.8H8L9 2z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/></svg>
+              <span class="gd-rail-label">Инстинкты</span>
+              <span class="gd-rail-badge is-ok" id="gdFullBadge-instincts"></span>
+            </button>
+            <button type="button" class="gd-rail-btn" id="gdFullBtn-risks" data-action="toggleGuardTab" data-arg="full:risks" role="tab" aria-selected="false" aria-label="Риски: грабли, хрупкость и Circuit Breaker" title="Риски: Реестр грабель, хрупкие файлы Bayesian v2 и автомат Circuit Breaker.">
+              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.5L13.8 12.8H2.2L8 2.5zM8 6.5v3" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span class="gd-rail-label">Риски</span>
+              <span class="gd-rail-badge is-ok" id="gdFullBadge-risks"></span>
+            </button>
+            <button type="button" class="gd-rail-btn" id="gdFullBtn-env" data-action="toggleGuardTab" data-arg="full:env" role="tab" aria-selected="false" aria-label="Среда, GATES.md и техдолг" title="Среда и контроль: Health-Doctor, чеклист GATES.md и техдолг shortcut:.">
+              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.35"/><path d="M5.6 8.2l1.6 1.6 3.3-3.4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span class="gd-rail-label">Среда</span>
+              <span class="gd-rail-badge is-ok" id="gdFullBadge-env"></span>
+            </button>
+            <button type="button" class="gd-rail-btn" id="smartBannerDoctorBtn" data-action="toggleSetupDoctor" aria-expanded="false" aria-label="Стек проекта и диагностика" title="Что делает: проверяет стек проекта, .agentignore, DESIGN.md, GATES.md и здоровье локальных служб с починкой в 1 клик.
+Зачем: быстро находит проблемы окружения и настраивает профильные навыки под язык и фреймворк.">
+              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2 5.5l6-3 6 3-6 3-6-3zM2 8.5l6 3 6-3M2 11.5l6 3 6-3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span class="gd-rail-label">Стек</span>
+            </button>
+            <button type="button" class="gd-rail-btn gd-rail-action-btn" id="btnFullGuardAuditAll" data-action="runGuardAudit" data-arg="all" aria-label="Проверить всё" title="Запустить все локальные проверки сразу (0 облачных токенов): Дозор, AgentShield, Инстинкты, Риски и Среда">
+              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.35-3.42M13 2.5v2.4h-2.4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span class="gd-rail-label" id="btnFullGuardAuditAllLabel">Всё</span>
+            </button>
+            <button type="button" class="gd-rail-btn gd-rail-action-btn" id="btnFullGuardDeepAudit" data-action="sendDeepStressAuditToChat" aria-label="Глубокий стресс-аудит" title="Запустить глубокий стресс-аудит безопасности, гонок, утечек и контрактов в чат">
+              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2 8h2.4l1.6-4.2L8.2 12l1.8-4H14" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span class="gd-rail-label">Аудит</span>
+            </button>
+          </div>
+        </div>
+        <div class="gd-drawer gd-full-drawer" id="fullGuardDrawer" style="display: none;">
+          <div class="gd-drawer-head" id="fullGuardDrawerHead"></div>
+          <div class="gd-drawer-body" id="fullGuardDrawerBody"></div>
+        </div>
+        <div class="sunken-box" id="setupDoctorBox" style="display: none; font-size: 11px;"></div>
+      </div>
+
       <!-- 5. БАГИ: ВЕРХНЕЕ РАЗДЕЛЕНИЕ НА ДОЗОР И БАРЬЕРЫ/ОТКАТ -->
       <div class="bugs-top-view-bar" id="bugsTopViewBar" data-tab-panel="bugs" role="tablist" aria-label="Разделы вкладки Баги">
         <button type="button" class="win-btn active" role="tab" aria-selected="true" data-bugs-view-tab="sentinel" data-action="setBugsTopView" data-arg="sentinel" title="Фоновый Дозор, контракты CPU, паспорта GPU, BugBot и список находок">
@@ -1741,6 +1762,7 @@
 
           <div class="bento-subpanel" id="projectInstinctsWrap" data-memory-panel="instincts">
             <div class="bento-subpanel-actions">
+              <button type="button" class="win-btn bento-mini-btn" id="btnToggleInstinctsPromoted" data-action="toggleInstinctsShowPromoted" aria-pressed="false" title="Показать также инстинкты, уже закреплённые как постоянный навык SKILL.md">Принятые</button>
               <button type="button" class="win-btn bento-mini-btn" data-action="loadProjectInstincts" title="Что делает: загружает список паттернов, которые агент регулярно применяет в этом проекте (уверенность в % и число повторов xN).
 Зачем: зрелые инстинкты можно кнопкой Promote превратить в постоянный навык SKILL.md.">Обновить</button>
             </div>
@@ -2099,6 +2121,25 @@
                 <span class="color-token-name" title="Заливка активных кнопок, сегментов и выбранных режимов">Активные кнопки</span>
                 <input type="text" class="lg-input color-hex-input" id="hex-activeBg" data-color-hex="activeBg" maxlength="7" spellcheck="false" autocomplete="off" aria-label="HEX активные кнопки" />
                 <button type="button" class="color-reset-one-btn" data-color-reset="activeBg" data-action="resetSinglePanelColor" data-arg="activeBg" title="Сбросить цвет" aria-label="Сбросить активные кнопки">↺</button>
+              </div>
+            </div>
+            <div class="color-live-preview-box" id="colorPaletteLivePreview" aria-label="Живое превью темы">
+              <div class="color-live-preview-head">
+                <span class="color-live-preview-lbl" data-i18n-ru="Живое превью темы" data-i18n-en="Live theme preview">Живое превью темы</span>
+                <span class="color-live-wcag-badge is-aaa" id="colorPaletteWcagBadge" title="Коэффициент контрастности основного текста на фоне карточек (WCAG 2.1)">14.2:1 · AAA</span>
+              </div>
+              <div class="color-live-preview-card">
+                <div class="color-live-preview-copy">
+                  <span class="color-live-preview-title" data-i18n-ru="Карточка панели" data-i18n-en="Panel card">Карточка панели</span>
+                  <span class="color-live-preview-sub" data-i18n-ru="Вторичный текст и рамки" data-i18n-en="Secondary text &amp; borders">Вторичный текст и рамки</span>
+                </div>
+                <span class="color-live-preview-btn" data-i18n-ru="Готово" data-i18n-en="Active">Готово</span>
+              </div>
+              <div class="color-live-preview-pills" aria-hidden="true">
+                <span class="color-live-pill is-ok"><i></i>RAM</span>
+                <span class="color-live-pill is-warn"><i></i>CPU</span>
+                <span class="color-live-pill is-info"><i></i>GPU</span>
+                <span class="color-live-pill is-err"><i></i><span data-i18n-ru="Сбой" data-i18n-en="Err">Сбой</span></span>
               </div>
             </div>
           </div>

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import EventEmitter from 'node:events';
@@ -14,6 +15,8 @@ import {
   tryCaptureHeadlessScreenshot,
   validatePublicRefUrl,
 } from '../skills/ui-ux-design-system/scripts/fetch-web-refs.mjs';
+
+registerSuiteLifecycle(test);
 
 function makeTmpDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));

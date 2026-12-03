@@ -92,6 +92,9 @@
       activeCycleIdx: -1,
       activeCycleNodeSet: new Set(),
       activeCycleEdgeSet: new Set(),
+      activeCycleStepMap: new Map(),
+      cycleIsolateActive: false,
+      _cyclePrevView: null,
       orphanSet: new Set(),
       pathFrom: '',
       pathTo: '',
@@ -531,6 +534,48 @@
       const h = Math.max(180, (pgState.height || 420) - headerPad - legendPad);
       const minScale = pgState.layoutMode === 'layered' ? 0.16 : 0.28;
       const scale = Math.max(minScale, Math.min(2.1, Math.min(w / spanX, h / spanY) * 0.92));
+      pgState.camX = (minX + maxX) * 0.5;
+      pgState.camY = (minY + maxY) * 0.5 - ((headerPad - legendPad) * 0.5) / scale;
+      pgState.camScale = scale;
+      pgDrawGraph();
+    }
+
+    function pgFitNodesToView(targetNodes, opts) {
+      const list = Array.isArray(targetNodes) ? targetNodes.filter(function (n) { return n && Number.isFinite(n.x) && Number.isFinite(n.y); }) : [];
+      if (!list.length) {
+        pgFitView();
+        return;
+      }
+      if (list.length === 1) {
+        const only = list[0];
+        pgState.camX = only.x;
+        pgState.camY = only.y;
+        const desired = (opts && Number(opts.singleScale)) || 1.45;
+        pgState.camScale = Math.max(0.6, Math.min(2.1, Math.max(pgState.camScale || 1, desired)));
+        pgDrawGraph();
+        return;
+      }
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (let i = 0; i < list.length; i++) {
+        const n = list[i];
+        if (n.x < minX) minX = n.x;
+        if (n.x > maxX) maxX = n.x;
+        if (n.y < minY) minY = n.y;
+        if (n.y > maxY) maxY = n.y;
+      }
+      const uiScale = pgGetUiScale();
+      const isCycleIso = Boolean(pgState.graphData && pgState.graphData.isCycleIsolated);
+      const headerPad = (pgState.layoutMode === 'layered' && !isCycleIso) ? Math.round(36 * uiScale) : 16;
+      const legendPad = Math.round(32 * uiScale);
+      const padX = (opts && Number(opts.padX)) || 132;
+      const padY = (opts && Number(opts.padY)) || 104;
+      const spanX = Math.max(160, (maxX - minX) + padX);
+      const spanY = Math.max(130, (maxY - minY) + padY);
+      const w = Math.max(240, (pgState.width || 600) - 36);
+      const h = Math.max(180, (pgState.height || 420) - headerPad - legendPad);
+      const minScale = (opts && Number(opts.minScale)) || 0.22;
+      const maxScale = (opts && Number(opts.maxScale)) || 1.85;
+      const scale = Math.max(minScale, Math.min(maxScale, Math.min(w / spanX, h / spanY) * 0.88));
       pgState.camX = (minX + maxX) * 0.5;
       pgState.camY = (minY + maxY) * 0.5 - ((headerPad - legendPad) * 0.5) / scale;
       pgState.camScale = scale;
@@ -1076,6 +1121,59 @@
       return lower.concat(upper);
     }
 
+    function pgComputeCycleRingLayout(simNodes, chain) {
+      pgState.layeredColumns = [];
+      pgState.activeLayerTier = null;
+      pgState.hoveredLayerTier = null;
+      pgState.layerHeaderRects = [];
+      if (!Array.isArray(simNodes) || simNodes.length === 0) return;
+
+      const orderMap = new Map();
+      const rawChain = Array.isArray(chain) ? chain : [];
+      let stepIdx = 0;
+      for (let i = 0; i < rawChain.length; i++) {
+        const fid = rawChain[i];
+        if (fid && !orderMap.has(fid)) {
+          orderMap.set(fid, stepIdx++);
+        }
+      }
+      const ordered = simNodes.slice().sort(function (a, b) {
+        const ia = orderMap.has(a.id) ? orderMap.get(a.id) : 9999;
+        const ib = orderMap.has(b.id) ? orderMap.get(b.id) : 9999;
+        return ia - ib || String(a.id || '').localeCompare(String(b.id || ''));
+      });
+      const count = ordered.length;
+      if (count === 1) {
+        const n0 = ordered[0];
+        n0.x = 0; n0.y = 0; n0._origX = 0; n0._origY = 0;
+        n0.anchorX = 0; n0.anchorY = 0; n0.vx = 0; n0.vy = 0;
+        return;
+      }
+      if (count === 2) {
+        const sep = 128;
+        ordered[0].x = -sep; ordered[0].y = 0; ordered[0]._origX = -sep; ordered[0]._origY = 0;
+        ordered[0].anchorX = -sep; ordered[0].anchorY = 0; ordered[0].vx = 0; ordered[0].vy = 0;
+        ordered[1].x = sep; ordered[1].y = 0; ordered[1]._origX = sep; ordered[1]._origY = 0;
+        ordered[1].anchorX = sep; ordered[1].anchorY = 0; ordered[1].vx = 0; ordered[1].vy = 0;
+        return;
+      }
+      const ringRadius = Math.max(125, Math.min(340, Math.round(92 + count * 28)));
+      for (let i = 0; i < count; i++) {
+        const ang = -Math.PI * 0.5 + (i / count) * Math.PI * 2;
+        const nx = Math.round(Math.cos(ang) * ringRadius);
+        const ny = Math.round(Math.sin(ang) * ringRadius);
+        const n = ordered[i];
+        n.x = nx;
+        n.y = ny;
+        n._origX = nx;
+        n._origY = ny;
+        n.anchorX = nx;
+        n.anchorY = ny;
+        n.vx = 0;
+        n.vy = 0;
+      }
+    }
+
     function pgBuildViewDataFromRaw(rawData) {
       if (rawData && rawData.isSymbolsView) {
         const symNodes = Array.isArray(rawData.nodes) ? rawData.nodes.map(function (n) {
@@ -1092,6 +1190,46 @@
       const baseNodes = Array.isArray(rawData?.nodes) ? rawData.nodes : [];
       const baseEdges = Array.isArray(rawData?.edges) ? rawData.edges : [];
       const fileToSubsystem = pgBuildSubsystemMap(baseNodes);
+
+      const activeChain = (
+        pgState.lens === 'cycles' &&
+        pgState.cycleIsolateActive &&
+        pgState.activeCycleIdx >= 0 &&
+        Array.isArray(pgState.cycles) &&
+        Array.isArray(pgState.cycles[pgState.activeCycleIdx]) &&
+        pgState.cycles[pgState.activeCycleIdx].length >= 2
+      ) ? pgState.cycles[pgState.activeCycleIdx] : null;
+
+      if (activeChain) {
+        const keepIds = new Set(activeChain);
+        const cycleNodes = [];
+        const subMap = new Map();
+        for (let i = 0; i < baseNodes.length; i++) {
+          const n = baseNodes[i];
+          if (!keepIds.has(n.id)) continue;
+          const sub = fileToSubsystem.get(n.id) || 'root';
+          cycleNodes.push({ ...n, subsystemKey: sub, clusterId: sub, clusterLabel: sub });
+          if (!subMap.has(sub)) subMap.set(sub, { id: sub, label: sub, size: 0, shownSize: 0 });
+          subMap.get(sub).size += 1;
+          subMap.get(sub).shownSize += 1;
+        }
+        if (cycleNodes.length > 0) {
+          const cycleEdges = baseEdges.filter(function (e) {
+            return keepIds.has(e.source) && keepIds.has(e.target);
+          });
+          return {
+            ...rawData,
+            isMacro: false,
+            isCycleIsolated: true,
+            activeCycleIdx: pgState.activeCycleIdx,
+            shownNodes: cycleNodes.length,
+            shownEdges: cycleEdges.length,
+            clusters: Array.from(subMap.values()).sort(function (a, b) { return b.size - a.size; }),
+            nodes: cycleNodes,
+            edges: cycleEdges
+          };
+        }
+      }
 
       if (pgState.viewLevel === 'folders' && pgState.mode === 'global' && !pgState.drillFolder) {
         return pgBuildMacroGraph(rawData);
@@ -1154,6 +1292,139 @@
       };
     }
 
+    function pgPackClusterAnchors(clusters, rawNodes, rawEdges, isMacro) {
+      const clusterCenter = new Map();
+      if (!Array.isArray(clusters) || clusters.length === 0) return clusterCenter;
+      const cCount = clusters.length;
+
+      const nodeGroupMap = new Map();
+      const groupCounts = new Map();
+      for (let i = 0; i < rawNodes.length; i++) {
+        const rn = rawNodes[i];
+        const gid = rn.subsystemKey || rn.clusterId || 'root';
+        nodeGroupMap.set(rn.id, gid);
+        groupCounts.set(gid, (groupCounts.get(gid) || 0) + 1);
+      }
+
+      if (cCount === 1) {
+        const only = clusters[0];
+        const cnt = groupCounts.get(only.id) || Number(only.shownSize || only.size || 1);
+        const radius = isMacro ? 52 : Math.max(54, Math.min(275, Math.round(32 + Math.sqrt(Math.max(1, cnt)) * 23)));
+        clusterCenter.set(only.id, { x: 0, y: 0, radius, count: cnt });
+        pgGetClusterColor(only.id);
+        return clusterCenter;
+      }
+
+      const pairWeights = new Map();
+      for (let i = 0; i < rawEdges.length; i++) {
+        const re = rawEdges[i];
+        const gA = nodeGroupMap.get(re.source);
+        const gB = nodeGroupMap.get(re.target);
+        if (!gA || !gB || gA === gB) continue;
+        const key = gA < gB ? (gA + '\0' + gB) : (gB + '\0' + gA);
+        pairWeights.set(key, (pairWeights.get(key) || 0) + Math.max(1, Number(re.weight || 1)));
+      }
+
+      const gap = isMacro ? 58 : (cCount > 24 ? 68 : 88);
+      const items = [];
+      for (let i = 0; i < cCount; i++) {
+        const c = clusters[i];
+        const cnt = groupCounts.get(c.id) || Number(c.shownSize || c.size || 1);
+        const radius = isMacro
+          ? 52
+          : Math.max(46, Math.min(275, Math.round(32 + Math.sqrt(Math.max(1, cnt)) * 23)));
+        pgGetClusterColor(c.id);
+        items.push({ id: c.id, count: cnt, radius, x: 0, y: 0 });
+      }
+
+      // Deterministic hub-first ordering so largest subsystem anchors near center
+      items.sort(function (a, b) {
+        return (b.count - a.count) || String(a.id).localeCompare(String(b.id));
+      });
+
+      const goldenAngle = 2.399963229728653;
+      const r0 = items[0].radius;
+      for (let i = 1; i < items.length; i++) {
+        const ang = i * goldenAngle;
+        const ringDist = r0 + items[i].radius + gap + Math.sqrt(i) * (isMacro ? 34 : 52);
+        items[i].x = Math.cos(ang) * ringDist;
+        items[i].y = Math.sin(ang) * ringDist;
+      }
+
+      // Fast circle-packing relaxation with connectivity attraction + strict non-overlap corridors
+      const totalIters = 44;
+      const relaxCutoff = 34;
+      for (let iter = 0; iter < totalIters; iter++) {
+        const allowAttract = iter < relaxCutoff;
+        for (let i = 0; i < items.length; i++) {
+          const a = items[i];
+          for (let j = i + 1; j < items.length; j++) {
+            const b = items[j];
+            let dx = b.x - a.x;
+            let dy = b.y - a.y;
+            let dist = Math.sqrt(dx * dx + dy * dy);
+            if (dist < 0.01) {
+              const ang = (i + 1) * 1.7 + (j + 1) * 0.9;
+              dx = Math.cos(ang);
+              dy = Math.sin(ang);
+              dist = 1;
+            }
+            const minDist = a.radius + b.radius + gap;
+            if (dist < minDist) {
+              const push = (minDist - dist) * 0.56;
+              const nx = dx / dist;
+              const ny = dy / dist;
+              const wA = i === 0 ? 0.25 : 0.5;
+              const wB = 1 - wA;
+              a.x -= nx * push * wA;
+              a.y -= ny * push * wA;
+              b.x += nx * push * wB;
+              b.y += ny * push * wB;
+            } else if (allowAttract) {
+              const pKey = a.id < b.id ? (a.id + '\0' + b.id) : (b.id + '\0' + a.id);
+              const edgeW = pairWeights.get(pKey) || 0;
+              if (edgeW > 0) {
+                const pull = Math.min(20, (dist - minDist) * Math.min(0.065, 0.014 + Math.log1p(edgeW) * 0.012));
+                const nx = dx / dist;
+                const ny = dy / dist;
+                const wA = i === 0 ? 0.2 : 0.5;
+                const wB = 1 - wA;
+                a.x += nx * pull * wA;
+                a.y += ny * pull * wA;
+                b.x -= nx * pull * wB;
+                b.y -= ny * pull * wB;
+              }
+            }
+          }
+          if (allowAttract && i > 0) {
+            a.x *= 0.988;
+            a.y *= 0.988;
+          }
+        }
+      }
+
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        if (it.x - it.radius < minX) minX = it.x - it.radius;
+        if (it.x + it.radius > maxX) maxX = it.x + it.radius;
+        if (it.y - it.radius < minY) minY = it.y - it.radius;
+        if (it.y + it.radius > maxY) maxY = it.y + it.radius;
+      }
+      const midX = (minX + maxX) * 0.5;
+      const midY = (minY + maxY) * 0.5;
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        clusterCenter.set(it.id, {
+          x: it.x - midX,
+          y: it.y - midY,
+          radius: it.radius,
+          count: it.count
+        });
+      }
+      return clusterCenter;
+    }
+
     function pgHydrateSimulation(rawOrViewData) {
       const data = pgBuildViewDataFromRaw(rawOrViewData);
       pgState.graphData = data;
@@ -1163,32 +1434,46 @@
       const rawEdges = Array.isArray(data?.edges) ? data.edges : [];
       const clusters = Array.isArray(data?.clusters) ? data.clusters : [];
 
-      const clusterCenter = new Map();
-      const cCount = Math.max(1, clusters.length);
-      for (let i = 0; i < clusters.length; i++) {
-        const ang = (i / cCount) * Math.PI * 2 - Math.PI * 0.5;
-        const rad = cCount > 1 ? 220 : 0;
-        clusterCenter.set(clusters[i].id, {
-          x: Math.cos(ang) * rad,
-          y: Math.sin(ang) * rad
-        });
-        pgGetClusterColor(clusters[i].id);
+      const isMultiClusterCloud = Boolean(!data?.isMacro && !data?.isSymbolsView && pgState.mode !== 'local' && clusters.length > 1);
+      const clusterCenter = pgPackClusterAnchors(clusters, rawNodes, rawEdges, Boolean(data?.isMacro));
+
+      // Disambiguate duplicate file basenames (e.g. routes/index.js vs service/index.js)
+      const basenameCounts = new Map();
+      for (let i = 0; i < rawNodes.length; i++) {
+        const rn = rawNodes[i];
+        if (rn.isFolder || rn.isSymbol) continue;
+        const lbl = String(rn.label || '');
+        if (lbl) basenameCounts.set(lbl, (basenameCounts.get(lbl) || 0) + 1);
       }
 
       const simNodes = [];
       const nodeById = new Map();
       for (let i = 0; i < rawNodes.length; i++) {
         const rn = rawNodes[i];
-        const cc = clusterCenter.get(rn.clusterId) || { x: 0, y: 0 };
+        const gid = rn.subsystemKey || rn.clusterId || 'root';
+        const cc = clusterCenter.get(gid) || clusterCenter.get(rn.clusterId) || { x: 0, y: 0, radius: 96 };
         const angle = pgHashUnit(rn.id + '#a') * Math.PI * 2;
+        const islandSpan = Math.max(22, ((cc.radius || 96) - 18) * (rn.isGod ? 0.36 : 0.78));
         const dist = rn.hop === 0
           ? 0
-          : (rn.hop > 0 ? rn.hop * 110 : (30 + pgHashUnit(rn.id + '#d') * 110));
+          : (rn.hop > 0
+              ? rn.hop * 110
+              : (isMultiClusterCloud
+                  ? Math.sqrt(pgHashUnit(rn.id + '#d')) * islandSpan
+                  : (30 + pgHashUnit(rn.id + '#d') * 110)));
         const radius = rn.isFolder
           ? Math.max(12, Math.min(20, 12 + Math.sqrt(Number(rn.filesCount || 1)) * 1.4))
           : Math.max(3.0, Math.min(9.0, 3.0 + Math.sqrt(Number(rn.inDeg || 0)) * 1.1 + (rn.isGod ? 1.4 : 0)));
+        let displayLabel = String(rn.label || '');
+        if (!rn.isFolder && !rn.isSymbol && displayLabel && (basenameCounts.get(displayLabel) || 0) > 1) {
+          const idParts = String(rn.id || '').replace(/\\/g, '/').split('/').filter(Boolean);
+          if (idParts.length >= 2) {
+            displayLabel = idParts[idParts.length - 2] + '/' + displayLabel;
+          }
+        }
         const node = {
           ...rn,
+          _displayLabel: displayLabel,
           radius,
           x: rn.hop === 0 ? 0 : (cc.x + Math.cos(angle) * dist),
           y: rn.hop === 0 ? 0 : (cc.y + Math.sin(angle) * dist),
@@ -1196,6 +1481,7 @@
           vy: 0,
           anchorX: cc.x,
           anchorY: cc.y,
+          anchorR: cc.radius || 96,
           fx: null,
           fy: null
         };
@@ -1266,7 +1552,12 @@
         pgState.selectedNodeId = '';
       }
 
-      if (pgState.layoutMode === 'layered') {
+      if (data && data.isCycleIsolated) {
+        const isoChain = Array.isArray(pgState.cycles) ? pgState.cycles[pgState.activeCycleIdx] : [];
+        pgComputeCycleRingLayout(simNodes, isoChain);
+        pgState.alpha = 0;
+        pgStopLoop();
+      } else if (pgState.layoutMode === 'layered') {
         pgComputeLayeredLayout(simNodes, simEdges, Boolean(data?.isMacro), Boolean(data?.isSymbolsView));
         if (pgState.activeLayerTier !== null && !pgState.layeredColumns.some(function (c) { return c.tier === pgState.activeLayerTier; })) {
           pgState.activeLayerTier = null;
@@ -1303,25 +1594,52 @@
       const len = nodes.length;
       if (len === 0) return;
 
-      const repulseK = len > 1000 ? 1200 : (len > 140 ? 1500 : 1850);
+      const isMultiClusterCloud = Boolean(
+        !pgState.graphData?.isMacro &&
+        !pgState.graphData?.isSymbolsView &&
+        pgState.mode !== 'local' &&
+        Array.isArray(pgState.graphData?.clusters) &&
+        pgState.graphData.clusters.length > 1
+      );
+      const repulseK = len > 1000 ? 1200 : (len > 140 ? 1450 : 1750);
+
+      const applyAnchorForce = function (a) {
+        if (isMultiClusterCloud) {
+          const ax = Number(a.anchorX || 0);
+          const ay = Number(a.anchorY || 0);
+          const pullCluster = a.hop === 0 ? 0.08 : 0.068;
+          a.vx += (ax - a.x) * pullCluster * alpha;
+          a.vy += (ay - a.y) * pullCluster * alpha;
+          const maxR = Math.max(40, Number(a.anchorR || 110) * 1.04);
+          const adx = a.x - ax;
+          const ady = a.y - ay;
+          const aDist = Math.sqrt(adx * adx + ady * ady);
+          if (aDist > maxR && aDist > 0.01) {
+            const excess = aDist - maxR;
+            a.vx -= (adx / aDist) * excess * 0.14 * alpha;
+            a.vy -= (ady / aDist) * excess * 0.14 * alpha;
+          }
+        } else {
+          const pullCenter = a.hop === 0 ? 0.08 : 0.022;
+          a.vx += (Number(a.anchorX || 0) * 0.5 - a.x) * pullCenter * alpha;
+          a.vy += (Number(a.anchorY || 0) * 0.5 - a.y) * pullCenter * alpha;
+        }
+      };
+
       if (len >= 60 && typeof pgBuildQuadtree === 'function' && typeof pgApplyBarnesHutRepulsion === 'function') {
         const tree = pgBuildQuadtree(nodes);
         pgState.spatialTree = tree;
         const theta = len > 1800 ? 0.85 : 0.72;
         for (let i = 0; i < len; i++) {
           const a = nodes[i];
-          const pullCenter = a.hop === 0 ? 0.08 : 0.012;
-          a.vx += (a.anchorX * 0.25 - a.x) * pullCenter * alpha;
-          a.vy += (a.anchorY * 0.25 - a.y) * pullCenter * alpha;
+          applyAnchorForce(a);
           pgApplyBarnesHutRepulsion(tree, a, theta, repulseK, alpha);
         }
       } else {
         for (let i = 0; i < len; i++) {
           const a = nodes[i];
-          // Center & cluster gravity
-          const pullCenter = a.hop === 0 ? 0.08 : 0.012;
-          a.vx += (a.anchorX * 0.25 - a.x) * pullCenter * alpha;
-          a.vy += (a.anchorY * 0.25 - a.y) * pullCenter * alpha;
+          applyAnchorForce(a);
+          const gA = a.subsystemKey || a.clusterId || '';
 
           for (let j = i + 1; j < len; j++) {
             const b = nodes[j];
@@ -1335,9 +1653,10 @@
             }
             if (distSq > 95000) continue;
             const dist = Math.sqrt(distSq);
-            const minSep = a.radius + b.radius + 22;
-            const overlapBoost = dist < minSep ? (minSep - dist) * 0.22 : 0;
-            const force = ((repulseK / distSq) * alpha) + overlapBoost * alpha;
+            const crossPair = isMultiClusterCloud && gA !== (b.subsystemKey || b.clusterId || '');
+            const minSep = (a.radius + b.radius + 22) * (crossPair ? 1.45 : 1);
+            const overlapBoost = dist < minSep ? (minSep - dist) * (crossPair ? 0.28 : 0.22) : 0;
+            const force = (((repulseK * (crossPair ? 1.35 : 1)) / distSq) * alpha) + overlapBoost * alpha;
             const fx = (dx / dist) * force;
             const fy = (dy / dist) * force;
             a.vx -= fx;
@@ -1355,8 +1674,19 @@
         const dx = b.x - a.x;
         const dy = b.y - a.y;
         const dist = Math.sqrt(dx * dx + dy * dy) || 1;
-        const targetDist = edge.kind === 'doc' ? 150 : 112;
-        const strength = edge.kind === 'doc' ? 0.045 : 0.095;
+        const gA = a.subsystemKey || a.clusterId || '';
+        const gB = b.subsystemKey || b.clusterId || '';
+        const isCrossCluster = isMultiClusterCloud && Boolean(gA && gB && gA !== gB);
+        let targetDist;
+        let strength;
+        if (isCrossCluster) {
+          const anchorDist = Math.hypot((b.anchorX || 0) - (a.anchorX || 0), (b.anchorY || 0) - (a.anchorY || 0));
+          targetDist = Math.max(150, Math.min(440, anchorDist * 0.84));
+          strength = edge.kind === 'doc' ? 0.007 : 0.014;
+        } else {
+          targetDist = edge.kind === 'doc' ? (isMultiClusterCloud ? 115 : 150) : (isMultiClusterCloud ? 60 : 112);
+          strength = edge.kind === 'doc' ? 0.042 : 0.095;
+        }
         const f = ((dist - targetDist) / dist) * strength * alpha;
         const fx = dx * f;
         const fy = dy * f;
@@ -1391,7 +1721,7 @@
     function pgTickFrame() {
       pgState.rafId = 0;
       if (!pgState.open) return;
-      const hasPhysics = pgState.layoutMode !== 'layered' && (pgState.alpha >= 0.008 || pgState.dragMode === 'node');
+      const hasPhysics = pgState.layoutMode !== 'layered' && !(pgState.graphData && pgState.graphData.isCycleIsolated) && (pgState.alpha >= 0.008 || pgState.dragMode === 'node');
       if (hasPhysics) {
         const stepAlpha = pgState.dragMode === 'node' ? Math.max(0.08, pgState.alpha) : pgState.alpha;
         pgStepPhysics(stepAlpha);
@@ -1492,7 +1822,8 @@
       const dpr = pgState.dpr || 1;
       const scale = pgState.camScale || 1;
       const uiScale = pgGetUiScale();
-      const isLayered = pgState.layoutMode === 'layered';
+      const isCycleIsolated = Boolean(pgState.graphData?.isCycleIsolated);
+      const isLayered = pgState.layoutMode === 'layered' && !isCycleIsolated;
       const isMacro = Boolean(pgState.graphData?.isMacro);
 
       ctx.save();
@@ -1536,6 +1867,12 @@
             : (isMacro ? pgState.macroCycleEdgeSet : pgState.cycleEdgeSet))
         : null;
       const hasActiveCycleHighlight = Boolean(hasCycleLens && activeCycleEdges && activeCycleEdges.size > 0);
+      const hasSingleActiveCycle = Boolean(
+        hasCycleLens &&
+        pgState.activeCycleIdx >= 0 &&
+        pgState.activeCycleNodeSet &&
+        pgState.activeCycleNodeSet.size > 0
+      );
       const hasPathLens = lens === 'path' && Boolean(
         (pgState.pathNodeSet && pgState.pathNodeSet.size > 0) || pgState.pathFrom
       );
@@ -1784,7 +2121,7 @@
         ctx.restore();
       }
 
-      // Draw soft subsystem islands (Convex Hulls) in Files + Cloud mode
+      // Draw clean subsystem islands (Convex Hulls with outlier exclusion & readable header pills) in Files + Cloud mode
       if (!isMacro && !isLayered && pgState.showHulls) {
         const groups = new Map();
         for (let i = 0; i < nodes.length; i++) {
@@ -1798,29 +2135,56 @@
           }
           arr.push({ x: n._sx, y: n._sy, node: n });
         }
+        const activeNodeForHull = activeId ? pgState.nodeById.get(activeId) : null;
+        const focusClusterKey = pgState.activeClusterId || (activeNodeForHull ? (activeNodeForHull.subsystemKey || activeNodeForHull.clusterId || '') : '');
+        const isLightHull = pgIsLightTheme();
+        const hullFontPx = Math.max(9.5, Math.round(10 * uiScale));
         ctx.save();
-        ctx.font = '700 10px -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif';
+        ctx.font = '700 ' + hullFontPx + 'px -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         const hullLabelQueue = [];
         for (const [gk, pts] of groups.entries()) {
           if (pts.length < 3) continue;
+          // Exclude manually pinned far outliers and extreme strays so one dragged node never stretches the whole island
+          const freePts = pts.filter(function (p) { return p.node.fx === null || p.node.fy === null; });
+          const coreRef = freePts.length >= 3 ? freePts : pts;
+          const xs = coreRef.map(function (p) { return p.x; }).sort(function (a, b) { return a - b; });
+          const ys = coreRef.map(function (p) { return p.y; }).sort(function (a, b) { return a - b; });
+          const medX = xs[Math.floor(xs.length * 0.5)];
+          const medY = ys[Math.floor(ys.length * 0.5)];
+          const dists = coreRef.map(function (p) { return Math.hypot(p.x - medX, p.y - medY); }).sort(function (a, b) { return a - b; });
+          const q75 = dists[Math.min(dists.length - 1, Math.floor(dists.length * 0.75))] || 36;
+          const pinnedLimit = Math.max(76, q75 * 1.85);
+          const strayLimit = Math.max(130, q75 * 2.55);
+          let hullPts = pts.filter(function (p) {
+            const d = Math.hypot(p.x - medX, p.y - medY);
+            const isPinned = p.node.fx !== null && p.node.fy !== null;
+            if (isPinned && d > pinnedLimit) return false;
+            if (pts.length >= 5 && d > strayLimit) return false;
+            return true;
+          });
+          if (hullPts.length < 3) hullPts = coreRef.length >= 3 ? coreRef : pts;
+
           let cx = 0, cy = 0;
-          for (let i = 0; i < pts.length; i++) {
-            cx += pts[i].x;
-            cy += pts[i].y;
+          for (let i = 0; i < hullPts.length; i++) {
+            cx += hullPts[i].x;
+            cy += hullPts[i].y;
           }
-          cx /= pts.length;
-          cy /= pts.length;
-          const hull = pgComputeConvexHull(pts);
+          cx /= hullPts.length;
+          cy /= hullPts.length;
+          const hull = pgComputeConvexHull(hullPts);
           if (hull.length < 3) continue;
+          const hullPad = Math.max(14, Math.min(24, 16 * Math.min(1.25, Math.max(0.8, scale))));
           const padded = hull.map(function (p) {
             const dx = p.x - cx;
             const dy = p.y - cy;
             const d = Math.sqrt(dx * dx + dy * dy) || 1;
-            return { x: p.x + (dx / d) * 18, y: p.y + (dy / d) * 18 };
+            return { x: p.x + (dx / d) * hullPad, y: p.y + (dy / d) * hullPad };
           });
           const col = pgGetClusterColor(gk);
+          const isFocusIsland = Boolean(focusClusterKey && focusClusterKey === gk);
+          const hasOtherFocus = Boolean(focusClusterKey && focusClusterKey !== gk);
           ctx.beginPath();
           const last = padded[padded.length - 1];
           const first = padded[0];
@@ -1831,13 +2195,13 @@
             ctx.quadraticCurveTo(cur.x, cur.y, (cur.x + nxt.x) * 0.5, (cur.y + nxt.y) * 0.5);
           }
           ctx.closePath();
-          ctx.globalAlpha = 0.08;
+          ctx.globalAlpha = isFocusIsland ? (isLightHull ? 0.10 : 0.11) : (hasOtherFocus ? 0.038 : (isLightHull ? 0.055 : 0.065));
           ctx.fillStyle = col;
           ctx.fill();
-          ctx.globalAlpha = 0.32;
+          ctx.globalAlpha = isFocusIsland ? 0.58 : (hasOtherFocus ? 0.16 : 0.28);
           ctx.strokeStyle = col;
-          ctx.lineWidth = 1.2;
-          ctx.setLineDash([5, 4]);
+          ctx.lineWidth = isFocusIsland ? 1.55 : 1.1;
+          if (!isFocusIsland) ctx.setLineDash([5, 4]);
           ctx.stroke();
           ctx.setLineDash([]);
 
@@ -1850,29 +2214,32 @@
             count: pts.length,
             col,
             cx,
-            baseY: Math.max(12, topY + 10)
+            isFocusIsland,
+            hasOtherFocus,
+            baseY: Math.max(14, topY - 4)
           });
         }
         hullLabelQueue.sort(function (a, b) {
-          return b.count - a.count;
+          return (b.isFocusIsland ? 1 : 0) - (a.isFocusIsland ? 1 : 0) || (b.count - a.count);
         });
         const placedHullLabels = [];
+        const pillH = Math.round(16 * Math.min(1.2, Math.max(0.95, uiScale)));
         for (let hi = 0; hi < hullLabelQueue.length; hi++) {
           const hl = hullLabelQueue[hi];
-          const tw = (typeof ctx.measureText === 'function' ? ctx.measureText(hl.text).width : hl.text.length * 6) + 10;
+          const textW = typeof ctx.measureText === 'function' ? ctx.measureText(hl.text).width : hl.text.length * 6;
+          const tw = textW + 20;
           const x1 = Math.max(6, Math.min(w - tw - 6, hl.cx - tw * 0.5));
           const x2 = x1 + tw;
-          const drawX = (x1 + x2) * 0.5;
-          const yOffsets = [0, 14, -14, 28];
+          const yOffsets = [0, 18, -18, 36];
           let chosenY = null;
           for (let oi = 0; oi < yOffsets.length; oi++) {
-            const candY = Math.max(12, Math.min(h - 18, hl.baseY + yOffsets[oi]));
-            const y1 = candY - 7;
-            const y2 = candY + 7;
+            const candY = Math.max(14, Math.min(h - 20, hl.baseY + yOffsets[oi]));
+            const y1 = candY - pillH * 0.5;
+            const y2 = candY + pillH * 0.5;
             let hit = false;
             for (let pi = 0; pi < placedHullLabels.length; pi++) {
               const b = placedHullLabels[pi];
-              if (x1 < b.x2 && x2 > b.x1 && y1 < b.y2 && y2 > b.y1) {
+              if (x1 < b.x2 + 4 && x2 + 4 > b.x1 && y1 < b.y2 + 3 && y2 + 3 > b.y1) {
                 hit = true;
                 break;
               }
@@ -1884,9 +2251,26 @@
             }
           }
           if (chosenY !== null) {
-            ctx.globalAlpha = 0.78;
+            const py = chosenY - pillH * 0.5;
+            ctx.globalAlpha = hl.hasOtherFocus ? 0.55 : 0.92;
+            pgDrawRoundedRectPath(ctx, x1, py, tw, pillH, pillH * 0.5);
+            ctx.fillStyle = isLightHull ? 'rgba(255, 255, 255, 0.90)' : 'rgba(13, 15, 21, 0.84)';
+            ctx.fill();
+            ctx.strokeStyle = hl.col;
+            ctx.globalAlpha = hl.isFocusIsland ? 0.85 : (hl.hasOtherFocus ? 0.25 : 0.45);
+            ctx.lineWidth = hl.isFocusIsland ? 1.25 : 0.9;
+            ctx.stroke();
+
+            ctx.globalAlpha = hl.hasOtherFocus ? 0.55 : 0.95;
+            ctx.beginPath();
+            ctx.arc(x1 + 8, chosenY, 2.8, 0, Math.PI * 2);
             ctx.fillStyle = hl.col;
-            ctx.fillText(hl.text, drawX, chosenY);
+            ctx.fill();
+
+            ctx.fillStyle = isLightHull ? '#18181b' : '#e5e7eb';
+            ctx.textAlign = 'left';
+            ctx.fillText(hl.text, x1 + 14, chosenY + 0.5);
+            ctx.textAlign = 'center';
           }
         }
         ctx.restore();
@@ -1911,6 +2295,7 @@
         activeCycleNodes,
         activeCycleEdges,
         hasActiveCycleHighlight,
+        hasSingleActiveCycle,
         hasPathLens,
         hasPathHighlight,
         hasHotspotsLens,
@@ -1924,24 +2309,30 @@
       // Draw edges in screen space (skip background bulk in WebGL2 mode, keeping active/lens glow beams)
       const edgeMidBadges = [];
       const activePulseGeoms = [];
+      const isDenseCloud = !isMacro && !isLayered && nodes.length >= 35;
       const edgeLoopLimit = (renderedWebgl && !activeId && !hasBlastWave && !hasActiveCycleHighlight && !hasPathHighlight) ? 0 : edges.length;
       for (let i = 0; i < edgeLoopLimit; i++) {
         const e = edges[i];
         if (!e.source._inView && !e.target._inView) continue;
         const sMatch = pgNodeMatchesFilters(e.source);
         const tMatch = pgNodeMatchesFilters(e.target);
+        const sGroupEdge = e.source.subsystemKey || e.source.clusterId || '';
+        const tGroupEdge = e.target.subsystemKey || e.target.clusterId || '';
+        const isCrossClusterEdge = !isMacro && !isLayered && Boolean(sGroupEdge && tGroupEdge && sGroupEdge !== tGroupEdge);
         let isActiveEdge = Boolean(activeId && (e.source.id === activeId || e.target.id === activeId));
         const edgePairKey = e.source.id + '->' + e.target.id;
         let isLensEdge = false;
         let lensEdgeColor = '';
+        let blastEdgeMaxHop = 0;
 
         if (hasBlastWave) {
           const sHop = pgState.blastWaveMap.get(e.source.id);
           const tHop = pgState.blastWaveMap.get(e.target.id);
           if (sHop !== undefined && tHop !== undefined && sHop !== tHop) {
             isLensEdge = true;
+            blastEdgeMaxHop = Math.max(sHop, tHop);
             lensEdgeColor = typeof pgGetHopColor === 'function'
-              ? pgGetHopColor(Math.max(sHop, tHop))
+              ? pgGetHopColor(blastEdgeMaxHop)
               : '#ff9f0a';
           }
         } else if (hasActiveCycleHighlight) {
@@ -1960,15 +2351,21 @@
         let alpha = 1;
         if (hasBlastWave || hasActiveCycleHighlight || hasPathHighlight) {
           if (isLensEdge) {
-            alpha = 0.96;
-            isActiveEdge = true;
+            if (hasBlastWave && blastEdgeMaxHop >= 3) {
+              alpha = 0.18;
+            } else if (hasBlastWave && blastEdgeMaxHop === 2) {
+              alpha = 0.42;
+            } else {
+              alpha = 0.96;
+              isActiveEdge = true;
+            }
           } else if (isActiveEdge) {
-            alpha *= 0.28;
+            alpha *= (hasSingleActiveCycle ? 0.22 : 0.28);
           } else {
-            alpha *= 0.11;
+            alpha *= (hasSingleActiveCycle ? 0.06 : 0.09);
           }
         } else if (activeId && !isActiveEdge) {
-          alpha *= 0.14;
+          alpha *= (isCrossClusterEdge ? 0.10 : 0.16);
         }
         if (hasQueryOrCluster && (!sMatch || !tMatch)) alpha *= 0.15;
 
@@ -1982,12 +2379,20 @@
         if (e.kind === 'doc') {
           ctx.setLineDash([4, 4]);
         }
-        const weightWidth = isMacro ? (1.05 + Math.min(2.4, Math.log1p(e.weight || 1) * 0.75)) : 0.9;
+        const weightWidth = isMacro
+          ? (1.05 + Math.min(2.4, Math.log1p(e.weight || 1) * 0.75))
+          : (isDenseCloud && isCrossClusterEdge ? 0.75 : 0.9);
         let edgeStrokeColor;
         if (isLensEdge && lensEdgeColor) {
           edgeStrokeColor = lensEdgeColor;
           ctx.strokeStyle = edgeStrokeColor;
-          ctx.lineWidth = Math.max(2.1, weightWidth + 0.85);
+          if (hasBlastWave && blastEdgeMaxHop >= 3) {
+            ctx.lineWidth = 0.85;
+          } else if (hasBlastWave && blastEdgeMaxHop === 2) {
+            ctx.lineWidth = 1.25;
+          } else {
+            ctx.lineWidth = hasSingleActiveCycle ? Math.max(2.6, weightWidth + 1.25) : Math.max(2.0, weightWidth + 0.85);
+          }
         } else if (isActiveEdge) {
           const isIncoming = e.target.id === activeId;
           const isLight = pgIsLightTheme();
@@ -1995,11 +2400,17 @@
             ? (isLight ? 'rgba(225, 29, 72, 0.90)' : 'rgba(251, 113, 133, 0.92)')
             : (isLight ? 'rgba(5, 150, 105, 0.88)' : 'rgba(52, 211, 153, 0.90)');
           ctx.strokeStyle = edgeStrokeColor;
-          ctx.lineWidth = Math.max(1.7, weightWidth + 0.45);
+          ctx.lineWidth = Math.max(1.75, weightWidth + 0.55);
+        } else if (isDenseCloud && isCrossClusterEdge) {
+          edgeStrokeColor = pgIsLightTheme()
+            ? 'rgba(39, 39, 42, 0.11)'
+            : 'rgba(176, 196, 232, 0.085)';
+          ctx.strokeStyle = edgeStrokeColor;
+          ctx.lineWidth = weightWidth;
         } else {
           edgeStrokeColor = pgIsLightTheme()
             ? 'rgba(24, 24, 27, 0.22)'
-            : 'rgba(228, 230, 235, 0.16)';
+            : 'rgba(228, 230, 235, 0.17)';
           ctx.strokeStyle = edgeStrokeColor;
           ctx.lineWidth = weightWidth;
         }
@@ -2008,7 +2419,7 @@
         let midX = (sx + tx) * 0.5;
         let midY = (sy + ty) * 0.5;
         let pulseGeom = null;
-        const bundledGeom = (typeof pgComputeBundledEdgeGeom === 'function')
+        const bundledGeom = (!isCycleIsolated && typeof pgComputeBundledEdgeGeom === 'function')
           ? pgComputeBundledEdgeGeom(e, sx, sy, tx, ty, isLayered, isMacro, bundleCentroids, isActiveEdge)
           : null;
 
@@ -2123,7 +2534,7 @@
         }
 
         if (isActiveEdge || (lodTier > 0 && scale > 0.72) || isMacro) {
-          const arrowLen = isActiveEdge ? 6.5 : 4.5;
+          const arrowLen = (isLensEdge && hasSingleActiveCycle) ? 8.2 : (isActiveEdge ? 6.5 : 4.5);
           ctx.setLineDash([]);
           ctx.fillStyle = ctx.strokeStyle;
           ctx.beginPath();
@@ -2330,7 +2741,7 @@
         if (hasBlastWave) {
           if (!isWaveNode) alpha *= 0.32;
         } else if (hasCycleLens && activeCycleNodes && activeCycleNodes.size > 0) {
-          if (!isCycleNode) alpha *= (isOrphanNode ? 0.62 : 0.30);
+          if (!isCycleNode) alpha *= (hasSingleActiveCycle ? 0.14 : (isOrphanNode ? 0.62 : 0.30));
         } else if (hasHotspotsLens) {
           if (hotspotScore <= 0 && !isSelected && !isHovered) alpha *= 0.38;
         } else if (hasPathLens && pgState.pathNodeSet && pgState.pathNodeSet.size > 0) {
@@ -2634,6 +3045,37 @@
           ctx.restore();
         }
 
+        const cycleStepNum = (hasSingleActiveCycle && isCycleNode && pgState.activeCycleStepMap)
+          ? (pgState.activeCycleStepMap.get(n.id) || 0)
+          : 0;
+        if (cycleStepNum > 0 && !aiRank) {
+          ctx.save();
+          const isLightBadge = pgIsLightTheme();
+          if (renderedWebgl) {
+            ctx.beginPath();
+            ctx.arc(n._sx, n._sy, n._sr + 4.4, 0, Math.PI * 2);
+            ctx.strokeStyle = '#f04848';
+            ctx.lineWidth = 2.2;
+            ctx.stroke();
+          }
+          const badgeR = Math.max(6.8, Math.min(8.4, 6.4 * uiScale));
+          const bx = n._sx + n._sr * 0.88 + 1.5;
+          const by = n._sy - n._sr * 0.88 - 1.5;
+          ctx.beginPath();
+          ctx.arc(bx, by, badgeR, 0, Math.PI * 2);
+          ctx.fillStyle = '#f04848';
+          ctx.fill();
+          ctx.strokeStyle = isLightBadge ? '#ffffff' : '#121316';
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+          ctx.font = '700 ' + Math.max(8, Math.round(8.6 * uiScale)) + 'px -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif';
+          ctx.fillStyle = '#ffffff';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(String(cycleStepNum), bx, by + 0.4);
+          ctx.restore();
+        }
+
         const isLensForceLabel = Boolean(
           aiRank > 0 ||
           (hasBlastWave && waveHop === 0) ||
@@ -2661,6 +3103,7 @@
           const priority = isHovered ? 5000
             : isSelected ? 4000
             : isPathEndpoint ? 3600
+            : (hasSingleActiveCycle && isCycleNode) ? (3560 - Math.min(40, cycleStepNum))
             : (semanticScore >= 0.7) ? (3450 + Math.round(semanticScore * 100))
             : (hasBlastWave && waveHop === 0) ? 3400
             : (hotspotScore >= 0.55) ? (3100 + Math.round(hotspotScore * 100))
@@ -2681,7 +3124,7 @@
             node: n,
             priority,
             subCaption,
-            force: isHovered || isSelected || n.hop === 0 || isPathEndpoint || (hasBlastWave && waveHop === 0)
+            force: isHovered || isSelected || n.hop === 0 || isPathEndpoint || (hasBlastWave && waveHop === 0) || (hasSingleActiveCycle && isCycleNode)
           });
         }
       }
@@ -2711,7 +3154,7 @@
         for (let i = 0; i < labelCandidates.length && placedBoxes.length < maxLabelsDraw; i++) {
           const item = labelCandidates[i];
           const n = item.node;
-          const lblTxt = String(n.label || '');
+          const lblTxt = String(n._displayLabel || n.label || '');
           const tw = Math.min(200 * uiScale, ctx.measureText(lblTxt).width);
           const padX = 5;
           const padY = 2;
@@ -3654,12 +4097,19 @@
       const targetX = direction === 'redo' ? entry.nextX : entry.prevX;
       const targetY = direction === 'redo' ? entry.nextY : entry.prevY;
       if (!Number.isFinite(targetX) || !Number.isFinite(targetY)) return false;
+      const targetFx = direction === 'redo' ? entry.nextFx : entry.prevFx;
+      const targetFy = direction === 'redo' ? entry.nextFy : entry.prevFy;
       node.x = targetX;
       node.y = targetY;
       node.vx = 0;
       node.vy = 0;
-      node.fx = null;
-      node.fy = null;
+      if (pgState.layoutMode === 'force' && Number.isFinite(targetFx) && Number.isFinite(targetFy)) {
+        node.fx = targetFx;
+        node.fy = targetFy;
+      } else {
+        node.fx = null;
+        node.fy = null;
+      }
       pgSyncNodeLayerDetachment(node);
       pgState.alpha = 0;
       pgStopLoop();
@@ -3767,10 +4217,15 @@
         if (hit) {
           pgState.dragMode = 'node';
           pgState.dragNode = hit;
-          pgState.dragOriginPos = { id: hit.id, x: hit.x, y: hit.y };
+          pgState.dragOriginPos = {
+            id: hit.id,
+            x: hit.x,
+            y: hit.y,
+            prevFx: Number.isFinite(hit.fx) ? hit.fx : null,
+            prevFy: Number.isFinite(hit.fy) ? hit.fy : null,
+          };
           hit.fx = hit.x;
           hit.fy = hit.y;
-          pgStartLoop(0.18);
         } else {
           pgState.dragMode = 'pan';
           pgState.dragNode = null;
@@ -3823,6 +4278,7 @@
         if (pgState.dragMode === 'node' && pgState.dragNode) {
           const dx = ev.clientX - pgState.lastClientX;
           const dy = ev.clientY - pgState.lastClientY;
+          const wasMoved = pgState.dragMoved;
           if (Math.abs(dx) > 2 || Math.abs(dy) > 2) pgState.dragMoved = true;
           if (!pgState.dragMoved) return;
           const world = pgScreenToWorld(sx, sy);
@@ -3830,9 +4286,12 @@
           pgState.dragNode.fy = world.y;
           pgState.dragNode.x = world.x;
           pgState.dragNode.y = world.y;
+          pgState.dragNode.vx = 0;
+          pgState.dragNode.vy = 0;
           pgSyncNodeLayerDetachment(pgState.dragNode);
           pgState.spatialTree = null;
           pgUpdateHoverTooltip(pgState.dragNode, sx, sy);
+          if (!wasMoved) pgStartLoop(0.18);
           pgDrawGraph();
           return;
         }
@@ -3938,50 +4397,65 @@
           }
         } else if (pgState.dragMode === 'node' && pgState.dragNode) {
           const clickedNode = pgState.dragNode;
-          clickedNode.fx = null;
-          clickedNode.fy = null;
+          const orig = pgState.dragOriginPos;
           if (pgState.dragMoved) {
+            if (pgState.layoutMode === 'force') {
+              clickedNode.fx = clickedNode.x;
+              clickedNode.fy = clickedNode.y;
+              clickedNode.vx = 0;
+              clickedNode.vy = 0;
+            } else {
+              clickedNode.fx = null;
+              clickedNode.fy = null;
+            }
             pgSyncNodeLayerDetachment(clickedNode);
             pgState.spatialTree = null;
-            const orig = pgState.dragOriginPos;
             if (orig && orig.id === clickedNode.id && Math.hypot(clickedNode.x - orig.x, clickedNode.y - orig.y) > 1) {
               if (!Array.isArray(pgState.undoStack)) pgState.undoStack = [];
               pgState.undoStack.push({
                 id: clickedNode.id,
                 prevX: orig.x,
                 prevY: orig.y,
+                prevFx: orig.prevFx !== undefined ? orig.prevFx : null,
+                prevFy: orig.prevFy !== undefined ? orig.prevFy : null,
                 nextX: clickedNode.x,
                 nextY: clickedNode.y,
+                nextFx: clickedNode.fx,
+                nextFy: clickedNode.fy,
               });
               if (pgState.undoStack.length > 80) {
                 pgState.undoStack.shift();
               }
               pgState.redoStack = [];
             }
-          } else if (hasCoords) {
-            if ((ev.ctrlKey || ev.metaKey) && typeof pgToggleNodeInCart === 'function') {
-              pgToggleNodeInCart(clickedNode.id);
-            } else if (ev.shiftKey && typeof pgQueryGraphPath === 'function') {
-              const fromCand = pgState.pathFrom || pgState.selectedNodeId || clickedNode.id;
-              void pgQueryGraphPath(fromCand, clickedNode.id);
-            } else if (pgState.lens === 'path' && pgState.pathFrom && !pgState.pathTo && typeof pgQueryGraphPath === 'function') {
-              const targetCand = typeof pgResolveFileTargetFromNode === 'function' ? pgResolveFileTargetFromNode(clickedNode.id) : clickedNode.id;
-              if (targetCand && targetCand !== pgState.pathFrom) {
-                void pgQueryGraphPath(pgState.pathFrom, clickedNode.id);
+          } else {
+            clickedNode.fx = (orig && orig.id === clickedNode.id && Number.isFinite(orig.prevFx)) ? orig.prevFx : null;
+            clickedNode.fy = (orig && orig.id === clickedNode.id && Number.isFinite(orig.prevFy)) ? orig.prevFy : null;
+            if (hasCoords) {
+              if ((ev.ctrlKey || ev.metaKey) && typeof pgToggleNodeInCart === 'function') {
+                pgToggleNodeInCart(clickedNode.id);
+              } else if (ev.shiftKey && typeof pgQueryGraphPath === 'function') {
+                const fromCand = pgState.pathFrom || pgState.selectedNodeId || clickedNode.id;
+                void pgQueryGraphPath(fromCand, clickedNode.id);
+              } else if (pgState.lens === 'path' && pgState.pathFrom && !pgState.pathTo && typeof pgQueryGraphPath === 'function') {
+                const targetCand = typeof pgResolveFileTargetFromNode === 'function' ? pgResolveFileTargetFromNode(clickedNode.id) : clickedNode.id;
+                if (targetCand && targetCand !== pgState.pathFrom) {
+                  void pgQueryGraphPath(pgState.pathFrom, clickedNode.id);
+                } else {
+                  pgState.selectedNodeId = clickedNode.id;
+                  pgRenderInspector();
+                  pgStartLoop();
+                }
               } else {
                 pgState.selectedNodeId = clickedNode.id;
+                if (pgState.lens === 'blast') pgState.blastUseGitDiff = false;
+                if (pgState.lens === 'path' && !pgState.pathFrom && typeof pgResolveFileTargetFromNode === 'function') {
+                  pgState.pathFrom = pgResolveFileTargetFromNode(clickedNode.id) || '';
+                }
+                if (typeof pgRefreshLensState === 'function') pgRefreshLensState();
                 pgRenderInspector();
                 pgStartLoop();
               }
-            } else {
-              pgState.selectedNodeId = clickedNode.id;
-              if (pgState.lens === 'blast') pgState.blastUseGitDiff = false;
-              if (pgState.lens === 'path' && !pgState.pathFrom && typeof pgResolveFileTargetFromNode === 'function') {
-                pgState.pathFrom = pgResolveFileTargetFromNode(clickedNode.id) || '';
-              }
-              if (typeof pgRefreshLensState === 'function') pgRefreshLensState();
-              pgRenderInspector();
-              pgStartLoop();
             }
           }
         } else if (pgState.dragMode === 'pan' && !pgState.dragMoved && hasCoords) {
@@ -4332,6 +4806,8 @@
       pgUpdateHoverTooltip(null, 0, 0);
       if (typeof pgHideWebglCanvas === 'function') pgHideWebglCanvas();
       pgState.mode = 'global';
+      pgState.cycleIsolateActive = false;
+      pgState._cyclePrevView = null;
       pgState.viewLevel = 'folders';
       pgState.drillFolder = '';
       pgState.focusFile = '';
@@ -4402,6 +4878,9 @@
       pgState.macroCycleEdgeSet = new Set();
       pgState.activeCycleNodeSet = new Set();
       pgState.activeCycleEdgeSet = new Set();
+      pgState.activeCycleStepMap = new Map();
+      pgState.cycleIsolateActive = false;
+      pgState._cyclePrevView = null;
       pgState.orphanSet = new Set();
       pgState.semanticScores = new Map();
       pgState.semanticQuery = '';
@@ -4737,6 +5216,8 @@
       }
       if (pgState.mode === 'local' && next === 'folders') {
         pgState.mode = 'global';
+      pgState.cycleIsolateActive = false;
+      pgState._cyclePrevView = null;
         pgState.focusFile = '';
         pgState.viewLevel = 'folders';
         pgState.drillFolder = '';
@@ -4747,6 +5228,12 @@
       }
       pgState.viewLevel = next;
       pgState.drillFolder = '';
+      if (next === 'folders') {
+        pgState.cycleIsolateActive = false;
+        pgState.activeCycleIdx = -1;
+        pgState._cyclePrevView = null;
+        if (typeof pgRebuildActiveCycleSubsets === 'function') pgRebuildActiveCycleSubsets();
+      }
       pgState.activeClusterId = '';
       pgState.activeLayerTier = null;
       pgState.hoveredLayerTier = null;
@@ -4788,6 +5275,7 @@
       pgState.symbolFile = '';
       pgState.symbolGraphData = null;
       pgState.drillFolder = key;
+      pgState.cycleIsolateActive = false;
       pgState.viewLevel = 'files';
       pgState.activeClusterId = '';
       pgState.activeLayerTier = null;
@@ -4839,6 +5327,8 @@
       pgState.symbolFile = '';
       pgState.symbolGraphData = null;
       pgState.mode = 'global';
+      pgState.cycleIsolateActive = false;
+      pgState._cyclePrevView = null;
       pgState.focusFile = '';
       pgState.drillFolder = '';
       pgState.viewLevel = 'folders';

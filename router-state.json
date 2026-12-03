@@ -17,6 +17,7 @@
   "uiLanguage": "en",
   "panelBlockOrder": [
     "agLiveProgressWrap",
+    "tasksProgressCard",
     "smartComposerCard",
     "fullGuardRailWrap",
     "unifiedPresetBar",

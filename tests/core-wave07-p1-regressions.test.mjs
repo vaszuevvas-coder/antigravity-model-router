@@ -362,7 +362,7 @@ test('AUD-229: ensureOllamaRunning probes /api/tags with bypassOfflineBackoff wh
     gpuRuntime.ollamaOfflineEndpoint = prevEndpoint;
     gpuRuntime.lastOllamaSpawnTs = prevSpawnTs;
     gpuRuntime.ensureOllamaPromise = prevPromise;
-    await new Promise((resolve) => server.close(resolve));
+    await new Promise((resolve) => { server.close(resolve); server.closeAllConnections?.(); });
   }
 });
 

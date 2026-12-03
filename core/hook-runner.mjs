@@ -1101,11 +1101,39 @@ export async function readStdin() {
  * @param {object} [params.state] Текущее состояние роутера.
  * @returns {object} Структура { injectSteps: [...] } или {}.
  */
+export const SESSION_START_MAX_CHARS = 18000;
+
+function splitPassportFromHandoff(handoffText = '') {
+  const clean = String(handoffText || '').replace(/\r\n/g, '\n').trim();
+  if (!clean) return { passportBlock: '', dynamicHandoffBlock: '' };
+  const lines = clean.split('\n');
+  const passportLines = [];
+  const otherLines = [];
+  for (const line of lines) {
+    if (/^\s*-\s*Project Passport:/i.test(line)) {
+      passportLines.push(line);
+    } else {
+      otherLines.push(line);
+    }
+  }
+  if (passportLines.length === 0) {
+    return { passportBlock: '', dynamicHandoffBlock: clean };
+  }
+  const hasDynamicContent = otherLines.some((l) => {
+    const t = l.trim();
+    return t && !/^##\s*(?:Auto-Handoff|Project Passport)/i.test(t) && !/^Resume seamlessly/i.test(t);
+  });
+  const passportBlock = `## Project Passport:\n${passportLines.join('\n')}`;
+  const dynamicHandoffBlock = hasDynamicContent ? otherLines.join('\n').trim() : '';
+  return { passportBlock, dynamicHandoffBlock };
+}
+
 export function buildCacheAlignedInjection(opts = {}) {
   const {
     isSessionStart = false,
     repoMapMarkdown = '',
     repoMapMaxChars = 4000,
+    maxTotalChars = SESSION_START_MAX_CHARS,
     pitfallsMarkdown = '',
     handoffMarkdown = '',
     pruningResult = null,
@@ -1120,27 +1148,55 @@ export function buildCacheAlignedInjection(opts = {}) {
     state = {},
   } = opts && typeof opts === 'object' ? opts : {};
   // 1. Статический блок начала сессии: фиксируется один раз, формируя префикс KV-кэша модели (>4096 tok для Gemini 4 Implicit Cache -95%)
+  // Приоритет секций при жёстком потолке символов: правила -> паспорт -> pitfalls -> свежий handoff -> repoMap
   if (isSessionStart) {
+    const totalCeiling = Math.max(1200, Number(maxTotalChars) || SESSION_START_MAX_CHARS);
     const staticBlocks = buildStaticSessionStartHeader(state);
+    let currentLen = staticBlocks.join('\n').length;
 
+    const appendBoundedSection = (sectionText, minUsefulChars = 120) => {
+      const clean = String(sectionText || '').replace(/\r\n/g, '\n').trim();
+      if (!clean) return;
+      const sepLen = 2; // "\n\n"
+      const remaining = totalCeiling - currentLen - sepLen;
+      if (remaining < minUsefulChars) return;
+      if (clean.length <= remaining) {
+        staticBlocks.push('', clean);
+        currentLen += sepLen + clean.length;
+      } else {
+        const suffix = '\n*(truncated to fit SessionStart budget)*';
+        const sliceCap = Math.max(40, remaining - suffix.length);
+        const clipped = clean.slice(0, sliceCap).trimEnd() + suffix;
+        staticBlocks.push('', clipped);
+        currentLen += sepLen + clipped.length;
+      }
+    };
+
+    const { passportBlock, dynamicHandoffBlock } =
+      state.sessionHandoff !== false && typeof handoffMarkdown === 'string'
+        ? splitPassportFromHandoff(handoffMarkdown)
+        : { passportBlock: '', dynamicHandoffBlock: '' };
+
+    // Priority 2: Permanent Project Passport
+    if (passportBlock) {
+      appendBoundedSection(passportBlock, 80);
+    }
+
+    // Priority 3: Active Pitfalls
     if (state.pitfallLedger !== false && pitfallsMarkdown && typeof pitfallsMarkdown === 'string') {
-      const cleanPf = pitfallsMarkdown.replace(/\r\n/g, '\n').trim();
-      if (cleanPf) {
-        staticBlocks.push('', cleanPf);
-      }
+      appendBoundedSection(pitfallsMarkdown, 100);
     }
 
-    if (state.sessionHandoff !== false && handoffMarkdown && typeof handoffMarkdown === 'string') {
-      const cleanHandoff = handoffMarkdown.replace(/\r\n/g, '\n').trim();
-      if (cleanHandoff) {
-        staticBlocks.push('', cleanHandoff);
-      }
+    // Priority 4: Fresh dynamic Handoff
+    if (dynamicHandoffBlock) {
+      appendBoundedSection(dynamicHandoffBlock, 100);
     }
 
+    // Priority 5: Repo Map (trimmed to fit remaining SessionStart budget)
     if (state.repoMap !== false && repoMapMarkdown && typeof repoMapMarkdown === 'string') {
       const cleanMap = repoMapMarkdown.replace(/\r\n/g, '\n').trim();
       let capChars = Math.max(2000, Number(repoMapMaxChars) || 4000);
-      const staticPrefixChars = staticBlocks.join('\n').length;
+      const staticPrefixChars = currentLen;
       if (
         modelProfile?.isGemini4 &&
         !modelProfile?.isFlash &&
@@ -1149,20 +1205,34 @@ export function buildCacheAlignedInjection(opts = {}) {
       ) {
         capChars = Math.max(capChars, 15000);
       }
-      if (cleanMap.length > 0) {
-        const trimmedMap =
-          cleanMap.length > capChars
-            ? cleanMap.slice(0, capChars) + `\n\n*(RepoMap truncated to ${capChars} chars)*`
-            : cleanMap;
+      const headerStr = '## Repo Map:\n';
+      const truncNotice = '\n\n*(RepoMap truncated)*';
+      const remainingForMap = totalCeiling - currentLen - 2 - headerStr.length;
+      if (cleanMap.length > 0 && remainingForMap >= 160) {
+        const effectiveMapCap = Math.min(capChars, remainingForMap);
+        let trimmedMap;
+        if (cleanMap.length <= effectiveMapCap) {
+          trimmedMap = cleanMap;
+        } else {
+          const notice = `\n\n*(RepoMap truncated to ${effectiveMapCap} chars)*`;
+          const allowedBody = Math.max(80, Math.min(effectiveMapCap, remainingForMap - notice.length));
+          trimmedMap = cleanMap.slice(0, allowedBody) + (allowedBody < effectiveMapCap ? truncNotice : notice);
+        }
         staticBlocks.push('', '## Repo Map:', trimmedMap);
+        currentLen = staticBlocks.join('\n').length;
       }
+    }
+
+    let finalMessage = staticBlocks.join('\n');
+    if (finalMessage.length > totalCeiling) {
+      finalMessage = finalMessage.slice(0, totalCeiling);
     }
 
     return {
       injectSteps: [
         {
           systemMessage: {
-            systemMessage: staticBlocks.join('\n'),
+            systemMessage: finalMessage,
           },
         },
       ],
@@ -1473,6 +1543,7 @@ export async function handleSessionStart(payload = {}, rawState = {}) {
       const bb = executionTracker.formatBlackboardForSubagent({
         workspaceRoot: wsPath,
         conversationId: payload.conversationId || 'default',
+        role: swarmCtx.role,
       });
       if (bb && bb.trim()) {
         handoffMarkdown = handoffMarkdown ? `${handoffMarkdown}\n\n${bb.trim()}` : bb.trim();
@@ -1814,6 +1885,12 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
     }
 
     // 1.95. Предварительная классификация домена и оценка хрупкости целевых файлов (Bayesian v2 + File Fragility -> 2D Depth Boost)
+    let projectPassport = null;
+    if (wsPath && sessionHandoff?.getOrBuildProjectPassport) {
+      try {
+        projectPassport = sessionHandoff.getOrBuildProjectPassport(wsPath, { createDir: false });
+      } catch {}
+    }
     if (toolPruner && typeof toolPruner.classifyTaskAndPruneTools === 'function') {
       try {
         pruningResult = toolPruner.classifyTaskAndPruneTools(userInput, effectiveState, {
@@ -1821,6 +1898,7 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
           repoMapper,
           semanticSkills,
           skillIndexWarm,
+          projectPassport,
         });
       } catch (err) {
         console.error('[hook] classifyTaskAndPruneTools failed:', err);
@@ -1857,6 +1935,7 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
     }
 
     let fragilityDepthBoost = 0;
+    let fragilitySummary = null;
     const prelimRouting =
       typeof toolPruner?.classifyPreliminaryRoutingFlags === 'function'
         ? toolPruner.classifyPreliminaryRoutingFlags(userInput, preScope, { semanticTriage })
@@ -1887,6 +1966,7 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
           isRoutineOrEditor: Boolean(prelimRouting.isRoutineOrEditor),
           subscriptionTier: baseState.subscriptionTier || '',
         });
+        fragilitySummary = fragSummary || null;
         fragilityDepthBoost = Number(fragSummary?.depthBoost || 0);
         if (fragSummary?.formattedHint) {
           bayesianHint = fragSummary.formattedHint;
@@ -1894,6 +1974,19 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
       } catch (err) {
         console.error('[hook] evaluateTargetsFragility failed in PreInvocation:', err);
       }
+    }
+
+    let quotaPacerStatus = '';
+    if (effectiveState.quotaPacerEnabled !== false && quotaPacerMod) {
+      try {
+        const qSnap =
+          typeof quotaPacerMod.getQuotaPacerSummary === 'function'
+            ? quotaPacerMod.getQuotaPacerSummary({ subscriptionTier: effectiveState.subscriptionTier })
+            : typeof quotaPacerMod.getQuotaStatus === 'function'
+              ? quotaPacerMod.getQuotaStatus({ subscriptionTier: effectiveState.subscriptionTier })
+              : null;
+        quotaPacerStatus = qSnap?.status || qSnap?.level || qSnap?.pressure || '';
+      } catch {}
     }
 
     // 2. Когнитивный ИИ-Автопилот v4.12.2 (3D-матрица Breadth × Depth × Risk + безлимитное EN-мышление на Gemini 4)
@@ -1906,6 +1999,9 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
           semanticFiles,
           semanticTriage,
           fragilityDepthBoost,
+          fragilitySummary,
+          quotaPacerStatus,
+          circuitBreakerStatus: Boolean(circuitAlert),
           precomputedScope: preScope,
           prevTurnGrade: cachedPrev?.grade || null,
           prevTurnMatrix: cachedPrev?.matrix2D || null,

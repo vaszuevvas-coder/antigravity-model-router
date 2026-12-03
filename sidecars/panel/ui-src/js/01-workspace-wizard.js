@@ -1,11 +1,9 @@
     const PANEL_AUTH_HEADER = 'antigravity-v38';
     const WORKSPACE_SELECT_STORAGE_KEY = 'ag_tunnel_selected_workspace_v1';
+    // Keep workspace detection stably in Auto mode on load while header switcher is hidden
     let _selectedWorkspaceMode = '__auto__';
     try {
-      const savedWsMode = localStorage.getItem(WORKSPACE_SELECT_STORAGE_KEY);
-      if (savedWsMode && typeof savedWsMode === 'string' && savedWsMode.trim()) {
-        _selectedWorkspaceMode = savedWsMode.trim();
-      }
+      localStorage.removeItem(WORKSPACE_SELECT_STORAGE_KEY);
     } catch {}
     let _knownWorkspacesList = [];
     let _activeWorkspaceResolved = '';
@@ -453,6 +451,14 @@
           'Аудит конфигов MCP, хуков и <code>SKILL.md</code> на секреты и prompt-injection.',
           'Audits MCP configs, hooks, and <code>SKILL.md</code> for secrets and prompt injection.'
         );
+      }
+      if (typeof window !== 'undefined') {
+        window.__instinctsIncludePromoted = false;
+      }
+      const promoToggleBtn = document.getElementById('btnToggleInstinctsPromoted');
+      if (promoToggleBtn) {
+        if (promoToggleBtn.classList) promoToggleBtn.classList.remove('is-active');
+        if (typeof promoToggleBtn.setAttribute === 'function') promoToggleBtn.setAttribute('aria-pressed', 'false');
       }
       const instinctsEl = document.getElementById('projectInstinctsList');
       if (instinctsEl) {

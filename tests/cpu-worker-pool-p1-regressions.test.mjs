@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 
 import {
   getCpuPoolStats,
@@ -15,6 +16,8 @@ import {
   shutdownCpuPool,
 } from '../core/cpu-worker-pool.mjs';
 import { cleanupDaemonFile } from '../core/ram-memory-mcp.mjs';
+
+registerSuiteLifecycle(test);
 
 function mkTmp(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));

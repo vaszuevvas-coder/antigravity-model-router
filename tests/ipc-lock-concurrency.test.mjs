@@ -258,7 +258,7 @@ test('4. Abrupt daemon socket drop resilience handles ECONNRESET without unhandl
     process.off('unhandledRejection', onUnhandled);
     if (prevCacheEnv === undefined) delete process.env.TUNNEL_CACHE_DIR;
     else process.env.TUNNEL_CACHE_DIR = prevCacheEnv;
-    await new Promise((resolveClose) => server.close(resolveClose));
+    await new Promise((resolveClose) => { server.close(resolveClose); server.closeAllConnections?.(); });
     try { fs.rmSync(tmpCache, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
     try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }

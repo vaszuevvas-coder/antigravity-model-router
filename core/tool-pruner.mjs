@@ -783,6 +783,124 @@ export function compileVoiceOrLongRuPromptPivot(userPrompt = '', rawOptions = {}
   };
 }
 
+const DOMAIN_SKILL_COMPATIBILITY = Object.freeze({
+  'playwright-cli': {
+    stackRx: /\b(?:playwright|react|next|vue|svelte|browser|frontend|web|html|antigravity)\b/i,
+    promptRx: /(?:\b(?:playwright|e2e|browser|chromium|headless|mock\s+route)\b|(?:браузерн[а-яё]*\s+e2e|автотест[а-яё]*\s+в\s+браузере))/i,
+    strict: false,
+  },
+  'cli-anything-harness': {
+    stackRx: /\b(?:blender|gimp|obs|libreoffice|gui|desktop)\b/i,
+    promptRx: /(?:\b(?:cli-anything|cli\s+harness|--json\s+cli|blender|gimp|obs|libreoffice)\b|(?:cli[-\s]?об[её]ртк|об[её]рни.*в\s+cli))/i,
+    strict: true,
+  },
+});
+
+function escapeRegExpLiteral(str = '') {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function hasExplicitSkillMention(promptText = '', slug = '') {
+  const cleanSlug = String(slug || '').trim().toLowerCase();
+  if (!cleanSlug || !promptText) return false;
+  const escapedSlug = escapeRegExpLiteral(cleanSlug);
+  const slugRx = new RegExp(`(?:^|[^a-z0-9_-])${escapedSlug}(?:$|[^a-z0-9_-])`, 'i');
+  if (slugRx.test(promptText)) return true;
+  if (cleanSlug.includes('-')) {
+    const spaced = escapeRegExpLiteral(cleanSlug.replace(/-/g, ' ')).replace(/\s+/g, '\\s+');
+    const spacedRx = new RegExp(`(?:^|[^a-z0-9])${spaced}(?:$|[^a-z0-9])`, 'i');
+    if (spacedRx.test(promptText)) return true;
+  }
+  return false;
+}
+
+export function isSkillCompatibleWithProject(slug = '', promptText = '', projectPassport = null) {
+  const cleanSlug = String(slug || '').trim().toLowerCase();
+  if (!cleanSlug) return false;
+  if (hasExplicitSkillMention(promptText, cleanSlug)) return true;
+  const rule = Object.hasOwn(DOMAIN_SKILL_COMPATIBILITY, cleanSlug)
+    ? DOMAIN_SKILL_COMPATIBILITY[cleanSlug]
+    : null;
+  if (!rule) return true;
+  if (rule.promptRx && rule.promptRx.test(promptText)) return true;
+  const stackStr = typeof projectPassport === 'string'
+    ? projectPassport
+    : String(projectPassport?.stack || '');
+  if (stackStr.trim()) {
+    return Boolean(rule.stackRx && rule.stackRx.test(stackStr));
+  }
+  return !rule.strict;
+}
+
+/**
+ * Builds a single-line deterministic explanation (`decisionWhy`) combining
+ * 3D Tensor scope/risk, Bayesian fragility, QuotaPacer, and CircuitBreaker signals.
+ * @param {object} [rawOpts={}]
+ * @returns {string}
+ */
+export function buildRoutingDecisionWhy(rawOpts = {}) {
+  const {
+    scope = null,
+    matrix3D = null,
+    recModel = '',
+    fragilitySummary = null,
+    fragilityDepthBoost = 0,
+    quotaPacerStatus = '',
+    circuitBreakerStatus = false,
+  } = asObj(rawOpts);
+
+  const parts = [];
+  const filesCount = Math.max(0, Number(scope?.matchedFiles?.length) || 0);
+  const maxLines = Math.max(0, Number(scope?.maxFileLines) || 0);
+  const reverseDeps = Math.max(0, Number(scope?.totalReverseDependents) || 0);
+
+  if (filesCount > 0) {
+    parts.push(`${filesCount} ${filesCount === 1 ? 'file' : 'files'}`);
+    if (maxLines > 0) {
+      parts.push(`max ${maxLines}L${maxLines >= 450 ? ' (dense)' : ''}`);
+    }
+  } else if (matrix3D?.breadth || matrix3D?.depth) {
+    parts.push(`${matrix3D.breadth || 'narrow'}×${matrix3D.depth || 'routine'}`);
+  }
+
+  if (reverseDeps >= 2) {
+    parts.push(`blast=${reverseDeps}`);
+  }
+
+  const maxFragScore = Number(
+    fragilitySummary?.maxFragilityScore ??
+    fragilitySummary?.maxScore ??
+    fragilitySummary?.score ??
+    0
+  );
+  if (Number.isFinite(maxFragScore) && maxFragScore >= 40) {
+    parts.push(`fragile ${Math.round(maxFragScore)}/100`);
+  } else if (Number(fragilityDepthBoost) > 0) {
+    parts.push(`fragile +${Number(fragilityDepthBoost)}`);
+  }
+
+  const riskVal = String(matrix3D?.risk || 'clear').toLowerCase();
+  parts.push(`risk=${riskVal}`);
+
+  const quotaStr = typeof quotaPacerStatus === 'string'
+    ? quotaPacerStatus.trim().toLowerCase()
+    : String(quotaPacerStatus?.status || quotaPacerStatus?.level || '').trim().toLowerCase();
+  if (quotaStr && quotaStr !== 'ok' && quotaStr !== 'normal' && quotaStr !== 'healthy') {
+    parts.push(`quota=${quotaStr}`);
+  }
+
+  const breakerActive =
+    circuitBreakerStatus === true ||
+    (typeof circuitBreakerStatus === 'string' && circuitBreakerStatus.trim().length > 0 && circuitBreakerStatus !== 'closed' && circuitBreakerStatus !== 'ok') ||
+    Boolean(circuitBreakerStatus && typeof circuitBreakerStatus === 'object' && circuitBreakerStatus.tripped);
+  if (breakerActive) {
+    parts.push('breaker=tripped');
+  }
+
+  const target = String(recModel || 'Hydrogen · Medium').trim();
+  return `Why: ${parts.join(', ')} -> ${target}`;
+}
+
 /**
  * Классифицирует задачу пользователя по домену и определяет список инструментов для отсечения
  * @param {string} userPrompt Текст запроса пользователя
@@ -874,32 +992,32 @@ export function classifyTaskAndPruneTools(userPrompt = '', rawState = {}, rawCon
 
   const LEXICAL_SKILL_RULES = [
     { slug: 'github-publish-guard', rx: /(?:\b(?:github|gh\s+release|git\s+push|git\s+tag|pre-publish)\b|(?:выгруз[а-яё]*\s+(?:на|в)\s+github|запуш[а-яё]*|опубликуй.*(?:релиз|github)|нумерац[а-яё]*\s+верси[ия]|актуальност[ьи]\s+верси|утечк[аи]\s+(?:секрет|путей)|перед\s+(?:пушем|публикац)))/i },
-    { slug: 'programmatic-video-studio', rx: /(?:\b(?:remotion|hyperframes|gsap|mp4|webm)\b|(?:промо[-\s]?ролик|видео[-\s]?ролик|рендер[а-яё]*\s+видео|кинетическ[а-яё]*\s+типографик|анимац[а-яё]*\s+(?:ролик|видео|презентац|промо)))/i },
     { slug: 'ui-ux-design-system', rx: /(?:\b(?:css|scss|tailwind|showroom|ui\.html|styles\.css|ui\/ux|design\s+(?:tokens?|system)|anti-clone)\b|(?:дизайн|стил[ьиейя]|верстк|кноп(?:к|ок)|карточ(?:к|ек)|тем[ауы]|палитр|анимац|витрин|макет))/i, excludeRx: /(?:русифик|перевед[иу].*на\s+русск|локализац|\b(?:remotion|hyperframes|ffmpeg|mp4|webm|glsl|resolume|openfx|davinci)\b|(?:промо[-\s]?ролик|видео[-\s]?ролик|шейдер))/i },
     { slug: 'deep-stress-auditor', rx: /(?:sql[-\s]?инъекц|уязвим|\bcwe\b|\bredos\b|\bfuzz|фаззинг|стресс[-\s]?аудит|гонк[аи]|утечк[аи]\s+ресурс)/i },
     { slug: 'ast-codemod-refactor', rx: /(?:переименуй.*(?:модул|файл|везде|всех)|\bcodemod\b|массов[а-яё]*\s+замен)/i, excludeRx: /(?:в\s+одном\s+файле|\bin\s+(?:a\s+)?single\s+file\b|\bin\s+one\s+file\b)/i },
     { slug: 'program-slicer-ocd', rx: /(?:отследи\s+откуда|слайс\s+переменн|срез\s+переменн|\bdata[-\s]?flow\b|\bslice-variable\b)/i },
     { slug: 'delta-bug-minimizer', rx: /(?:минимизируй\s+входн|\bddmin\b|минимальн[а-яё]*\s+репро)/i },
-    { slug: 'game-systems-architect', rx: /(?:боев[а-яё]*\s+экономик|прогресси[яю]\s+лута|\brpg\b|\broguelike\b|\btycoon\b|игров[а-яё]*\s+механик)/i },
-    { slug: 'vj-video-fx-studio', rx: /(?:\bglsl\b|\bresolume\b|\bopenfx\b|\bdavinci\b|шейдер)/i },
-    { slug: 'binary-app-localizer', rx: /(?:\bapp\.asar\b|\basar\b|русиф[а-яё]*\s+бинарн|переведи\s+меню\s+electron)/i },
     { slug: 'skill-architect', rx: /(?:\bskill\.md\b|отрицательн[а-яё]*\s+перенос|\baudit-skill\b)/i },
     { slug: 'context-fork', rx: /(?:\b(?:context[-\s]?fork|implicit\s+cache)\b|(?:экономи[яюи]\s+токенов|(?:сжать|сожм[иу])\s+контекст|переполнен[а-яё]*\s+контекст))/i },
     { slug: 'model-router', rx: /(?:бюджет\s+токенов|\brouter-state\.json\b|какая\s+модель\s+лучше)/i },
     { slug: 'playwright-cli', rx: /(?:\bplaywright[-\s]?cli\b|\bplaywright\b.*(?:e2e|тест|клик|снапшот|скриншот|мок)|(?:браузерн[а-яё]*\s+e2e|автотест[а-яё]*\s+в\s+браузере))/i },
     { slug: 'cli-anything-harness', rx: /(?:\bcli-anything(?:-harness)?\b|\b--json\s+cli\b|\bcli\s+harness\b|(?:cli[-\s]?об[её]ртк|об[её]рни.*в\s+cli).*(?:blender|gimp|obs|libreoffice|gui)|\b(?:blender|gimp|obs|libreoffice)\b.*\bcli\b)/i },
-    { slug: 'rd-innovation-harvester', rx: /(?:\brd[-\s]?innovation[-\s]?harvester\b|\b(?:r&d|innovation\s+harvester)\b.*(?:sota|roadmap|улучшен|исследован)|(?:r&d\s+исследован|отч[её]т\s+улучшени[йя]\s+roadmap|sota[-\s]?практик))/i },
   ];
 
   const singleFileRenameExcluded = /(?:в\s+одном\s+файле|\bin\s+(?:a\s+)?single\s+file\b|\bin\s+one\s+file\b)/i.test(domainScanText);
+  const projectPassport = context.projectPassport || (context.projectStack ? { stack: String(context.projectStack) } : null);
   const rawSemanticSkills = Array.isArray(context.semanticSkills) ? context.semanticSkills : [];
   const enabledSemanticSkills = rawSemanticSkills.filter(
     (s) => s && typeof s.slug === 'string' && s.slug.trim() && isSkillEnabled(s.slug.trim()) &&
       !(singleFileRenameExcluded && s.slug.trim() === 'ast-codemod-refactor')
   );
   const confidentSemanticSkills = enabledSemanticSkills.filter((s) => {
+    const slug = s.slug.trim();
     const score = Number(s.score ?? 0);
-    return s.confident !== false && Number.isFinite(score) && score >= 0.48;
+    if (s.confident === false || !Number.isFinite(score) || score < 0.48) return false;
+    if (signals.isReadOnlyQuestion && !hasExplicitSkillMention(domainScanText, slug)) return false;
+    if (!isSkillCompatibleWithProject(slug, domainScanText, projectPassport)) return false;
+    return true;
   });
   const lexicalSkills = [];
   for (const rule of LEXICAL_SKILL_RULES) {
@@ -964,8 +1082,8 @@ export function classifyTaskAndPruneTools(userPrompt = '', rawState = {}, rawCon
     );
   }
   if (
-    !signals.isReadOnlyQuestion &&
     topSkill &&
+    (!signals.isReadOnlyQuestion || hasExplicitSkillMention(domainScanText, topSkill.slug)) &&
     topSkill.confident !== false &&
     Number(topSkill.score ?? 0) >= 0.48 &&
     !(needsDesignPreviewGate && topSkill.slug === 'ui-ux-design-system')
@@ -1899,6 +2017,16 @@ export function estimateTaskGradeAndThinkingBudget(userPrompt = '', rawState = {
   const recModelRu = selectorEval.recommendedRu || 'Hydrogen · Средний/Высокий или Orchestrator (Neon · Средний/Высокий)';
   const recModelEn = selectorEval.recommendedEn || 'Hydrogen · Medium/High or Orchestrator (Neon · Medium/High)';
   const recModel = isEnUi ? recModelEn : recModelRu;
+  const decisionWhy = buildRoutingDecisionWhy({
+    scope,
+    matrix3D,
+    recModel,
+    fragilitySummary: context.fragilitySummary || null,
+    fragilityDepthBoost: context.fragilityDepthBoost || 0,
+    quotaPacerStatus: context.quotaPacerStatus || '',
+    circuitBreakerStatus: context.circuitBreakerStatus || false,
+  });
+  const selectorEvalWithWhy = { ...selectorEval, decisionWhy };
   const evalTip = isEnUi ? (selectorEval.tipEn || selectorEval.tipRu) : selectorEval.tipRu;
   const label3D = isEnUi ? (matrix3D.label3DEn || matrix3D.label3DRu) : matrix3D.label3DRu;
   const gatePolicy = !signals.isReadOnlyQuestion
@@ -1945,7 +2073,7 @@ export function estimateTaskGradeAndThinkingBudget(userPrompt = '', rawState = {
   if (effectiveReadOnly) {
     if (signals.isModalAnalyticalQuestion) {
       const lines = [
-        `💬 [Read-Only / Modal Triage: ${label3D} (${matrix3D.tensorId} -> pre-read ~${grade})${selectorSnapshot ? ` | ${selectorSnapshot}` : ''} | ${subTag} | Optimal: ${recModel}]`,
+        `💬 [Read-Only / Modal Triage: ${label3D} (${matrix3D.tensorId} -> pre-read ~${grade})${selectorSnapshot ? ` | ${selectorSnapshot}` : ''} | ${subTag} | Optimal: ${recModel}] · ${decisionWhy}`,
         `Reply directly in ${replyLangCode} without ask_question. If your answer proposes code changes or implementation, MUST end with preliminary scope (S/M/L/XL), affected files, and recommended model with explicit thinking/planner depth (${recModel}; ${noBareRuleEn}) inside a compact 2–3L GFM callout (\`> [!TIP]\` if optimal or \`> [!IMPORTANT]\` on model switch; blank \`>\` line between rows, backtick model pills, scale \`▮▯▯▯ S\`..\`▮▮▮▮ XL\`, italic reason).`,
       ];
       if (evalTip) {
@@ -1975,7 +2103,7 @@ export function estimateTaskGradeAndThinkingBudget(userPrompt = '', rawState = {
       : '';
     const modeNote = `${gatePolicy.orchestratorBypassSM ? ' | Smart-Synergy: skip S/M gate' : silentTag}${!silentTag ? strategyTag : ''}`;
     const lines = [
-      `🧭 [3D Triage: ${label3D} (${matrix3D.tensorId} -> pre-read ~${grade})${selectorSnapshot ? ` | ${selectorSnapshot}` : ''} | ${subTag} | Optimal: ${recModel}${modeNote}]`,
+      `🧭 [3D Triage: ${label3D} (${matrix3D.tensorId} -> pre-read ~${grade})${selectorSnapshot ? ` | ${selectorSnapshot}` : ''} | ${subTag} | Optimal: ${recModel}${modeNote}] · ${decisionWhy}`,
       buildAdaptiveReasoningDirective(matrix3D, modelProfile),
     ];
     if (semanticTriageLine) {
@@ -2047,7 +2175,8 @@ export function estimateTaskGradeAndThinkingBudget(userPrompt = '', rawState = {
     matrix2D: matrix3D,
     matrix3D,
     optionsBlueprint,
-    selectorEval,
+    selectorEval: selectorEvalWithWhy,
+    decisionWhy,
     compiledSpec,
     grillMe: grillSignal,
     autoSpecMode,

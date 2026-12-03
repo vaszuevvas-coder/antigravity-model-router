@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { execFileSync } from 'node:child_process';
@@ -25,6 +26,8 @@ import {
   synthesizeStudioRussianVoiceover,
   transcribeGeminiWordTimings,
 } from '../scripts/lib/gemini-media-engine.mjs';
+
+registerSuiteLifecycle(test);
 
 function buildServerWsFrame(opcode, payloadBuf) {
   const len = payloadBuf.length;
@@ -575,119 +578,5 @@ test('AUD-739 & AUD-742: install-higgs-v3-studio.ps1 quotes $ServerScript, norma
   }
 });
 
-test('AUD-633 & AUD-713: showcase-8m-audio strips <breath> and Higgs <|...|> tags in Edge TTS fallback', async () => {
-  const { sanitizeShowcaseTextForEdge, synthesizeAllShowcaseVoices } = await import('../scripts/showcase-8m-audio.mjs');
-  const cleaned = sanitizeShowcaseTextForEdge('<|sfx:sigh|><breath> Первый кадр пошёл!');
-  assert.doesNotMatch(cleaned, /sfx:sigh|breath|<\|/);
-  assert.equal(cleaned, 'Первый кадр пошёл!');
-
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-w2h-sc-edge-'));
-  try {
-    const captured = [];
-    const res = await synthesizeAllShowcaseVoices(tmpDir, {
-      provider: 'edge',
-      scenes: [{ id: 's01', ttsText: '<|emotion:enthusiasm|><breath> Чистый текст без тегов.' }],
-      connectFn: createAutoSuccessEdgeConnect(captured),
-      fetchImpl: async () => new Response('', { status: 200 }),
-      execFileSyncImpl: () => '1.2\n',
-    });
-    assert.equal(res.engine, 'edge-tts-v2');
-    const ssmlMsg = captured.find((m) => m.includes('Path:ssml'));
-    assert.ok(ssmlMsg);
-    assert.doesNotMatch(ssmlMsg, /&lt;breath&gt;|emotion:enthusiasm|<breath>|<\|/);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test('AUD-634, AUD-668 & AUD-714: synthesizeAllShowcaseVoices respects provider:"higgs" with custom fetchImpl and forwards fetchImpl to Gemini TTS & Transcribe', async () => {
-  const { synthesizeAllShowcaseVoices } = await import('../scripts/showcase-8m-audio.mjs');
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-w2h-sc-fetch-'));
-  try {
-    const wavBytes = makeTestPcm16Wav(1.2);
-    let higgsHits = 0;
-    const higgsRes = await synthesizeAllShowcaseVoices(path.join(tmpDir, 'higgs'), {
-      provider: 'higgs',
-      scenes: [{ id: 's01', ttsText: 'Проверка Higgs.' }],
-      fetchImpl: async (url) => {
-        if (String(url).endsWith('/v1/audio/speech')) higgsHits++;
-        return new Response(wavBytes, { status: 200 });
-      },
-    });
-    assert.equal(higgsRes.engine, 'higgs-audio-v3');
-    assert.equal(higgsHits, 1);
-
-    // Gemini fallback path must forward custom fetchImpl to both synthesizeGemini38Segment & transcribeGeminiWordTimings
-    const seenModels = [];
-    const gemRes = await synthesizeAllShowcaseVoices(path.join(tmpDir, 'gemini'), {
-      provider: 'gemini',
-      apiKey: 'MOCK_KEY',
-      scenes: [{ id: 's01', ttsText: 'Проверка Gemini проброса.' }],
-      fetchImpl: async (_url, init = {}) => {
-        const body = JSON.parse(init.body || '{}');
-        seenModels.push(body.model);
-        if (body.model === 'gemini-3.8-flash-tts') {
-          return new Response(JSON.stringify({
-            steps: [{ type: 'model_output', content: [{ type: 'audio', data: wavBytes.toString('base64'), mime_type: 'audio/wav' }] }],
-          }), { status: 200 });
-        }
-        return new Response(JSON.stringify({
-          steps: [{ type: 'model_output', content: [{ type: 'text', annotations: [{ word: 'Проверка', start_time: '0.1s', end_time: '0.5s' }] }] }],
-        }), { status: 200 });
-      },
-    });
-    assert.equal(gemRes.engine, 'gemini-3.8-flash-tts');
-    assert.deepEqual(seenModels, ['gemini-3.8-flash-tts', 'gemini-3.5-transcribe']);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test('AUD-715: buildShowcaseMasterAudio passes explicit timeout to ffmpeg and showcase-8m-audio guards probeAudioDurationSec', async () => {
-  const { buildShowcaseMasterAudio } = await import('../scripts/showcase-8m-audio.mjs');
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-w2h-master-'));
-  try {
-    const wavBytes = makeTestPcm16Wav(1.0, 48000);
-    const inWav = path.join(tmpDir, 's01.wav');
-    fs.writeFileSync(inWav, wavBytes);
-    let seenOpts = null;
-    const timeline = {
-      totalDurationSec: 1.2,
-      scenes: [{
-        id: 's01',
-        chapterIndex: 0,
-        audioPath: inWav,
-        trimStartSec: 0,
-        trimEndSec: 0.9,
-        voiceStartSec: 0.1,
-        startSec: 0,
-        endSec: 1.2,
-        durationSec: 1.2,
-        stageMode: 'hero_cockpit',
-      }],
-      chapters: [{ num: 1, title: 'Ch1', startSec: 0, endSec: 1.2 }],
-    };
-    const outWav = path.join(tmpDir, 'master.wav');
-    buildShowcaseMasterAudio({
-      timeline,
-      sfxCues: [],
-      tmpDir,
-      outWavPath: outWav,
-      ffmpegTimeoutMs: 28000,
-      execFileSyncImpl: (_cmd, args, opts) => {
-        seenOpts = opts;
-        fs.writeFileSync(args[args.length - 1], wavBytes);
-        return '';
-      },
-    });
-    assert.equal(seenOpts.timeout, 28000);
-    assert.equal(fs.existsSync(outWav), true);
-
-    const audioSrc = fs.readFileSync(path.join(process.cwd(), 'scripts', 'showcase-8m-audio.mjs'), 'utf8');
-    assert.match(audioSrc, /try\s*\{\s*durationSec\s*=\s*probeAudioDurationSec\(wavPath/);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
 
 

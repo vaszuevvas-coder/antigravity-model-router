@@ -667,7 +667,7 @@ test('AUD-070..AUD-074: obs-masker fault pin >40L, negative maxErrorLines, CLI B
     assert.match(smartRes.masked, /Verbatim Fault\/Tail/i);
     assert.match(smartRes.masked, /deep failure/);
   } finally {
-    await new Promise((r) => mockOllama.close(r));
+    await new Promise((r) => { mockOllama.close(r); mockOllama.closeAllConnections?.(); });
     if (prevTestState === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
     else process.env.TUNNEL_TEST_STATE_PATH = prevTestState;
   }

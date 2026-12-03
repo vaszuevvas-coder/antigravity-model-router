@@ -723,7 +723,7 @@ test('3D.3 AUD-077: maskTerminalOutputSmart skips CCR SmartCrumb when GPU summar
   } finally {
     if (prevStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
     else process.env.TUNNEL_TEST_STATE_PATH = prevStatePath;
-    await new Promise((resolve) => server.close(resolve));
+    await new Promise((resolve) => { server.close(resolve); server.closeAllConnections?.(); });
   }
 });
 

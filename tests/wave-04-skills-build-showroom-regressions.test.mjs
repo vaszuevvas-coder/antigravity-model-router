@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -13,6 +14,8 @@ import {
   renderVariantPreviewPngBuffer,
   runHeadlessBrowserSync,
 } from '../skills/ui-ux-design-system/scripts/build-showroom.mjs';
+
+registerSuiteLifecycle(test);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -231,7 +234,7 @@ test('AUD-168: overview snapshot HTML enforces strict CSP, strips variant.js/han
       assert.deepEqual(hits, [], `Headless overview/variant snapshot capture must make 0 SSRF requests to 127.0.0.1, got: ${JSON.stringify(hits)}`);
     }
   } finally {
-    await new Promise((resolve) => server.close(resolve));
+    await new Promise((resolve) => { server.close(resolve); server.closeAllConnections?.(); });
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 });
   }
 });

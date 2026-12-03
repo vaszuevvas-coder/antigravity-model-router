@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -466,6 +467,8 @@ test('3F.2 AUD-012, AUD-618, AUD-014 & AUD-013: file:// pinning, /api/gates item
 });
 
 import vm from 'node:vm';
+
+registerSuiteLifecycle(test);
 
 test('3F.3 AUD-472, AUD-745, AUD-471, AUD-746, AUD-473, AUD-477 & AUD-478: UI shell markup, CSS light-theme tokens, and version sync', () => {
   const headBody = fs.readFileSync(path.resolve('sidecars/panel/ui-src/head-body.html'), 'utf8');

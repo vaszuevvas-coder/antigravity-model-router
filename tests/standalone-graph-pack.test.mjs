@@ -220,10 +220,11 @@ test('Standalone macOS Project Map ZIP has POSIX 0755 LF launchers and serves li
     assert.equal(pickData.ok, true);
     assert.equal(pickData.dryRun, true);
   } finally {
-    if (child && !child.killed) {
+    if (child && child.exitCode === null && child.signalCode === null) {
       try { child.kill('SIGTERM'); } catch {}
       await new Promise((r) => {
         const t = setTimeout(r, 1500);
+        t.unref?.();
         child.once('exit', () => { clearTimeout(t); r(); });
       });
     }

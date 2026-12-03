@@ -186,17 +186,68 @@
       pill.style.opacity = '1';
     }
 
+    function syncFullGuardRailVisibility(hasAlertsArg, hasErrArg) {
+      const wrap = document.getElementById('fullGuardRailWrap');
+      if (!wrap) return;
+      let hasAlerts = typeof hasAlertsArg === 'boolean' ? hasAlertsArg : wrap.classList.contains('has-guard-alerts');
+      let hasErr = typeof hasErrArg === 'boolean' ? hasErrArg : wrap.classList.contains('has-guard-err');
+      if (typeof hasAlertsArg !== 'boolean') {
+        const buckets = gdGetComputedBuckets();
+        hasAlerts = false;
+        hasErr = false;
+        for (let i = 0; i < GUARD_TABS.length; i++) {
+          const info = buckets[GUARD_TABS[i]];
+          const cnt = Number(info && info.count || 0);
+          const sev = (info && info.severity) || 'ok';
+          if (cnt > 0 && (sev === 'err' || sev === 'warn')) {
+            hasAlerts = true;
+            if (sev === 'err') hasErr = true;
+          }
+        }
+      }
+      const doctorBtn = document.getElementById('smartBannerDoctorBtn');
+      const doctorOpen = Boolean(doctorBtn && doctorBtn.classList.contains('is-active'));
+      const drawerOpen = Boolean(_gdActiveTab.full) || doctorOpen || Boolean(_gdAuditBusy);
+      wrap.classList.toggle('has-guard-alerts', hasAlerts);
+      wrap.classList.toggle('has-guard-err', hasErr);
+      wrap.classList.toggle('is-drawer-open', drawerOpen);
+    }
+
+    function gdTabShortLabel(tab) {
+      if (tab === 'bugs') return L('Баги', 'Bugs');
+      if (tab === 'shield') return L('Щит', 'Shield');
+      if (tab === 'instincts') return L('Инстинкты', 'Instincts');
+      if (tab === 'risks') return L('Риски', 'Risks');
+      if (tab === 'env') return L('Среда', 'Env');
+      return String(tab || '');
+    }
+
     function renderGuardDock(guardPulse) {
       if (guardPulse && typeof guardPulse === 'object') {
         _lastGuardPulse = guardPulse;
       }
       const buckets = gdGetComputedBuckets();
+      let totalGuardAlerts = 0;
+      let hasGuardErr = false;
+      let bugsCountFallback = 0;
+      let bugsSevFallback = 'ok';
+      const alertBreakdown = [];
 
       for (let i = 0; i < GUARD_TABS.length; i++) {
         const tab = GUARD_TABS[i];
         const info = buckets[tab];
         const count = Number(info.count || 0);
         const sev = info.severity || 'ok';
+        const isAlerting = count > 0 && (sev === 'err' || sev === 'warn');
+        if (isAlerting) {
+          totalGuardAlerts += count;
+          if (sev === 'err') hasGuardErr = true;
+          alertBreakdown.push(gdTabShortLabel(tab) + ' · ' + count);
+        }
+        if (tab === 'bugs') {
+          bugsCountFallback = count;
+          bugsSevFallback = sev;
+        }
         const tip = gdBuildTabTooltip(tab, buckets);
 
         // Full Variant C rail button
@@ -204,19 +255,63 @@
         const railBadge = document.getElementById('gdFullBadge-' + tab);
         if (railBtn) {
           railBtn.classList.toggle('is-active', _gdActiveTab.full === tab);
+          railBtn.classList.toggle('is-alerting', isAlerting);
+          railBtn.classList.toggle('is-alert-err', isAlerting && sev === 'err');
           railBtn.setAttribute('aria-selected', _gdActiveTab.full === tab ? 'true' : 'false');
           if (typeof setTooltipTitle === 'function') setTooltipTitle(railBtn, tip);
           else railBtn.title = tip;
         }
         gdApplyBadge(railBadge, count, sev);
-        if (tab === 'bugs') {
-          const navBugsBadge = document.getElementById('fullTabBadge-bugs');
-          if (navBugsBadge) {
-            navBugsBadge.textContent = count > 0 ? String(count > 99 ? '99+' : count) : '';
-            navBugsBadge.classList.toggle('is-visible', count > 0);
-            navBugsBadge.classList.toggle('is-warn', count > 0 && sev !== 'err');
-          }
-        }
+      }
+
+      const badgeCount = totalGuardAlerts > 0 ? totalGuardAlerts : bugsCountFallback;
+      const badgeErr = totalGuardAlerts > 0 ? hasGuardErr : (bugsSevFallback === 'err');
+      const navBugsBadge = document.getElementById('fullTabBadge-bugs');
+      if (navBugsBadge) {
+        navBugsBadge.textContent = badgeCount > 0 ? String(badgeCount > 99 ? '99+' : badgeCount) : '';
+        navBugsBadge.classList.toggle('is-visible', badgeCount > 0);
+        navBugsBadge.classList.toggle('is-warn', badgeCount > 0 && !badgeErr);
+        navBugsBadge.classList.toggle('is-error', badgeCount > 0 && badgeErr);
+      }
+      const navBugsBtn = document.getElementById('fullTabBtn-bugs');
+      if (navBugsBtn) {
+        navBugsBtn.classList.toggle('has-guard-alerts', badgeCount > 0);
+        navBugsBtn.classList.toggle('has-guard-err', badgeCount > 0 && badgeErr);
+        const navTip = badgeCount > 0
+          ? (L('Баги и Дозор — есть проблемы (' + badgeCount + '): ', 'Bugs & Sentinel — ' + badgeCount + ' issue(s): ')
+              + (alertBreakdown.length > 0 ? alertBreakdown.join(', ') : (gdTabShortLabel('bugs') + ' · ' + badgeCount))
+              + L('. Нажмите, чтобы открыть и починить.', '. Click to inspect and fix.'))
+          : L(
+              'Баги и Дозор: Фоновый Дозор, снимки отката, Git-песочницы, Circuit Breaker и хрупкость файлов',
+              'Bugs & Sentinel: Background Sentinel, rollback snapshots, Git sandboxes, Circuit Breaker, and file fragility'
+            );
+        if (typeof setTooltipTitle === 'function') setTooltipTitle(navBugsBtn, navTip);
+        else navBugsBtn.title = navTip;
+      }
+
+      const instBucket = buckets.instincts || { readyCount: 0, total: 0 };
+      const readyInstCount = Math.max(0, Number(instBucket.readyCount || 0));
+      const totalInstCount = Math.max(0, Number(instBucket.total || 0));
+      const navMemBadge = document.getElementById('fullTabBadge-memory');
+      if (navMemBadge) {
+        navMemBadge.textContent = readyInstCount > 0 ? String(readyInstCount > 99 ? '99+' : readyInstCount) : '';
+        navMemBadge.classList.toggle('is-visible', readyInstCount > 0);
+        navMemBadge.classList.toggle('is-info', readyInstCount > 0);
+      }
+      const navMemBtn = document.getElementById('fullTabBtn-memory');
+      if (navMemBtn) {
+        navMemBtn.classList.toggle('has-instincts-ready', readyInstCount > 0);
+        const memTip = readyInstCount > 0
+          ? L(
+              'Память проекта — есть инстинкты, готовые к сохранению в навык (' + readyInstCount + ' из ' + totalInstCount + '). Откройте «База опыта → Инстинкты проекта», чтобы принять.',
+              'Project Memory — ' + readyInstCount + ' instinct(s) ready to promote to a skill (of ' + totalInstCount + '). Open Experience Hub → Project Instincts to promote.'
+            )
+          : L(
+              'Память проекта: контекст эпох, модули разведки, NVMe SQLite, реестр граблей и инстинкты',
+              'Project Memory: epoch context, scout modules, NVMe SQLite, pitfalls, and instincts'
+            );
+        if (typeof setTooltipTitle === 'function') setTooltipTitle(navMemBtn, memTip);
+        else navMemBtn.title = memTip;
       }
 
       // Sync Smart Chat session context pills (project + active preset)
@@ -236,6 +331,7 @@
         ctxModeEl.textContent = L('Режим: ', 'Mode: ') + modeLabel;
       }
 
+      syncFullGuardRailVisibility(totalGuardAlerts > 0, hasGuardErr);
       syncFullGuardActivePill();
       syncGuardScanButtons();
       renderGuardDrawer('full', arguments[1]);
@@ -304,6 +400,13 @@
         _gdActiveTab[surf] = null;
       } else {
         _gdActiveTab[surf] = tab;
+        if (
+          typeof setPanelFullTab === 'function'
+          && document.body
+          && document.body.getAttribute('data-full-tab') !== 'bugs'
+        ) {
+          setPanelFullTab('bugs', { silent: true, skipAutoExpand: true, preserveScroll: false });
+        }
         if (typeof closeSetupDoctor === 'function') {
           const docBox = document.getElementById('setupDoctorBox');
           const docH = (docBox && docBox.style.display !== 'none')

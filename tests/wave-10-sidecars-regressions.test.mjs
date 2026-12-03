@@ -80,8 +80,36 @@ function parsePresetButtonsHtml(html, docRef) {
         btn.setAttribute(name, val);
       }
     }
-    const labelMatch = inner.match(/<span>([^<]*)<\/span>\s*$/i);
+    const labelMatch =
+      inner.match(/<span\b[^>]*class="[^"]*\bcolor-preset-name\b[^"]*"[^>]*>([^<]*)<\/span>/i) ||
+      inner.match(/<span>([^<]*)<\/span>\s*$/i);
     btn.textContent = labelMatch ? labelMatch[1] : inner.replace(/<[^>]+>/g, '');
+    let checkNode = /class="[^"]*\bcolor-preset-check\b[^"]*"/i.test(inner)
+      ? makeMockElement('', 'SPAN')
+      : null;
+    if (checkNode) {
+      checkNode.className = 'color-preset-check';
+      checkNode.textContent = '✓';
+      checkNode.parentNode = btn;
+      checkNode.remove = () => {
+        if (checkNode && checkNode.parentNode === btn) checkNode = null;
+      };
+    }
+    btn.querySelector = (sel) => (String(sel || '') === '.color-preset-check' ? checkNode : null);
+    btn.appendChild = (child) => {
+      if (child && String(child.className || '').includes('color-preset-check')) {
+        checkNode = child;
+        child.parentNode = btn;
+        child.remove = () => {
+          if (checkNode === child) checkNode = null;
+        };
+      }
+      return child;
+    };
+    btn.removeChild = (child) => {
+      if (checkNode === child) checkNode = null;
+      return child;
+    };
     btn.focus = () => {
       docRef.activeElement = btn;
     };
@@ -110,6 +138,7 @@ function buildColorPaletteHarness({
     documentElement: docEl,
     body: bodyEl,
     activeElement: bodyEl,
+    createElement: (tag) => makeMockElement('', String(tag || 'DIV').toUpperCase()),
     getElementById: (id) => els.get(id) || null,
     addEventListener: (ev, fn) => {
       if (!docListeners.has(ev)) docListeners.set(ev, []);
@@ -353,8 +382,10 @@ test('AUD-1076: syncColorPaletteUi updates preset chips in place without replaci
   assert.equal(h.doc.activeElement, cobaltBtn);
   assert.equal(cobaltBtn.classList.contains('active'), true);
   assert.equal(cobaltBtn.getAttribute('aria-pressed'), 'true');
+  assert.ok(cobaltBtn.querySelector('.color-preset-check'), 'Active preset chip must receive .color-preset-check in place');
   assert.equal(defaultBtn.classList.contains('active'), false);
   assert.equal(defaultBtn.getAttribute('aria-pressed'), 'false');
+  assert.equal(defaultBtn.querySelector('.color-preset-check'), null, 'Inactive preset chip must remove .color-preset-check in place');
 
   // Background telemetry poll sync in same mode+lang still preserves nodes and focus
   h.ctx.syncColorPaletteUi(h.ctx.currentState.panelCustomColors, 'glass_teal');

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -16,6 +17,8 @@ import {
   maskTerminalOutput,
 } from '../core/obs-masker.mjs';
 import { extractFaultFrame } from '../core/execution-tracker.mjs';
+
+registerSuiteLifecycle(test);
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const AG_CLI = path.join(REPO_ROOT, 'core', 'ag-cli.mjs');
@@ -325,9 +328,10 @@ test('AUD-779: execution-tracker extractFaultFrame rejects UNC/SMB and out-of-wo
 
 test('AUD-911: ag-cli slice, patch, patch-symbol, and gpu distill enforce checkFileSecurity and redactSecretsInText', () => {
   const ws = makeTempDir('amr-aud911-');
+  const fakeGhToken = ['ghp', '1234567890abcdefghijklmnopqrstuv'].join('_');
   try {
     fs.writeFileSync(path.join(ws, 'package.json'), '{"name":"aud911-test"}\n', 'utf8');
-    fs.writeFileSync(path.join(ws, '.env'), 'API_KEY=ghp_1234567890abcdefghijklmnopqrstuv\n', 'utf8');
+    fs.writeFileSync(path.join(ws, '.env'), `API_KEY=${fakeGhToken}\n`, 'utf8');
     fs.writeFileSync(path.join(ws, 'router-state.json'), '{"confirmBeforeRun":true}\n', 'utf8');
     fs.mkdirSync(path.join(ws, '.git', 'hooks'), { recursive: true });
     fs.writeFileSync(path.join(ws, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\nexit 0\n', 'utf8');
@@ -335,7 +339,7 @@ test('AUD-911: ag-cli slice, patch, patch-symbol, and gpu distill enforce checkF
     fs.writeFileSync(path.join(ws, 'blocked.mjs'), 'export function secretFn() { return 1; }\n', 'utf8');
     fs.writeFileSync(
       path.join(ws, 'leaky.mjs'),
-      'export function cfg() {\n  const tok = "ghp_1234567890abcdefghijklmnopqrstuv";\n  return tok;\n}\n',
+      `export function cfg() {\n  const tok = "${fakeGhToken}";\n  return tok;\n}\n`,
       'utf8'
     );
     fs.writeFileSync(path.join(ws, 'normal.mjs'), 'export function ok() {\n  return 1;\n}\n', 'utf8');
@@ -356,11 +360,11 @@ test('AUD-911: ag-cli slice, patch, patch-symbol, and gpu distill enforce checkF
     }
     const sliceOk = runCli(['slice', 'leaky.mjs', 'tok']);
     assert.equal(sliceOk.status, 0, `ag-cli slice on normal file must succeed: ${sliceOk.stderr}`);
-    assert.ok(!sliceOk.stdout.includes('ghp_1234567890abcdefghijklmnopqrstuv'), 'ag-cli slice must redact raw secrets on stdout');
+    assert.ok(!sliceOk.stdout.includes(fakeGhToken), 'ag-cli slice must redact raw secrets on stdout');
     assert.match(sliceOk.stdout, /\[REDACTED_SECRET\]/);
 
     // 2. patch blocks .env, .git/hooks/pre-commit, router-state.json, .agentignore, UNC target, and .env patchSource
-    const patchPayload = '<<<<<<< SEARCH\nAPI_KEY=ghp_1234567890abcdefghijklmnopqrstuv\n=======\nAPI_KEY=pwned\n>>>>>>> REPLACE\n';
+    const patchPayload = `<<<<<<< SEARCH\nAPI_KEY=${fakeGhToken}\n=======\nAPI_KEY=pwned\n>>>>>>> REPLACE\n`;
     for (const target of ['.env', '.git/hooks/pre-commit', 'router-state.json', 'blocked.mjs', '\\\\attacker.example\\share\\a.mjs']) {
       const r = runCli(['patch', target, '-'], { input: patchPayload });
       assert.notEqual(r.status, 0, `ag-cli patch must block target ${target}`);
@@ -370,7 +374,7 @@ test('AUD-911: ag-cli slice, patch, patch-symbol, and gpu distill enforce checkF
     assert.notEqual(rPatchSrc.status, 0, 'ag-cli patch must block secret patchSource');
 
     // Verify protected files were NOT mutated
-    assert.equal(fs.readFileSync(path.join(ws, '.env'), 'utf8'), 'API_KEY=ghp_1234567890abcdefghijklmnopqrstuv\n');
+    assert.equal(fs.readFileSync(path.join(ws, '.env'), 'utf8'), `API_KEY=${fakeGhToken}\n`);
     assert.equal(fs.readFileSync(path.join(ws, '.git', 'hooks', 'pre-commit'), 'utf8'), '#!/bin/sh\nexit 0\n');
     assert.equal(fs.readFileSync(path.join(ws, 'router-state.json'), 'utf8'), '{"confirmBeforeRun":true}\n');
     assert.equal(fs.readFileSync(path.join(ws, 'blocked.mjs'), 'utf8'), 'export function secretFn() { return 1; }\n');

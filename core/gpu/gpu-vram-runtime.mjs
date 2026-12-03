@@ -1988,6 +1988,8 @@ async function execDefaultOllamaHttpStep(
       try { req.destroy(); } catch {}
       finish({ ok: false, code: -1, error: isEnStep ? 'Maximum model download timeout exceeded' : 'Превышено максимальное время загрузки модели' });
     }, totalTimeoutMs);
+    watchdog.unref?.();
+    hardTimer.unref?.();
 
     req.on('error', (err) => {
       if (checkCancelled?.() || activePullJob.cancelRequested) {
@@ -2079,6 +2081,8 @@ function execDefaultOllamaCliStep(
       try { child.kill(); } catch {}
       finish({ ok: false, code: -1, error: isEnStep ? 'Maximum model download timeout exceeded' : 'Превышено максимальное время загрузки модели' });
     }, totalTimeoutMs);
+    watchdog.unref?.();
+    hardTimer.unref?.();
 
     child.on('error', (err) => {
       finish({ ok: false, code: -1, error: err?.message || (isEnStep ? 'Failed to launch ollama' : 'Ошибка запуска ollama') });

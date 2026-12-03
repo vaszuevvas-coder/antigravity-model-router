@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -18,6 +19,8 @@ import {
   resolveScoreDrivenComboTarget,
   resolveStatelessTurnEffort,
 } from '../core/quota-pacer.mjs';
+
+registerSuiteLifecycle(test);
 
 function makeTmpDir(prefix = 'amr-qp-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));

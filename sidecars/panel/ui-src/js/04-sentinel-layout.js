@@ -1143,6 +1143,7 @@
         case 'dismissLastCompletedTask': dismissLastCompletedTask(actionEl.getAttribute('data-cid') || arg); break;
         case 'toggleRecentCompletedPopover': toggleRecentCompletedPopover(actionEl); break;
         case 'clearRecentCompletedTasks': clearRecentCompletedTasks(); break;
+        case 'openTasksTabFromTicker': if (typeof openTasksTabFromTicker === 'function') openTasksTabFromTicker(actionEl.getAttribute('data-cid') || arg); break;
         case 'focusWaitingProgressChat': focusWaitingProgressChat(actionEl.getAttribute('data-cid') || arg); break;
         case 'toggleStepChip': toggleStepChip(actionEl.getAttribute('data-cid'), actionEl.getAttribute('data-step'), actionEl); break;
         case 'resetPanelBlockOrder': resetPanelBlockOrder(); break;
@@ -1172,6 +1173,19 @@
         case 'applyTogglePreset': applyTogglePreset(arg); break;
         case 'runAgentShield': runAgentShield(); break;
         case 'loadProjectInstincts': loadProjectInstincts(); break;
+        case 'toggleInstinctsShowPromoted': {
+          const nextShow = !(typeof window !== 'undefined' && window.__instinctsIncludePromoted);
+          if (typeof window !== 'undefined') {
+            window.__instinctsIncludePromoted = nextShow;
+          }
+          if (typeof syncInstinctsShowPromotedButton === 'function') {
+            syncInstinctsShowPromotedButton();
+          }
+          if (typeof loadProjectInstincts === 'function') {
+            void loadProjectInstincts({ silent: true, includePromoted: nextShow });
+          }
+          break;
+        }
         case 'promoteInstinct': promoteInstinct(arg); break;
         case 'deleteInstinct': deleteInstinct(arg); break;
         case 'toggleGuardTab': if (typeof toggleGuardTab === 'function') toggleGuardTab(arg); break;
@@ -1262,6 +1276,11 @@
         case 'pgSetLens': pgSetLens(arg); break;
         case 'pgToggleGitDiffWave': pgToggleGitDiffWave(); break;
         case 'pgSelectCycleIdx': pgSelectCycleIdx(arg); break;
+        case 'pgToggleCycleIsolate': pgToggleCycleIsolate(); break;
+        case 'pgFocusCycleNode': pgFocusCycleNode(arg); break;
+        case 'pgOpenCycleFileSymbols': pgOpenCycleFileSymbols(arg); break;
+        case 'pgAddCycleToCart': pgAddCycleToCart(arg); break;
+        case 'pgDiagnoseActiveCycle': void pgDiagnoseActiveCycle(arg); break;
         case 'pgStartPathFromSelected': pgStartPathFromSelected(); break;
         case 'pgSwapPathEndpoints': pgSwapPathEndpoints(); break;
         case 'pgClearPath': pgClearPath(); break;
@@ -2053,6 +2072,7 @@
 
     const DEFAULT_PANEL_BLOCK_ORDER = [
       'agLiveProgressWrap',
+      'tasksProgressCard',
       'smartComposerCard',
       'fullGuardRailWrap',
       'unifiedPresetBar',
@@ -2416,6 +2436,7 @@
       }
 
       const kind = _pluginUpdateToastState.kind;
+      if (typeof hidePanelStatusToast === 'function') hidePanelStatusToast();
       toastEl.style.display = 'flex';
       toastEl.classList.toggle('is-info', kind === 'checking');
       toastEl.classList.toggle('is-ok', kind === 'up_to_date');
