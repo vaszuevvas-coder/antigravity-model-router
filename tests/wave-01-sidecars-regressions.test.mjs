@@ -4,6 +4,8 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
 import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 
 import {
@@ -611,3 +613,615 @@ test('AUD-846: fetchSentinelPanelStatus force:true bumps epoch and prevents earl
     fs.rmSync(tmpCache, { recursive: true, force: true });
   }
 });
+
+const WAVE01_ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+function extractJsBlockStrict(src, startRe, endRe) {
+  const sm = startRe.exec(src);
+  assert.ok(sm, `Start pattern not found: ${startRe}`);
+  const tail = src.slice(sm.index);
+  const em = endRe.exec(tail);
+  assert.ok(em, `End pattern not found: ${endRe}`);
+  return tail.slice(0, em.index);
+}
+
+function makeFakeTimerEnv() {
+  let nextId = 1;
+  const timers = new Map();
+  return {
+    setTimeout(fn, ms) {
+      const id = nextId++;
+      timers.set(id, { id, fn, ms: Number(ms) || 0 });
+      return id;
+    },
+    clearTimeout(id) {
+      timers.delete(id);
+    },
+    pendingCount() {
+      return timers.size;
+    },
+    flushAll() {
+      const batch = Array.from(timers.values());
+      timers.clear();
+      for (const item of batch) {
+        item.fn();
+      }
+      return batch.length;
+    },
+  };
+}
+
+test('AUD-981: quick-file buttons @README.md and @package.json append tokens via insertRagSourceRef without wiping draft', () => {
+  const headHtml = fs.readFileSync(
+    path.join(WAVE01_ROOT_DIR, 'sidecars', 'panel', 'ui-src', 'head-body.html'),
+    'utf8'
+  );
+  const builtUiHtml = fs.readFileSync(
+    path.join(WAVE01_ROOT_DIR, 'sidecars', 'panel', 'ui.html'),
+    'utf8'
+  );
+  const composerSrc = fs.readFileSync(
+    path.join(WAVE01_ROOT_DIR, 'sidecars', 'panel', 'ui-src', 'js', '06-smart-composer.js'),
+    'utf8'
+  );
+
+  const rowMatch = headHtml.match(/<div class="composer-quick-files" id="composerQuickFilesRow">([\s\S]*?)<\/div>/);
+  assert.ok(rowMatch, '#composerQuickFilesRow must exist in head-body.html');
+  const rowHtml = rowMatch[1];
+
+  const buttons = [];
+  for (const m of rowHtml.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)) {
+    const attrsRaw = m[1];
+    const attrs = {};
+    for (const am of attrsRaw.matchAll(/([a-zA-Z0-9-]+)="([^"]*)"/g)) {
+      attrs[am[1]] = am[2];
+    }
+    buttons.push({ label: m[2].trim(), attrs });
+  }
+  assert.equal(buttons.length, 3, 'Expected 3 quick-file buttons in #composerQuickFilesRow');
+
+  const readmeBtn = buttons.find((b) => b.label === '@README.md');
+  const pkgBtn = buttons.find((b) => b.label === '@package.json');
+  const gitDiffBtn = buttons.find((b) => b.label === 'git diff');
+  assert.ok(readmeBtn && pkgBtn && gitDiffBtn);
+
+  assert.equal(readmeBtn.attrs['data-action'], 'insertRagSourceRef');
+  assert.equal(readmeBtn.attrs['data-source'], '@README.md');
+  assert.equal(pkgBtn.attrs['data-action'], 'insertRagSourceRef');
+  assert.equal(pkgBtn.attrs['data-source'], '@package.json');
+  assert.equal(gitDiffBtn.attrs['data-action'], 'applyComposerChip');
+
+  assert.ok(
+    builtUiHtml.includes('data-action="insertRagSourceRef" data-source="@README.md"'),
+    'Built ui.html must be synced with @README.md insertRagSourceRef fix'
+  );
+  assert.ok(
+    builtUiHtml.includes('data-action="insertRagSourceRef" data-source="@package.json"'),
+    'Built ui.html must be synced with @package.json insertRagSourceRef fix'
+  );
+
+  // Run real insertRagSourceRef and applyComposerChip against button attributes in VM
+  const fnInsert = extractJsBlockStrict(composerSrc, /function insertRagSourceRef\(refText\)/, /\n\s*function clearLocalRagChat\(/);
+  const fnApply = extractJsBlockStrict(composerSrc, /function applyComposerChip\(promptText\)/, /\n\s*const _SMART_SEND_QUEUE_LIMIT/);
+
+  const inputEl = {
+    value: 'Check release notes',
+    focused: false,
+    selStart: 0,
+    selEnd: 0,
+    focus() { this.focused = true; },
+    setSelectionRange(a, b) { this.selStart = a; this.selEnd = b; },
+  };
+  const ctx = vm.createContext({
+    String,
+    RegExp,
+    document: { getElementById: (id) => (id === 'smartComposerInput' ? inputEl : null) },
+    _smartReqSeq: 0,
+    _smartGhostText: 'ghost',
+    _smartGhostSource: 'ram',
+    _smartLastDraft: inputEl.value,
+    cancelComposerAtSuggest() {},
+    cancelSmartComposerPendingRequests() {},
+    renderSmartComposerMirror() {},
+    scheduleSmartAutocomplete() {},
+    flashComposerWellAccepted() {},
+  });
+  vm.runInContext(fnInsert + '\n' + fnApply, ctx);
+
+  const dispatchBtn = (btn) => {
+    if (btn.attrs['data-action'] === 'insertRagSourceRef') {
+      ctx.insertRagSourceRef(btn.attrs['data-source'] || '');
+    } else if (btn.attrs['data-action'] === 'applyComposerChip') {
+      ctx.applyComposerChip(btn.attrs['data-prompt'] || '');
+    }
+  };
+
+  dispatchBtn(readmeBtn);
+  assert.equal(inputEl.value, 'Check release notes @README.md ');
+  dispatchBtn(pkgBtn);
+  assert.equal(inputEl.value, 'Check release notes @README.md @package.json ');
+  dispatchBtn(gitDiffBtn);
+  assert.equal(inputEl.value, gitDiffBtn.attrs['data-prompt']);
+});
+
+test('AUD-1002: cold-start late IPC workspace resolution bumps epoch, resets scoped state, and refreshes composer & active tab loaders', async () => {
+  const wizSrc = fs.readFileSync(
+    path.join(WAVE01_ROOT_DIR, 'sidecars', 'panel', 'ui-src', 'js', '01-workspace-wizard.js'),
+    'utf8'
+  );
+  const block1 = extractJsBlockStrict(wizSrc, /let _openWorkspacesPollSeq = 0;/, /\n\s*void refreshSidecarOpenWorkspacesFast\(true\);/);
+  const block2 = extractJsBlockStrict(wizSrc, /async function selectPanelWorkspace\(nextVal\)/, /\n\s*const nativeFetch =/);
+
+  const fakeTimers = makeFakeTimerEnv();
+  const lateIpc = deferred();
+  const refreshGate = deferred();
+  let refreshCalls = 0;
+  let composerCalls = 0;
+  let instinctsCalls = 0;
+  let gatesCalls = 0;
+  let ragCleared = 0;
+
+  const ctx = vm.createContext({
+    Set,
+    Promise,
+    Date,
+    String,
+    Array,
+    Number,
+    Boolean,
+    Object,
+    setTimeout: fakeTimers.setTimeout,
+    clearTimeout: fakeTimers.clearTimeout,
+    localStorage: { setItem() {} },
+    document: {
+      body: { getAttribute: (k) => (k === 'data-full-tab' ? 'memory' : 'full') },
+      getElementById: () => null,
+    },
+    WORKSPACE_SELECT_STORAGE_KEY: 'ws_key',
+    _selectedWorkspaceMode: '__auto__',
+    _cachedSidecarOpenWorkspaces: [],
+    _lastOpenWorkspacesPollAt: 0,
+    _openWorkspacesInFlight: null,
+    _sidecarWsSubscribed: false,
+    _sidecarWsRefreshTimer: null,
+    _activeFallbackSidecarConvId: 'conv-a',
+    _activeTurnDiffPreview: { id: 'diff-a' },
+    _loadedPanelSections: new Set(['memory', 'skills']),
+    _inFlightPanelSections: new Set(['memory']),
+    lastPayloadCache: null,
+    discoveredSkills: [{ id: 'local-ws-a' }],
+    detectedProjectInfo: { label: 'WS A' },
+    _lastSkillsDomSig: 'sig-ws-a',
+    telemetryLastSig: 'tel-ws-a',
+    _localRagHistory: [{ role: 'user', content: 'ws-a' }],
+    renderLocalRagMessages() {},
+    clearLocalRagChat() { ragCleared += 1; },
+    syncWorkspaceSwitcherBadge() {},
+    getSelectedWorkspaceDisplayName() { return 'ws'; },
+    L(ru, en) { return en; },
+    flashStatus() {},
+    loadSmartComposerContext() { composerCalls += 1; },
+    loadProjectInstincts() { instinctsCalls += 1; },
+    refreshGatesStatus() { gatesCalls += 1; },
+    normalizeSidecarWorkspaceUris(arr) { return Array.isArray(arr) ? arr.map((u) => String(u || '').trim()).filter(Boolean) : []; },
+    window: {
+      sidecar: {
+        onWorkspaceChange() {},
+        getWorkspaceUris() { return lateIpc.promise; },
+      },
+    },
+    refreshAll() {
+      refreshCalls += 1;
+      return refreshGate.promise;
+    },
+  });
+  vm.runInContext(block1 + '\n' + block2, ctx);
+
+  // 1. Cold-start IPC exceeds 900ms timeout -> initial refreshAll loads fallback workspace A
+  const pollPromise = ctx.refreshSidecarOpenWorkspacesFast(true);
+  assert.equal(fakeTimers.pendingCount(), 1, 'Race timeout timer must be scheduled');
+  fakeTimers.flushAll();
+  const initialUris = await pollPromise;
+  assert.deepEqual(Array.from(initialUris), []);
+
+  ctx.lastPayloadCache = {
+    pitfalls: ['ws-a-pitfall'],
+    checkpoints: ['ws-a-cp'],
+    shadowWorktrees: ['ws-a-wt'],
+    skills: [{ id: 'local-ws-a' }],
+    projectDetection: { label: 'WS A' },
+    state: { uiLanguage: 'en' },
+  };
+  const epochBeforeLateIpc = ctx.getPanelWorkspaceEpoch();
+
+  // 2. Late IPC resolves with real workspace B
+  lateIpc.resolve(['file:///C:/proj-b']);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(fakeTimers.pendingCount(), 1, 'Late IPC must schedule debounced auto-workspace refresh');
+
+  // Fire 25ms auto-workspace refresh timer
+  fakeTimers.flushAll();
+  assert.ok(ctx.getPanelWorkspaceEpoch() > epochBeforeLateIpc, 'Late IPC refresh must bump workspace epoch');
+  assert.equal(ctx.lastPayloadCache.pitfalls, undefined, 'Stale pitfalls from workspace A must be cleared');
+  assert.equal(ctx.lastPayloadCache.shadowWorktrees, undefined, 'Stale shadowWorktrees from workspace A must be cleared');
+  assert.equal(ctx.lastPayloadCache.skills, undefined, 'Stale skills from workspace A must be cleared');
+  assert.equal(ctx.discoveredSkills.length, 0, 'discoveredSkills must be cleared');
+  assert.equal(ctx.detectedProjectInfo, null, 'detectedProjectInfo must be cleared');
+  assert.equal(ctx._lastSkillsDomSig, '', '_lastSkillsDomSig must be reset');
+  assert.equal(ragCleared, 1, 'Local RAG chat must be cleared on late IPC workspace discovery');
+  assert.equal(refreshCalls, 1, 'refreshAll({ silent: true }) must be triggered');
+  assert.equal(composerCalls, 0, 'Composer reload must wait until refreshAll completes');
+
+  refreshGate.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(composerCalls, 1, 'loadSmartComposerContext() must run after refreshAll resolves');
+  assert.equal(instinctsCalls, 1, 'Active memory tab loader loadProjectInstincts() must run after refreshAll resolves');
+  assert.equal(gatesCalls, 0, 'Inactive bugs tab loader must not run');
+});
+
+test('AUD-1003: manual selectPanelWorkspace cancels pending _sidecarWsRefreshTimer and timer callbacks re-check __auto__ mode', async () => {
+  const wizSrc = fs.readFileSync(
+    path.join(WAVE01_ROOT_DIR, 'sidecars', 'panel', 'ui-src', 'js', '01-workspace-wizard.js'),
+    'utf8'
+  );
+  const block1 = extractJsBlockStrict(wizSrc, /let _openWorkspacesPollSeq = 0;/, /\n\s*void refreshSidecarOpenWorkspacesFast\(true\);/);
+  const block2 = extractJsBlockStrict(wizSrc, /async function selectPanelWorkspace\(nextVal\)/, /\n\s*const nativeFetch =/);
+
+  const fakeTimers = makeFakeTimerEnv();
+  let wsChangeCb = null;
+  const lateIpc = deferred();
+  let refreshCalls = 0;
+  let pendingRefreshResolve = null;
+  let composerCalls = 0;
+  let gatesCalls = 0;
+
+  const ctx = vm.createContext({
+    Set,
+    Promise,
+    Date,
+    String,
+    Array,
+    Number,
+    Boolean,
+    Object,
+    setTimeout: fakeTimers.setTimeout,
+    clearTimeout: fakeTimers.clearTimeout,
+    localStorage: { setItem() {} },
+    document: {
+      body: { getAttribute: (k) => (k === 'data-full-tab' ? 'bugs' : 'full') },
+      getElementById: () => null,
+    },
+    WORKSPACE_SELECT_STORAGE_KEY: 'ws_key',
+    _selectedWorkspaceMode: '__auto__',
+    _cachedSidecarOpenWorkspaces: ['file:///C:/proj-a'],
+    _lastOpenWorkspacesPollAt: 0,
+    _openWorkspacesInFlight: null,
+    _sidecarWsSubscribed: false,
+    _sidecarWsRefreshTimer: null,
+    _activeFallbackSidecarConvId: '',
+    _activeTurnDiffPreview: null,
+    _loadedPanelSections: new Set(),
+    _inFlightPanelSections: new Set(),
+    lastPayloadCache: { pitfalls: ['a'], state: {} },
+    discoveredSkills: [],
+    detectedProjectInfo: null,
+    _lastSkillsDomSig: '',
+    telemetryLastSig: '',
+    _localRagHistory: [],
+    renderLocalRagMessages() {},
+    clearLocalRagChat() {},
+    syncWorkspaceSwitcherBadge() {},
+    getSelectedWorkspaceDisplayName() { return 'proj-b'; },
+    L(ru, en) { return en; },
+    flashStatus() {},
+    loadSmartComposerContext() { composerCalls += 1; },
+    refreshGatesStatus() { gatesCalls += 1; },
+    normalizeSidecarWorkspaceUris(arr) { return Array.isArray(arr) ? arr.map((u) => String(u || '').trim()).filter(Boolean) : []; },
+    window: {
+      sidecar: {
+        onWorkspaceChange(cb) { wsChangeCb = cb; },
+        getWorkspaceUris() { return lateIpc.promise; },
+      },
+    },
+    refreshAll() {
+      refreshCalls += 1;
+      return new Promise((resolve) => { pendingRefreshResolve = resolve; });
+    },
+  });
+  vm.runInContext(block1 + '\n' + block2, ctx);
+
+  // Subscribe to IDE onWorkspaceChange
+  ctx.ensureSidecarWorkspaceSubscription();
+  assert.equal(typeof wsChangeCb, 'function');
+
+  // 1. IDE emits onWorkspaceChange in __auto__ mode -> schedules 25ms _sidecarWsRefreshTimer
+  wsChangeCb(['file:///C:/proj-ide-c']);
+  assert.ok(ctx._sidecarWsRefreshTimer !== null, 'onWorkspaceChange must schedule _sidecarWsRefreshTimer');
+  assert.equal(fakeTimers.pendingCount(), 1);
+
+  // 2. Within 25ms, user manually selects proj-b -> must cancel timer immediately
+  const switchPromise = ctx.selectPanelWorkspace('C:\\proj-b');
+  assert.equal(ctx._sidecarWsRefreshTimer, null, 'selectPanelWorkspace must clear _sidecarWsRefreshTimer');
+  assert.equal(fakeTimers.pendingCount(), 0, 'Pending auto-refresh timer must be canceled');
+  assert.equal(refreshCalls, 1);
+
+  const epochAfterSelect = ctx.getPanelWorkspaceEpoch();
+
+  // 3. Even if scheduleAutoWorkspaceRefresh() fires while pinned to proj-b, callback must bail on __auto__ guard
+  ctx.scheduleAutoWorkspaceRefresh();
+  assert.equal(fakeTimers.pendingCount(), 1);
+  fakeTimers.flushAll();
+  assert.equal(ctx.getPanelWorkspaceEpoch(), epochAfterSelect, 'Timer callback must not bump epoch when not in __auto__ mode');
+  assert.equal(refreshCalls, 1, 'Timer callback must not call refreshAll when not in __auto__ mode');
+
+  // 4. Resolve selectPanelWorkspace's refreshAll -> post-await loaders must complete cleanly
+  pendingRefreshResolve();
+  await switchPromise;
+  assert.equal(composerCalls, 1, 'selectPanelWorkspace must still run loadSmartComposerContext()');
+  assert.equal(gatesCalls, 1, 'selectPanelWorkspace must still run active-tab refreshGatesStatus()');
+});
+
+test('AUD-1007: resetWorkspaceScopedClientState clears lastPayloadCache.skills, discoveredSkills, detectedProjectInfo, _lastSkillsDomSig, stale skills DOM, and _pendingBlockRenders across tab switches', () => {
+  const wizSrc = fs.readFileSync(
+    path.join(WAVE01_ROOT_DIR, 'sidecars', 'panel', 'ui-src', 'js', '01-workspace-wizard.js'),
+    'utf8'
+  );
+  const telSrc = fs.readFileSync(
+    path.join(WAVE01_ROOT_DIR, 'sidecars', 'panel', 'ui-src', 'js', '02-telemetry-cards.js'),
+    'utf8'
+  );
+  const fnReset = extractJsBlockStrict(wizSrc, /function resetWorkspaceScopedClientState\(\)/, /\n\s*const nativeFetch =/);
+  const fnFilter = extractJsBlockStrict(wizSrc, /function filterSkillsView\(query\)/, /\n\s*function normalizePanelViewMode\(/);
+  const deferredRenderBlock = extractJsBlockStrict(
+    telSrc,
+    /const _visibleBlockIds = new Set\(\);/,
+    /\n\s*function syncLoadedSectionsFromPayload\(/
+  );
+
+  let activeTab = 'settings';
+  const makeCardEl = (tabName) => ({
+    classList: { contains: () => false },
+    closest: (sel) => (sel === '[data-tab-panel]' ? { id: 'tab-' + tabName, getAttribute: () => tabName } : null),
+  });
+  const skillsSectionCard = makeCardEl('settings');
+  const checkpointsCard = makeCardEl('memory');
+  const sentinelSectionCard = makeCardEl('bugs');
+  const skillsContainer = {
+    innerHTML: '<div class="skill-item" data-skill-id="ws-a-local"></div>',
+    querySelector(sel) {
+      return sel === '.skill-item' && this.innerHTML.includes('skill-item') ? {} : null;
+    },
+  };
+  const skillsSummaryLabel = { textContent: 'All 12 in Smart Auto mode' };
+  const settingsTopCountSkills = { textContent: '12' };
+  const renderedSkillsCalls = [];
+  let domFilterCalls = 0;
+  let staleCheckpointsExecuted = 0;
+  let staleSentinelExecuted = 0;
+
+  const ctx = vm.createContext({
+    Set,
+    String,
+    Object,
+    Array,
+    document: {
+      body: {
+        getAttribute: (k) => (k === 'data-panel-view' ? 'full' : (k === 'data-full-tab' ? activeTab : '')),
+      },
+      getElementById: (id) => {
+        if (id === 'skillsContainer') return skillsContainer;
+        if (id === 'skillsSummaryLabel') return skillsSummaryLabel;
+        if (id === 'settingsTopCountSkills') return settingsTopCountSkills;
+        if (id === 'skillsSectionCard') return skillsSectionCard;
+        if (id === 'checkpointsCard') return checkpointsCard;
+        if (id === 'sentinelSectionCard') return sentinelSectionCard;
+        return null;
+      },
+    },
+    normalizePanelFullTab: (t) => t || 'cockpit',
+    L(ru, en) { return en; },
+    _activeFallbackSidecarConvId: 'conv-a',
+    _activeTurnDiffPreview: { id: 'diff-a' },
+    lastPayloadCache: {
+      skills: [{ id: 'ws-a-local', title: 'WS A Local' }],
+      projectDetection: { label: 'WS A Profile' },
+      pitfalls: ['p1'],
+      state: { skillModes: {} },
+    },
+    currentState: { skillModes: {} },
+    discoveredSkills: [{ id: 'ws-a-local', title: 'WS A Local' }],
+    currentSkillQuery: '',
+    detectedProjectInfo: { label: 'WS A Profile' },
+    _lastSkillsDomSig: 'en\x1ews-a-local',
+    telemetryLastSig: 'tel-a',
+    _localRagHistory: [],
+    renderLocalRagMessages() {},
+    applySkillsFilterDom() { domFilterCalls += 1; },
+    renderSkills(skills, modes) {
+      const list = Array.from(skills || []);
+      ctx.discoveredSkills = list;
+      if (list.length > 0) {
+        skillsContainer.innerHTML = '<div class="skill-item" data-skill-id="' + list[0].id + '"></div>';
+      }
+      renderedSkillsCalls.push({ skills: list, modes });
+    },
+  });
+  vm.runInContext(
+    deferredRenderBlock + '\n' + fnReset + '\n' + fnFilter + '\nthis.__getPendingKeys = () => Object.keys(_pendingBlockRenders);',
+    ctx
+  );
+
+  // 1. User switches Settings -> Cockpit in workspace A; updateState -> renderPayload parks workspace A's closures in _pendingBlockRenders
+  activeTab = 'cockpit';
+  const payloadASkills = [{ id: 'ws-a-local', title: 'WS A Local' }];
+  ctx.scheduleBlockRender('skillsSectionCard', function () {
+    ctx.renderSkills(payloadASkills, {});
+  });
+  ctx.scheduleBlockRender('checkpointsCard', function () {
+    staleCheckpointsExecuted += 1;
+  });
+  ctx.scheduleBlockRender('sentinelSectionCard', function () {
+    staleSentinelExecuted += 1;
+  });
+  assert.deepEqual(
+    Array.from(ctx.__getPendingKeys()).sort(),
+    ['checkpointsCard', 'sentinelSectionCard', 'skillsSectionCard'],
+    'Workspace A deferred closures must be parked in _pendingBlockRenders while on Cockpit'
+  );
+  assert.equal(renderedSkillsCalls.length, 0, 'skillsSectionCard must remain deferred while Cockpit is active');
+
+  // 2. User switches panel to workspace B -> resetWorkspaceScopedClientState() runs
+  ctx.resetWorkspaceScopedClientState();
+
+  assert.equal(ctx.lastPayloadCache.skills, undefined, 'lastPayloadCache.skills must be deleted');
+  assert.equal(ctx.lastPayloadCache.projectDetection, undefined, 'lastPayloadCache.projectDetection must be deleted');
+  assert.equal(ctx.discoveredSkills.length, 0, 'discoveredSkills must be cleared');
+  assert.equal(ctx.detectedProjectInfo, null, 'detectedProjectInfo must be cleared');
+  assert.equal(ctx._lastSkillsDomSig, '', '_lastSkillsDomSig must be cleared');
+  assert.equal(skillsContainer.innerHTML, '', 'Stale #skillsContainer DOM must be cleared');
+  assert.equal(skillsSummaryLabel.textContent, '', '#skillsSummaryLabel must be cleared');
+  assert.equal(settingsTopCountSkills.textContent, '', '#settingsTopCountSkills must be cleared');
+  assert.deepEqual(
+    Array.from(ctx.__getPendingKeys()),
+    [],
+    '_pendingBlockRenders must be purged on workspace switch so stale closures cannot fire later'
+  );
+
+  // 3. User opens Settings in workspace B -> flushVisibleBlockRenders({ ignoreObserver: true }) runs before skills fetch returns
+  activeTab = 'settings';
+  ctx.flushVisibleBlockRenders({ ignoreObserver: true });
+  assert.equal(renderedSkillsCalls.length, 0, 'Stale workspace A skillsSectionCard closure must NOT execute on flushVisibleBlockRenders');
+  assert.equal(ctx.discoveredSkills.length, 0, 'discoveredSkills must stay empty until workspace B skills load');
+  assert.equal(skillsContainer.innerHTML, '', '#skillsContainer must NOT be resurrected with workspace A skills');
+
+  activeTab = 'memory';
+  ctx.flushVisibleBlockRenders({ ignoreObserver: true });
+  activeTab = 'bugs';
+  ctx.flushVisibleBlockRenders({ ignoreObserver: true });
+  assert.equal(staleCheckpointsExecuted, 0, 'Stale workspace A checkpointsCard closure must NOT execute');
+  assert.equal(staleSentinelExecuted, 0, 'Stale workspace A sentinelSectionCard closure must NOT execute');
+
+  // 4. Filtering before workspace B's skills load must NOT reuse workspace A's DOM or discoveredSkills
+  activeTab = 'settings';
+  ctx.filterSkillsView('ws-a');
+  assert.equal(domFilterCalls, 0, 'Stale .skill-item DOM from workspace A must not be filtered');
+  assert.equal(renderedSkillsCalls.length, 1);
+  assert.deepEqual(renderedSkillsCalls[0].skills, [], 'filterSkillsView must pass empty discoveredSkills after workspace reset');
+});
+
+test('AUD-1004: URL-scrubbed query and exchanged sidecar tokens survive page reload via tab-scoped sessionStorage', async () => {
+  const wizSrc = fs.readFileSync(
+    path.join(WAVE01_ROOT_DIR, 'sidecars', 'panel', 'ui-src', 'js', '01-workspace-wizard.js'),
+    'utf8'
+  );
+  const block = extractJsBlockStrict(
+    wizSrc,
+    /const nativeFetch = window\.fetch\.bind\(window\);/,
+    /\n\s*let discoveredSkills = \[\];/
+  );
+
+  function createSessionStorageMock(backingMap, shouldThrow = false) {
+    return {
+      getItem(k) {
+        if (shouldThrow) throw new Error('SecurityError');
+        return backingMap.has(k) ? backingMap.get(k) : null;
+      },
+      setItem(k, v) {
+        if (shouldThrow) throw new Error('SecurityError');
+        backingMap.set(String(k), String(v));
+      },
+    };
+  }
+
+  function bootWindow({ initialSearch, sessionMap, exchangeResponseToken = '', throwStorage = false }) {
+    let currentSearch = initialSearch;
+    const fetchCalls = [];
+    const sess = createSessionStorageMock(sessionMap, throwStorage);
+    const ctx = vm.createContext({
+      URLSearchParams,
+      Object,
+      String,
+      Boolean,
+      Promise,
+      JSON,
+      encodeURIComponent,
+      PANEL_AUTH_HEADER: 'antigravity-v38',
+      _cachedSidecarOpenWorkspaces: [],
+      getEffectivePanelRootParam: () => '',
+      sessionStorage: sess,
+      window: {
+        sessionStorage: sess,
+        location: {
+          get search() { return currentSearch; },
+          pathname: '/graph',
+          hash: '',
+        },
+        history: {
+          replaceState(_s, _t, nextUrl) {
+            const qIdx = String(nextUrl).indexOf('?');
+            currentSearch = qIdx >= 0 ? String(nextUrl).slice(qIdx) : '';
+          },
+        },
+        fetch: async (url, init) => {
+          fetchCalls.push({ url, headers: init?.headers || {}, body: init?.body || '' });
+          if (url === '/api/project-graph/exchange-auth') {
+            return { ok: true, status: 200, json: async () => ({ ok: true, token: exchangeResponseToken }) };
+          }
+          return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        },
+      },
+    });
+    vm.runInContext(block + '\nthis.__panelFetch = panelFetch; this.__getToken = getEffectiveSidecarToken;', ctx);
+    return { ctx, fetchCalls, getSearch: () => currentSearch };
+  }
+
+  // Case A: Direct browser panel /?token=... survives F5 reload after replaceState scrub
+  const tabSessionA = new Map();
+  const loadA1 = bootWindow({ initialSearch: '?token=direct-secret-42&view=graph', sessionMap: tabSessionA });
+  assert.equal(loadA1.getSearch(), '?view=graph');
+  assert.equal(loadA1.ctx.__getToken(), 'direct-secret-42');
+
+  const loadA2 = bootWindow({ initialSearch: loadA1.getSearch(), sessionMap: tabSessionA });
+  assert.equal(loadA2.ctx.__getToken(), 'direct-secret-42', 'Reloaded tab must restore scrubbed ?token= from sessionStorage');
+  await loadA2.ctx.__panelFetch('/api/state', { method: 'GET' });
+  assert.equal(loadA2.fetchCalls[0].headers['X-Sidecar-Token'], 'direct-secret-42');
+
+  // Case B: Standalone Project Graph /graph?authCode=... survives F5 / hot-reload
+  const tabSessionB = new Map();
+  const loadB1 = bootWindow({
+    initialSearch: '?view=graph&authCode=one-time-99',
+    sessionMap: tabSessionB,
+    exchangeResponseToken: 'exchanged-secret-77',
+  });
+  assert.equal(loadB1.getSearch(), '?view=graph');
+  await loadB1.ctx.__panelFetch('/api/project-graph/workspaces', { method: 'GET' });
+  assert.equal(loadB1.fetchCalls.at(-1).headers['X-Sidecar-Token'], 'exchanged-secret-77');
+
+  const loadB2 = bootWindow({ initialSearch: loadB1.getSearch(), sessionMap: tabSessionB });
+  assert.equal(loadB2.ctx.__getToken(), 'exchanged-secret-77', 'Reloaded standalone graph must restore exchanged token from sessionStorage');
+  await loadB2.ctx.__panelFetch('/api/project-graph/workspaces', { method: 'GET' });
+  assert.equal(loadB2.fetchCalls[0].headers['X-Sidecar-Token'], 'exchanged-secret-77');
+
+  // Case C: Fresh ?authCode= overrides stale token in sessionStorage
+  const loadB3 = bootWindow({
+    initialSearch: '?view=graph&authCode=fresh-code-100',
+    sessionMap: tabSessionB,
+    exchangeResponseToken: 'rotated-secret-88',
+  });
+  await loadB3.ctx.__panelFetch('/api/project-graph/workspaces', { method: 'GET' });
+  assert.equal(loadB3.fetchCalls.at(-1).headers['X-Sidecar-Token'], 'rotated-secret-88');
+
+  const loadB4 = bootWindow({ initialSearch: loadB3.getSearch(), sessionMap: tabSessionB });
+  assert.equal(loadB4.ctx.__getToken(), 'rotated-secret-88', 'Rotated token must overwrite stale sessionStorage token');
+
+  // Case D: Blocked sessionStorage degrades safely without throwing
+  const loadBlocked = bootWindow({
+    initialSearch: '?token=ephemeral-tok',
+    sessionMap: new Map(),
+    throwStorage: true,
+  });
+  assert.equal(loadBlocked.ctx.__getToken(), 'ephemeral-tok');
+});
+
