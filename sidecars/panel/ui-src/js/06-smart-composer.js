@@ -151,6 +151,10 @@
     function scheduleSmartAutocomplete(draftVal, opts) {
       _smartReqSeq += 1;
       const seq = _smartReqSeq;
+      const wsEpoch = typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
+      const isStaleWs = function () {
+        return typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch();
+      };
       cancelSmartComposerPendingRequests();
 
       const text = String(draftVal || '');
@@ -183,15 +187,15 @@
       if (!isDoneSentence) {
         _smartFastTimer = setTimeout(async function () {
           _smartFastTimer = null;
-          if (seq !== _smartReqSeq) return;
+          if (seq !== _smartReqSeq || isStaleWs()) return;
           try {
             const res = await panelFetch('/api/autocomplete', {
               method: 'POST',
               body: JSON.stringify({ draft: text, stage: 'fast', seq: seq }),
             });
-            if (!res || !res.ok || seq !== _smartReqSeq) return;
+            if (!res || !res.ok || seq !== _smartReqSeq || isStaleWs()) return;
             const data = await res.json();
-            if (!data || !data.ok || seq !== _smartReqSeq) return;
+            if (!data || !data.ok || seq !== _smartReqSeq || isStaleWs()) return;
             if (Array.isArray(data.chips)) renderSmartComposerChips(data.chips);
             if (data.continuation && (_smartGhostSource !== 'gpu' || !_smartGhostText)) {
               _smartGhostText = String(data.continuation);
@@ -213,7 +217,7 @@
           });
         _smartGpuTimer = setTimeout(async function () {
           _smartGpuTimer = null;
-          if (seq !== _smartReqSeq) return;
+          if (seq !== _smartReqSeq || isStaleWs()) return;
           updateComposerEngineBadge('loading', L('GPU · подбор...', 'GPU · drafting...'));
           const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
           _smartGpuAbortCtrl = ac;
@@ -232,9 +236,9 @@
             if (ac) fetchOpts.signal = ac.signal;
             const res = await panelFetch('/api/autocomplete', fetchOpts);
             if (_smartGpuAbortCtrl === ac) _smartGpuAbortCtrl = null;
-            if (!res || !res.ok || seq !== _smartReqSeq || (ac && ac.signal.aborted)) return;
+            if (!res || !res.ok || seq !== _smartReqSeq || (ac && ac.signal.aborted) || isStaleWs()) return;
             const data = await res.json();
-            if (!data || data.aborted || seq !== _smartReqSeq) return;
+            if (!data || data.aborted || seq !== _smartReqSeq || isStaleWs()) return;
             if (Array.isArray(data.chips)) renderSmartComposerChips(data.chips);
             if (data.ok && data.continuation) {
               _smartGhostText = String(data.continuation);
@@ -256,7 +260,7 @@
             }
           } catch (err) {
             if (_smartGpuAbortCtrl === ac) _smartGpuAbortCtrl = null;
-            if (seq === _smartReqSeq && !_smartGhostText && (!err || err.name !== 'AbortError')) {
+            if (seq === _smartReqSeq && !isStaleWs() && !_smartGhostText && (!err || err.name !== 'AbortError')) {
               updateComposerEngineBadge('', L('RAM + GPU · 0 тк', 'RAM + GPU · 0 tok'));
             }
           }
@@ -313,14 +317,19 @@
       const len = inputEl.value.length;
       if (inputEl.selectionStart !== len || inputEl.selectionEnd !== len) return;
 
+      cancelSmartComposerPendingRequests();
+      _smartReqSeq += 1;
+
       if (wordOnly) {
         const m = /^(\s*\S+)/.exec(_smartGhostText);
         const piece = m ? m[1] : _smartGhostText;
         inputEl.value += piece;
         _smartGhostText = _smartGhostText.slice(piece.length);
+        if (!_smartGhostText) _smartGhostSource = '';
       } else {
         inputEl.value += _smartGhostText;
         _smartGhostText = '';
+        _smartGhostSource = '';
       }
       _smartLastDraft = inputEl.value;
       const endPos = inputEl.value.length;
@@ -556,6 +565,13 @@
       }
       if (typeof cancelPendingComposerAuxOps === 'function') {
         cancelPendingComposerAuxOps();
+      }
+      if (typeof _smartReqSeq === 'number') _smartReqSeq += 1;
+      if (typeof cancelSmartComposerPendingRequests === 'function') {
+        cancelSmartComposerPendingRequests();
+      }
+      if (typeof cancelComposerAtSuggest === 'function') {
+        cancelComposerAtSuggest(true);
       }
       if (typeof _localRagBusy === 'boolean') _localRagBusy = false;
       if (typeof _localRagLastHeaderMeta !== 'undefined') _localRagLastHeaderMeta = null;
@@ -1065,9 +1081,13 @@
       const queryToken = m[1];
       cancelComposerAtSuggest(false);
       const atSeq = typeof _composerAtSeq === 'number' ? _composerAtSeq : 0;
+      const wsEpoch = typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
+      const isStaleAtWs = function () {
+        return typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch();
+      };
       _composerAtTimer = setTimeout(async function () {
         _composerAtTimer = null;
-        if (typeof _composerAtSeq === 'number' && atSeq !== _composerAtSeq) return;
+        if ((typeof _composerAtSeq === 'number' && atSeq !== _composerAtSeq) || isStaleAtWs()) return;
         const curVal = inputEl.value || '';
         const curCaret = Number.isInteger(inputEl.selectionStart) ? inputEl.selectionStart : curVal.length;
         const curMatch = /(?:^|\s)(@[A-Za-z0-9_:./-]*)$/.exec(curVal.slice(0, curCaret));
@@ -1081,10 +1101,10 @@
           };
           if (abortCtrl) fetchOpts.signal = abortCtrl.signal;
           const res = await panelFetch('/api/composer/at-suggest', fetchOpts);
-          if (typeof _composerAtSeq === 'number' && atSeq !== _composerAtSeq) return;
+          if ((typeof _composerAtSeq === 'number' && atSeq !== _composerAtSeq) || isStaleAtWs()) return;
           if (!res || !res.ok) return;
           const data = await res.json();
-          if (typeof _composerAtSeq === 'number' && atSeq !== _composerAtSeq) return;
+          if ((typeof _composerAtSeq === 'number' && atSeq !== _composerAtSeq) || isStaleAtWs()) return;
           const liveVal = inputEl.value || '';
           const liveCaret = Number.isInteger(inputEl.selectionStart) ? inputEl.selectionStart : liveVal.length;
           const liveMatch = /(?:^|\s)(@[A-Za-z0-9_:./-]*)$/.exec(liveVal.slice(0, liveCaret));
@@ -1401,7 +1421,6 @@
       if (_composerVoiceRec) {
         const prevRec = _composerVoiceRec;
         _composerVoiceRec = null;
-        _composerVoiceSeq += 1;
         if (btn) btn.classList.remove('active');
         try { prevRec.stop(); } catch {}
         flashComposerStatus(L('Запись остановлена', 'Recording stopped'), 'info', 2000);
@@ -1410,6 +1429,7 @@
       try {
         const rec = new Rec();
         const voiceSeq = ++_composerVoiceSeq;
+        const wsEpoch = typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
         _composerVoiceRec = rec;
         rec.lang = isRu() ? 'ru-RU' : 'en-US';
         rec.interimResults = false;
@@ -1424,10 +1444,12 @@
           const reqSeqBefore = typeof _smartReqSeq === 'number' ? _smartReqSeq : 0;
           const isStaleDraft = function () {
             if (voiceSeq !== _composerVoiceSeq) return true;
+            if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) return true;
             if (typeof _smartReqSeq === 'number' && _smartReqSeq !== reqSeqBefore) return true;
             if (inputEl && inputEl.value !== draftBefore) return true;
             return false;
           };
+          if (isStaleDraft()) return;
           try {
             const res = await panelFetch('/api/composer/voice-structure', {
               method: 'POST',

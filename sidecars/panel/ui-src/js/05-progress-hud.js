@@ -272,14 +272,6 @@
 
     async function resetStaleProgressChats(conversationId) {
       try {
-        if (!conversationId) {
-          _agPinnedCompletedTask = null;
-          Object.keys(_agLastTrackedChatsByCid).forEach(function (k) {
-            delete _agLastTrackedChatsByCid[k];
-          });
-        } else if (_agPinnedCompletedTask && _agPinnedCompletedTask.conversationId === conversationId) {
-          _agPinnedCompletedTask = null;
-        }
         const wsMode = typeof _selectedWorkspaceMode !== 'undefined' ? _selectedWorkspaceMode : '__auto__';
         const autoWs = typeof _autoWorkspaceResolved !== 'undefined' ? _autoWorkspaceResolved : '';
         const activeWs = typeof _activeWorkspaceResolved !== 'undefined' ? _activeWorkspaceResolved : '';
@@ -292,6 +284,54 @@
         const res = await panelFetch('/api/hud', { method: 'POST', body: JSON.stringify(body) });
         const data = (res && typeof res.json === 'function') ? await res.json().catch(function () { return null; }) : res;
         if (res && res.ok && data && data.ok) {
+          const survivingCids = new Set();
+          if (data.taskProgress && Array.isArray(data.taskProgress.activeChats)) {
+            data.taskProgress.activeChats.forEach(function (c) {
+              const cid = c && c.conversationId ? String(c.conversationId).trim() : '';
+              if (cid) survivingCids.add(cid);
+            });
+          }
+          const recordClearedChat = function (chatObj) {
+            if (!chatObj || typeof _agClearedCompletedKeys === 'undefined' || !_agClearedCompletedKeys || typeof _agClearedCompletedKeys.add !== 'function') return;
+            if (_agClearedCompletedKeys.size > 120) _agClearedCompletedKeys.clear();
+            if (chatObj.key) {
+              _agClearedCompletedKeys.add(String(chatObj.key));
+            }
+            const cid = String(chatObj.conversationId || '').trim();
+            if (!cid) return;
+            const fin = Number(chatObj.finishedAt || chatObj.completedAt || chatObj.updatedAt || 0);
+            if (fin > 0) {
+              _agClearedCompletedKeys.add(cid + ':' + fin);
+            }
+          };
+          if (!conversationId) {
+            if (_agPinnedCompletedTask) {
+              const pinnedCid = String(_agPinnedCompletedTask.conversationId || '').trim();
+              if (!pinnedCid || !survivingCids.has(pinnedCid)) {
+                recordClearedChat(_agPinnedCompletedTask);
+                _agPinnedCompletedTask = null;
+              }
+            }
+            if (typeof _agLastTrackedChatsByCid === 'object' && _agLastTrackedChatsByCid) {
+              Object.keys(_agLastTrackedChatsByCid).forEach(function (k) {
+                const prevChat = _agLastTrackedChatsByCid[k];
+                if (!survivingCids.has(k)) {
+                  recordClearedChat(prevChat);
+                }
+                delete _agLastTrackedChatsByCid[k];
+              });
+            }
+          } else {
+            const targetCid = String(conversationId).trim();
+            if (_agPinnedCompletedTask && String(_agPinnedCompletedTask.conversationId || '').trim() === targetCid) {
+              recordClearedChat(_agPinnedCompletedTask);
+              _agPinnedCompletedTask = null;
+            }
+            if (typeof _agLastTrackedChatsByCid === 'object' && _agLastTrackedChatsByCid && _agLastTrackedChatsByCid[targetCid]) {
+              recordClearedChat(_agLastTrackedChatsByCid[targetCid]);
+              delete _agLastTrackedChatsByCid[targetCid];
+            }
+          }
           if (data.taskProgress) {
             renderTaskProgressAndHud(data.taskProgress, data.floatingHud);
           }
@@ -1897,16 +1937,20 @@
           prevRowEl = renderSingleChatRow(stackEl, prevRowEl, c, idx);
         });
 
-        Array.from(stackEl.querySelectorAll('.ag-project-group')).forEach(function (grpNode) {
-          grpNode.remove();
-        });
-
         Array.from(stackEl.querySelectorAll('.ag-chat-task-item:not(.closing)')).forEach(function (node) {
           const cid = node.getAttribute('data-cid');
           if (!activeIds.has(cid)) {
             cleanupChatRowAnimState(node, cid);
-            agSmoothCollapseAndRemoveNode(node);
+            if (node.closest && node.closest('.ag-project-group')) {
+              node.remove();
+            } else {
+              agSmoothCollapseAndRemoveNode(node);
+            }
           }
+        });
+
+        Array.from(stackEl.querySelectorAll('.ag-project-group')).forEach(function (grpNode) {
+          grpNode.remove();
         });
       }
       syncActiveChatsStackFade(stackEl);

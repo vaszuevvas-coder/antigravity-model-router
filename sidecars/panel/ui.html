@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-tb4Y848EILY0JbKBsf10mb+dRDfx7jmQMjrDnEAFzzs='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-eocHB06fGeeETR6gaJtwzZ0P7tL0lDxc4J8gjz4ITec='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='5' fill='%230e1014' stroke='%232a2d35' stroke-width='1.8'/%3E%3Cpath d='M5.5 16h5M21.5 16h5' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M16 9l6.5 7-6.5 7-6.5-7z' fill='%23181215' stroke='%23f04848' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 12.8l2.8 3.2-2.8 3.2-2.8-3.2z' fill='%23f04848'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23f3f4f6'/%3E%3C/svg%3E" />
@@ -37436,14 +37436,6 @@
 
     async function resetStaleProgressChats(conversationId) {
       try {
-        if (!conversationId) {
-          _agPinnedCompletedTask = null;
-          Object.keys(_agLastTrackedChatsByCid).forEach(function (k) {
-            delete _agLastTrackedChatsByCid[k];
-          });
-        } else if (_agPinnedCompletedTask && _agPinnedCompletedTask.conversationId === conversationId) {
-          _agPinnedCompletedTask = null;
-        }
         const wsMode = typeof _selectedWorkspaceMode !== 'undefined' ? _selectedWorkspaceMode : '__auto__';
         const autoWs = typeof _autoWorkspaceResolved !== 'undefined' ? _autoWorkspaceResolved : '';
         const activeWs = typeof _activeWorkspaceResolved !== 'undefined' ? _activeWorkspaceResolved : '';
@@ -37456,6 +37448,54 @@
         const res = await panelFetch('/api/hud', { method: 'POST', body: JSON.stringify(body) });
         const data = (res && typeof res.json === 'function') ? await res.json().catch(function () { return null; }) : res;
         if (res && res.ok && data && data.ok) {
+          const survivingCids = new Set();
+          if (data.taskProgress && Array.isArray(data.taskProgress.activeChats)) {
+            data.taskProgress.activeChats.forEach(function (c) {
+              const cid = c && c.conversationId ? String(c.conversationId).trim() : '';
+              if (cid) survivingCids.add(cid);
+            });
+          }
+          const recordClearedChat = function (chatObj) {
+            if (!chatObj || typeof _agClearedCompletedKeys === 'undefined' || !_agClearedCompletedKeys || typeof _agClearedCompletedKeys.add !== 'function') return;
+            if (_agClearedCompletedKeys.size > 120) _agClearedCompletedKeys.clear();
+            if (chatObj.key) {
+              _agClearedCompletedKeys.add(String(chatObj.key));
+            }
+            const cid = String(chatObj.conversationId || '').trim();
+            if (!cid) return;
+            const fin = Number(chatObj.finishedAt || chatObj.completedAt || chatObj.updatedAt || 0);
+            if (fin > 0) {
+              _agClearedCompletedKeys.add(cid + ':' + fin);
+            }
+          };
+          if (!conversationId) {
+            if (_agPinnedCompletedTask) {
+              const pinnedCid = String(_agPinnedCompletedTask.conversationId || '').trim();
+              if (!pinnedCid || !survivingCids.has(pinnedCid)) {
+                recordClearedChat(_agPinnedCompletedTask);
+                _agPinnedCompletedTask = null;
+              }
+            }
+            if (typeof _agLastTrackedChatsByCid === 'object' && _agLastTrackedChatsByCid) {
+              Object.keys(_agLastTrackedChatsByCid).forEach(function (k) {
+                const prevChat = _agLastTrackedChatsByCid[k];
+                if (!survivingCids.has(k)) {
+                  recordClearedChat(prevChat);
+                }
+                delete _agLastTrackedChatsByCid[k];
+              });
+            }
+          } else {
+            const targetCid = String(conversationId).trim();
+            if (_agPinnedCompletedTask && String(_agPinnedCompletedTask.conversationId || '').trim() === targetCid) {
+              recordClearedChat(_agPinnedCompletedTask);
+              _agPinnedCompletedTask = null;
+            }
+            if (typeof _agLastTrackedChatsByCid === 'object' && _agLastTrackedChatsByCid && _agLastTrackedChatsByCid[targetCid]) {
+              recordClearedChat(_agLastTrackedChatsByCid[targetCid]);
+              delete _agLastTrackedChatsByCid[targetCid];
+            }
+          }
           if (data.taskProgress) {
             renderTaskProgressAndHud(data.taskProgress, data.floatingHud);
           }
@@ -39061,16 +39101,20 @@
           prevRowEl = renderSingleChatRow(stackEl, prevRowEl, c, idx);
         });
 
-        Array.from(stackEl.querySelectorAll('.ag-project-group')).forEach(function (grpNode) {
-          grpNode.remove();
-        });
-
         Array.from(stackEl.querySelectorAll('.ag-chat-task-item:not(.closing)')).forEach(function (node) {
           const cid = node.getAttribute('data-cid');
           if (!activeIds.has(cid)) {
             cleanupChatRowAnimState(node, cid);
-            agSmoothCollapseAndRemoveNode(node);
+            if (node.closest && node.closest('.ag-project-group')) {
+              node.remove();
+            } else {
+              agSmoothCollapseAndRemoveNode(node);
+            }
           }
+        });
+
+        Array.from(stackEl.querySelectorAll('.ag-project-group')).forEach(function (grpNode) {
+          grpNode.remove();
         });
       }
       syncActiveChatsStackFade(stackEl);
@@ -39467,6 +39511,10 @@
     function scheduleSmartAutocomplete(draftVal, opts) {
       _smartReqSeq += 1;
       const seq = _smartReqSeq;
+      const wsEpoch = typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
+      const isStaleWs = function () {
+        return typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch();
+      };
       cancelSmartComposerPendingRequests();
 
       const text = String(draftVal || '');
@@ -39499,15 +39547,15 @@
       if (!isDoneSentence) {
         _smartFastTimer = setTimeout(async function () {
           _smartFastTimer = null;
-          if (seq !== _smartReqSeq) return;
+          if (seq !== _smartReqSeq || isStaleWs()) return;
           try {
             const res = await panelFetch('/api/autocomplete', {
               method: 'POST',
               body: JSON.stringify({ draft: text, stage: 'fast', seq: seq }),
             });
-            if (!res || !res.ok || seq !== _smartReqSeq) return;
+            if (!res || !res.ok || seq !== _smartReqSeq || isStaleWs()) return;
             const data = await res.json();
-            if (!data || !data.ok || seq !== _smartReqSeq) return;
+            if (!data || !data.ok || seq !== _smartReqSeq || isStaleWs()) return;
             if (Array.isArray(data.chips)) renderSmartComposerChips(data.chips);
             if (data.continuation && (_smartGhostSource !== 'gpu' || !_smartGhostText)) {
               _smartGhostText = String(data.continuation);
@@ -39529,7 +39577,7 @@
           });
         _smartGpuTimer = setTimeout(async function () {
           _smartGpuTimer = null;
-          if (seq !== _smartReqSeq) return;
+          if (seq !== _smartReqSeq || isStaleWs()) return;
           updateComposerEngineBadge('loading', L('GPU · подбор...', 'GPU · drafting...'));
           const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
           _smartGpuAbortCtrl = ac;
@@ -39548,9 +39596,9 @@
             if (ac) fetchOpts.signal = ac.signal;
             const res = await panelFetch('/api/autocomplete', fetchOpts);
             if (_smartGpuAbortCtrl === ac) _smartGpuAbortCtrl = null;
-            if (!res || !res.ok || seq !== _smartReqSeq || (ac && ac.signal.aborted)) return;
+            if (!res || !res.ok || seq !== _smartReqSeq || (ac && ac.signal.aborted) || isStaleWs()) return;
             const data = await res.json();
-            if (!data || data.aborted || seq !== _smartReqSeq) return;
+            if (!data || data.aborted || seq !== _smartReqSeq || isStaleWs()) return;
             if (Array.isArray(data.chips)) renderSmartComposerChips(data.chips);
             if (data.ok && data.continuation) {
               _smartGhostText = String(data.continuation);
@@ -39572,7 +39620,7 @@
             }
           } catch (err) {
             if (_smartGpuAbortCtrl === ac) _smartGpuAbortCtrl = null;
-            if (seq === _smartReqSeq && !_smartGhostText && (!err || err.name !== 'AbortError')) {
+            if (seq === _smartReqSeq && !isStaleWs() && !_smartGhostText && (!err || err.name !== 'AbortError')) {
               updateComposerEngineBadge('', L('RAM + GPU · 0 тк', 'RAM + GPU · 0 tok'));
             }
           }
@@ -39629,14 +39677,19 @@
       const len = inputEl.value.length;
       if (inputEl.selectionStart !== len || inputEl.selectionEnd !== len) return;
 
+      cancelSmartComposerPendingRequests();
+      _smartReqSeq += 1;
+
       if (wordOnly) {
         const m = /^(\s*\S+)/.exec(_smartGhostText);
         const piece = m ? m[1] : _smartGhostText;
         inputEl.value += piece;
         _smartGhostText = _smartGhostText.slice(piece.length);
+        if (!_smartGhostText) _smartGhostSource = '';
       } else {
         inputEl.value += _smartGhostText;
         _smartGhostText = '';
+        _smartGhostSource = '';
       }
       _smartLastDraft = inputEl.value;
       const endPos = inputEl.value.length;
@@ -39872,6 +39925,13 @@
       }
       if (typeof cancelPendingComposerAuxOps === 'function') {
         cancelPendingComposerAuxOps();
+      }
+      if (typeof _smartReqSeq === 'number') _smartReqSeq += 1;
+      if (typeof cancelSmartComposerPendingRequests === 'function') {
+        cancelSmartComposerPendingRequests();
+      }
+      if (typeof cancelComposerAtSuggest === 'function') {
+        cancelComposerAtSuggest(true);
       }
       if (typeof _localRagBusy === 'boolean') _localRagBusy = false;
       if (typeof _localRagLastHeaderMeta !== 'undefined') _localRagLastHeaderMeta = null;
@@ -40381,9 +40441,13 @@
       const queryToken = m[1];
       cancelComposerAtSuggest(false);
       const atSeq = typeof _composerAtSeq === 'number' ? _composerAtSeq : 0;
+      const wsEpoch = typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
+      const isStaleAtWs = function () {
+        return typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch();
+      };
       _composerAtTimer = setTimeout(async function () {
         _composerAtTimer = null;
-        if (typeof _composerAtSeq === 'number' && atSeq !== _composerAtSeq) return;
+        if ((typeof _composerAtSeq === 'number' && atSeq !== _composerAtSeq) || isStaleAtWs()) return;
         const curVal = inputEl.value || '';
         const curCaret = Number.isInteger(inputEl.selectionStart) ? inputEl.selectionStart : curVal.length;
         const curMatch = /(?:^|\s)(@[A-Za-z0-9_:./-]*)$/.exec(curVal.slice(0, curCaret));
@@ -40397,10 +40461,10 @@
           };
           if (abortCtrl) fetchOpts.signal = abortCtrl.signal;
           const res = await panelFetch('/api/composer/at-suggest', fetchOpts);
-          if (typeof _composerAtSeq === 'number' && atSeq !== _composerAtSeq) return;
+          if ((typeof _composerAtSeq === 'number' && atSeq !== _composerAtSeq) || isStaleAtWs()) return;
           if (!res || !res.ok) return;
           const data = await res.json();
-          if (typeof _composerAtSeq === 'number' && atSeq !== _composerAtSeq) return;
+          if ((typeof _composerAtSeq === 'number' && atSeq !== _composerAtSeq) || isStaleAtWs()) return;
           const liveVal = inputEl.value || '';
           const liveCaret = Number.isInteger(inputEl.selectionStart) ? inputEl.selectionStart : liveVal.length;
           const liveMatch = /(?:^|\s)(@[A-Za-z0-9_:./-]*)$/.exec(liveVal.slice(0, liveCaret));
@@ -40717,7 +40781,6 @@
       if (_composerVoiceRec) {
         const prevRec = _composerVoiceRec;
         _composerVoiceRec = null;
-        _composerVoiceSeq += 1;
         if (btn) btn.classList.remove('active');
         try { prevRec.stop(); } catch {}
         flashComposerStatus(L('Запись остановлена', 'Recording stopped'), 'info', 2000);
@@ -40726,6 +40789,7 @@
       try {
         const rec = new Rec();
         const voiceSeq = ++_composerVoiceSeq;
+        const wsEpoch = typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
         _composerVoiceRec = rec;
         rec.lang = isRu() ? 'ru-RU' : 'en-US';
         rec.interimResults = false;
@@ -40740,10 +40804,12 @@
           const reqSeqBefore = typeof _smartReqSeq === 'number' ? _smartReqSeq : 0;
           const isStaleDraft = function () {
             if (voiceSeq !== _composerVoiceSeq) return true;
+            if (typeof getPanelWorkspaceEpoch === 'function' && wsEpoch !== getPanelWorkspaceEpoch()) return true;
             if (typeof _smartReqSeq === 'number' && _smartReqSeq !== reqSeqBefore) return true;
             if (inputEl && inputEl.value !== draftBefore) return true;
             return false;
           };
+          if (isStaleDraft()) return;
           try {
             const res = await panelFetch('/api/composer/voice-structure', {
               method: 'POST',
