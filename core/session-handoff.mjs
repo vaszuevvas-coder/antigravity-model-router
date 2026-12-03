@@ -36,10 +36,21 @@ function parseSafeTs(raw) {
 }
 
 const TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days retention TTL
+export const DYNAMIC_HANDOFF_TTL_MS = 30 * 60 * 1000; // 30 minutes TTL for volatile cross-chat handoff state
 const MAX_GOALS = 4;
 const MAX_FILES = 8;
 const MAX_LEDGER_ITEMS = 4;
 const MAX_LEDGER_ITEM_CHARS = 110;
+
+const INTERNAL_AUTONOMOUS_MARKER_RE =
+  /\[WAVE_LEASE:[^\]]*\]|\bAutonomous\s+Fix\s+Wave\b|\bFix\s+Wave\s+[`']?wave-|^You are a surgical senior software engineer fixing verified audit findings|^Perform an independent,\s*adversarial READ-ONLY review of Fix Wave/i;
+
+export function isInternalAutonomousText(text = '') {
+  if (typeof text !== 'string') return false;
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  return INTERNAL_AUTONOMOUS_MARKER_RE.test(trimmed);
+}
 
 function createEmptyAnchoredLedger() {
   return {
@@ -55,12 +66,13 @@ function sanitizeLedgerList(items = [], maxItems = MAX_LEDGER_ITEMS, maxChars = 
   const out = [];
   for (const raw of items) {
     if (typeof raw !== 'string') continue;
+    if (isInternalAutonomousText(raw)) continue;
     let clean = redactSecretsInText(raw)
       .replace(/^[\s\-*•]+/, '')
       .replace(/\r?\n/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
-    if (!clean || clean.length < 4) continue;
+    if (!clean || clean.length < 4 || isInternalAutonomousText(clean)) continue;
     if (clean.length > maxChars) {
       clean = `${clean.slice(0, maxChars - 3).trimEnd()}...`;
     }
@@ -473,6 +485,9 @@ export function recordHandoffGoal(opts = {}) {
   } = opts && typeof opts === 'object' ? opts : {};
   if (!userPrompt || typeof userPrompt !== 'string' || userPrompt.trim().length < 10) {
     return;
+  }
+  if (isInternalAutonomousText(userPrompt)) {
+    return getSessionHandoff(workspaceRoot, { createDir: false });
   }
 
   // Prevent unit test runner or synthetic test conversation IDs from polluting real workspaces
@@ -965,6 +980,7 @@ export function getSessionHandoff(workspaceRoot = '', { createDir = false } = {}
 
   const syntheticConvo = !isEphemeral && isSyntheticTestConvoId(state?.lastConvoId);
   let recentGoals = Array.isArray(state?.recentGoals) ? state.recentGoals : [];
+  recentGoals = recentGoals.filter((g) => !isInternalAutonomousText(g));
   if (!isEphemeral) {
     recentGoals = syntheticConvo
       ? []
@@ -1303,7 +1319,9 @@ function truncateCleanly(text = '', maxLen = 140, { preserveNewlines = false } =
  * @param {string} [currentConversationId='']
  * @returns {string} Compact markdown string (<=760 chars) or empty string
  */
-export function formatHandoffForSessionStart(workspaceRoot = '', currentConversationId = '') {
+export function formatHandoffForSessionStart(workspaceRoot = '', currentConversationId = '', rawOpts = {}) {
+  const opts = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
+  const dynamicTtlMs = Math.max(1000, Number(opts.dynamicTtlMs) || DYNAMIC_HANDOFF_TTL_MS);
   if (workspaceRoot) {
     const validWs = resolveValidWorkspaceDir(workspaceRoot);
     if (!validWs) return '';
@@ -1332,39 +1350,40 @@ export function formatHandoffForSessionStart(workspaceRoot = '', currentConversa
   const state = getSessionHandoff(workspaceRoot, { createDir: false });
   const passport = getOrBuildProjectPassport(workspaceRoot, { createDir: false });
 
-  const goals = Array.isArray(state?.recentGoals) ? state.recentGoals : [];
-  const files = Array.isArray(state?.touchedFiles) ? state.touchedFiles : [];
-  const rationales = Array.isArray(state?.rationales) ? state.rationales : [];
-  const decisions = Array.isArray(state?.pinnedDecisions) && state.pinnedDecisions.length > 0
+  // Enforce TTL on dynamic previous-chat state INDEPENDENTLY of hasPassport
+  const updatedAtMs = state?.updatedAt ? parseSafeTs(state.updatedAt) : 0;
+  const dynamicExpired = Boolean(updatedAtMs > 0 && (Date.now() - updatedAtMs) > dynamicTtlMs);
+
+  const goals = !dynamicExpired && Array.isArray(state?.recentGoals)
+    ? state.recentGoals.filter((g) => !isInternalAutonomousText(g))
+    : [];
+  const files = !dynamicExpired && Array.isArray(state?.touchedFiles) ? state.touchedFiles : [];
+  const rationales = !dynamicExpired && Array.isArray(state?.rationales) ? state.rationales : [];
+  const decisions = !dynamicExpired && Array.isArray(state?.pinnedDecisions) && state.pinnedDecisions.length > 0
     ? state.pinnedDecisions
     : (Array.isArray(passport?.decisions) ? passport.decisions : []);
-  const ledger = normalizeAnchoredLedger(state?.anchoredLedger);
+  const ledger = !dynamicExpired ? normalizeAnchoredLedger(state?.anchoredLedger) : createEmptyAnchoredLedger();
 
-  const hasHandoffState = (
+  const hasDynamicHandoffState = (
     goals.length > 0 ||
     files.length > 0 ||
     rationales.length > 0 ||
-    decisions.length > 0 ||
     hasAnchoredLedgerContent(ledger)
   );
+  const hasHandoffState = hasDynamicHandoffState || decisions.length > 0;
   const hasPassport = Boolean(passport && (passport.stack || (Array.isArray(passport.invariants) && passport.invariants.length > 0)));
 
   if (!hasHandoffState && !hasPassport) {
     return '';
   }
 
-  if (state?.updatedAt && !hasPassport) {
-    const age = Date.now() - new Date(state.updatedAt).getTime();
-    if (age > TTL_MS) {
-      return '';
-    }
-  }
-
   const lines = [
-    '## Auto-Handoff (Previous Chat State):'
+    hasDynamicHandoffState
+      ? '## Auto-Handoff (Previous Chat State):'
+      : '## Project Passport:'
   ];
 
-  if (state?.lastDomain) {
+  if (!dynamicExpired && state?.lastDomain && hasDynamicHandoffState) {
     lines.push(`- Domain: ${state.lastDomain}`);
   }
 

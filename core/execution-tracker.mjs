@@ -132,10 +132,14 @@ function resolveTaskKeyInState(tasks, conversationId = '', workspaceRoot = '') {
   return baseKey;
 }
 
+const INTERNAL_AUTONOMOUS_BB_RE =
+  /\[WAVE_LEASE:[^\]]*\]|\bAutonomous\s+Fix\s+Wave\b|\bFix\s+Wave\s+[`']?wave-|^You are a surgical senior software engineer fixing verified audit findings|^Perform an independent,\s*adversarial READ-ONLY review of Fix Wave/i;
+
 function sanitizeBlackboardText(raw, maxLen = 0) {
   if (typeof raw !== 'string') return '';
+  if (INTERNAL_AUTONOMOUS_BB_RE.test(raw.trim())) return '';
   const cleaned = redactSecretsInText(raw).replace(/[\r\n]+/g, ' ').trim();
-  if (!cleaned) return '';
+  if (!cleaned || INTERNAL_AUTONOMOUS_BB_RE.test(cleaned)) return '';
   return maxLen > 0 ? cleaned.slice(0, maxLen) : cleaned;
 }
 
@@ -802,20 +806,41 @@ export function updateTaskBlackboard({
  * @param {string} [options.conversationId='default']
  * @returns {string} Compact blackboard markdown string (<=450 chars) or empty string
  */
+const MAX_CROSS_CHAT_BLACKBOARD_TTL_MS = 30 * 60 * 1000;
+
 export function formatBlackboardForSubagent(opts = {}) {
-  const { workspaceRoot = '', conversationId = '' } = opts && typeof opts === 'object' ? opts : {};
+  const {
+    workspaceRoot = '',
+    conversationId = '',
+    role = 'standalone',
+    allowCrossChatFallback,
+    maxAgeMs,
+  } = opts && typeof opts === 'object' ? opts : {};
   const trackerFile = getTrackerFile();
   if (!existsSync(trackerFile)) return '';
   const state = normalizeTrackerState(safeReadJsonSync(trackerFile, createInitialState));
   if (!state.tasks) return '';
 
   const now = Date.now();
-  const scopeKey = resolveTaskKeyInState(state.tasks, conversationId, workspaceRoot);
-  let task = Object.hasOwn(state.tasks, scopeKey) ? state.tasks[scopeKey] : null;
-  if (!task && workspaceRoot) {
+  const isSubagentOrSwarm = role === 'subagent' || role === 'swarm_worker';
+  const canCrossChat = typeof allowCrossChatFallback === 'boolean' ? allowCrossChatFallback : isSubagentOrSwarm;
+  const effectiveTtlMs = Math.min(
+    MAX_CROSS_CHAT_BLACKBOARD_TTL_MS,
+    Math.max(1000, Number(maxAgeMs) || TTL_MS)
+  );
+  const rawCid = typeof conversationId === 'string' ? conversationId.trim() : '';
+  const hasExplicitConvo = Boolean(rawCid && rawCid !== 'default');
+
+  let task = null;
+  if (hasExplicitConvo || canCrossChat) {
+    const scopeKey = resolveTaskKeyInState(state.tasks, conversationId, workspaceRoot);
+    task = Object.hasOwn(state.tasks, scopeKey) ? state.tasks[scopeKey] : null;
+  }
+  // Cross-chat workspace fallback is permitted ONLY for subagent / swarm_worker (never fresh standalone chats)
+  if (!task && canCrossChat && workspaceRoot) {
     let latestTs = 0;
     for (const candidate of Object.values(state.tasks)) {
-      if (!candidate || now - (candidate.ts || 0) > TTL_MS) continue;
+      if (!candidate || now - (candidate.ts || 0) > effectiveTtlMs) continue;
       if (candidate.workspaceRoot && sameWorkspaceRoot(candidate.workspaceRoot, workspaceRoot)) {
         if ((candidate.ts || 0) > latestTs) {
           latestTs = candidate.ts || 0;
@@ -826,7 +851,7 @@ export function formatBlackboardForSubagent(opts = {}) {
   }
   if (!task) return '';
 
-  if (now - (task.ts || 0) > TTL_MS) return '';
+  if (now - (task.ts || 0) > effectiveTtlMs) return '';
   if (workspaceRoot && task.workspaceRoot && !sameWorkspaceRoot(workspaceRoot, task.workspaceRoot)) return '';
 
   const editedEntries = Object.entries(task.edited || {});
