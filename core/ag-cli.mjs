@@ -12,6 +12,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
+import * as repoMapper from './repo-mapper.mjs';
 import {
   getCompactRankedRepoMap,
   extractGoldContextSlices,
@@ -136,6 +137,28 @@ function resolveTargetAgainstRoot(targetFile, rootDir) {
   if (path.isAbsolute(targetFile)) return path.resolve(targetFile);
   const candidate = path.resolve(rootDir, targetFile);
   return fs.existsSync(candidate) ? candidate : path.resolve(targetFile);
+}
+
+const RUN_SECURITY_META_RE = /[\s"'`\u2018\u2019\u201A\u201B;|&<>(){}$*?#%!^\r\n]/;
+const PS_SINGLE_QUOTE_RE = /['\u2018\u2019\u201A\u201B]/g;
+
+export function quoteRunTokenForSecurity(tok) {
+  const s = String(tok ?? '');
+  if (!s) return "''";
+  if (!RUN_SECURITY_META_RE.test(s)) return s;
+  return `'${s.replace(/'/g, "''")}'`;
+}
+
+export function buildRunShellCommand(cmdTokens = [], { isWin = process.platform === 'win32' } = {}) {
+  const tokens = Array.isArray(cmdTokens) ? cmdTokens.map((t) => String(t ?? '')) : [];
+  if (tokens.length === 0) return '';
+  if (tokens.length === 1) return tokens[0];
+  const quoted = tokens.map((s) => (
+    isWin
+      ? `'${s.replace(PS_SINGLE_QUOTE_RE, '$&$&')}'`
+      : `'${s.replace(/'/g, "'\\''")}'`
+  ));
+  return isWin ? `& ${quoted.join(' ')}` : quoted.join(' ');
 }
 
 function assertCliFileAllowed(rawFilePath, { toolName = 'read_file', configProtection = false, enforceWorkspaceBoundary = false, newContent = '' } = {}) {
@@ -266,7 +289,7 @@ async function main() {
     const subscriptionTier = loadedState?.subscriptionTier === 'ultra' ? 'ultra' : 'pro';
     const triageState = { heavyThreshold: 'L', ...loadedState, subscriptionTier };
 
-    const gradeInfo = estimateTaskGradeAndThinkingBudget(prompt, triageState, { wsPath: rootDir });
+    const gradeInfo = estimateTaskGradeAndThinkingBudget(prompt, triageState, { wsPath: rootDir, repoMapper });
     const shouldEscalatePro = Boolean(
       gradeInfo.matrix3D?.isDeepAuditOrArch ||
       gradeInfo.matrix3D?.depth === 'deep_arch' ||
@@ -281,8 +304,10 @@ async function main() {
     const comboPick = resolveComboFailoverTarget({ combo: comboName, subscriptionTier, localGpuAvailable });
     const rawGateway = (gatewayFlag || process.env.OMNIROUTE_BASE_URL || '').trim();
     const safeGateway = /^https?:\/\/[^\s]+$/i.test(rawGateway) ? rawGateway : '';
-    const techSpec = compileUserIntentToTechSpec(prompt, { wsPath: rootDir });
-    const gold = extractGoldContextSlices(rootDir, prompt, { maxFiles: 3, maxTotalChars: 3200 });
+    const techSpec = (gradeInfo.compiledSpec && (gradeInfo.compiledSpec.formattedSpec || gradeInfo.compiledSpec.formatted))
+      ? gradeInfo.compiledSpec
+      : compileUserIntentToTechSpec(prompt, { wsPath: rootDir, repoMapper });
+    const gold = extractGoldContextSlices(rootDir, prompt, { maxSlices: 3, maxTotalChars: 3200 });
     const repoMap = getCompactRankedRepoMap(rootDir, 2500);
     const pitfalls = formatPitfallsForSessionStart(rootDir);
     const handoff = formatHandoffForSessionStart(rootDir);
@@ -610,15 +635,12 @@ async function main() {
     }
 
     const isWin = process.platform === 'win32';
-    const quoteRunToken = (tok) => {
-      const s = String(tok ?? '');
-      if (!/[\s"'`]/.test(s)) return s;
-      return isWin ? `'${s.replace(/'/g, "''")}'` : `'${s.replace(/'/g, "'\\''")}'`;
-    };
-    const rawCmd = cmdTokens.length === 1
-      ? cmdTokens[0]
-      : cmdTokens.map(quoteRunToken).join(' ');
-    if (!rawCmd) {
+    const isMultiToken = cmdTokens.length > 1;
+    const rawCmd = isMultiToken
+      ? cmdTokens.map(quoteRunTokenForSecurity).join(' ')
+      : String(cmdTokens[0] || '');
+    const shellCmd = buildRunShellCommand(cmdTokens, { isWin });
+    if (!rawCmd.trim() || (isMultiToken && !String(cmdTokens[0] || '').trim())) {
       console.error('Usage: node ag-cli.mjs run "<shell command>" [--gpu|--no-gpu] [--timeout <ms>]');
       process.exit(1);
     }
@@ -628,16 +650,28 @@ async function main() {
       process.exit(2);
     }
 
-    const shell = isWin ? 'powershell.exe' : '/bin/sh';
-    const winUtf8Prefix = '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; ';
-    const shellArgs = isWin ? ['-NoProfile', '-Command', `${winUtf8Prefix}${rawCmd}`] : ['-c', rawCmd];
-
-    const child = spawnSync(shell, shellArgs, {
+    const spawnOpts = {
       encoding: 'utf8',
       maxBuffer: 10 * 1024 * 1024,
       timeout: timeoutMs,
       windowsHide: true,
-    });
+    };
+    const runViaShell = () => {
+      const shell = isWin ? 'powershell.exe' : '/bin/sh';
+      const winUtf8Prefix = '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; ';
+      const shellArgs = isWin ? ['-NoProfile', '-Command', `${winUtf8Prefix}${shellCmd}`] : ['-c', shellCmd];
+      return spawnSync(shell, shellArgs, spawnOpts);
+    };
+
+    let child;
+    if (isMultiToken) {
+      child = spawnSync(cmdTokens[0], cmdTokens.slice(1), { ...spawnOpts, shell: false });
+      if (child.error && (child.error.code === 'ENOENT' || (isWin && child.error.code === 'EINVAL'))) {
+        child = runViaShell();
+      }
+    } else {
+      child = runViaShell();
+    }
 
     const spawnErrText = child.error
       ? `[spawn ${child.error.code || 'ERROR'}] ${child.error.message || String(child.error)}`
