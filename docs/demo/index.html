@@ -744,8 +744,34 @@
               img.addEventListener('error', onDone);
             });
           }
+          // Skip decode() when load timed out (!img.complete) or failed (naturalWidth === 0)
+          if (!img.complete || img.naturalWidth === 0) continue;
           if (typeof img.decode === 'function') {
-            try { await img.decode(); } catch {}
+            let decodeTimer = null;
+            let timedOut = false;
+            const decodePromise = Promise.resolve().then(() => img.decode());
+            decodePromise.catch((err) => {
+              if (timedOut && typeof console !== 'undefined' && typeof console.warn === 'function') {
+                console.warn('[demo] late image decode failed:', err && err.message ? err.message : err);
+              }
+            });
+            try {
+              await Promise.race([
+                decodePromise,
+                new Promise((res) => {
+                  decodeTimer = setTimeout(() => {
+                    timedOut = true;
+                    res();
+                  }, 4000);
+                }),
+              ]);
+            } catch (err) {
+              if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+                console.warn('[demo] image decode failed:', err && err.message ? err.message : err);
+              }
+            } finally {
+              if (decodeTimer !== null) clearTimeout(decodeTimer);
+            }
           }
         }
       }

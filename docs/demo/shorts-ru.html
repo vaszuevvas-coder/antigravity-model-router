@@ -505,7 +505,19 @@
         }
       }
 
+      let seekGeneration = 0;
+      const activeImageWaitCleanups = new Set();
+
+      function cancelPendingImageWaits() {
+        for (const cancel of Array.from(activeImageWaitCleanups)) {
+          cancel();
+        }
+        activeImageWaitCleanups.clear();
+      }
+
       function applyTime(tSec) {
+        seekGeneration += 1;
+        cancelPendingImageWaits();
         const t = clamp(Number(tSec) || 0, 0, DURATION);
         currentTime = t;
         const tMs = Math.round(t * 1000);
@@ -680,26 +692,84 @@
         renderSubtitleAtMs(tMs);
       }
 
-      async function waitVisibleImagesDecoded() {
+      async function waitVisibleImagesDecoded(expectedGen = seekGeneration) {
         const imgs = [];
         const cImg = document.getElementById('cockpitLiveImg');
         const mImg = document.getElementById('mapLiveImg');
         if (currentTime >= CHAPTERS[2].start - 0.1 && currentTime < CHAPTERS[2].end + 0.15 && cImg) imgs.push(cImg);
         if (currentTime >= CHAPTERS[3].start - 0.1 && currentTime < CHAPTERS[3].end + 0.15 && mImg) imgs.push(mImg);
+        const IMAGE_WAIT_TIMEOUT_MS = 4000;
         for (const img of imgs) {
+          if (expectedGen !== seekGeneration) return;
+          const expectedSrc = img.getAttribute('data-cur-src') || img.getAttribute('src') || '';
+          if (!expectedSrc) continue;
           if (!img.complete) {
-            await new Promise((res) => {
-              const onDone = () => {
-                img.removeEventListener('load', onDone);
-                img.removeEventListener('error', onDone);
-                res();
+            const loadOutcome = await new Promise((res, rej) => {
+              let settled = false;
+              let timer = null;
+              const cleanup = () => {
+                if (timer !== null) {
+                  clearTimeout(timer);
+                  timer = null;
+                }
+                img.removeEventListener('load', onLoad);
+                img.removeEventListener('error', onError);
+                activeImageWaitCleanups.delete(cancel);
               };
-              img.addEventListener('load', onDone);
-              img.addEventListener('error', onDone);
+              const finish = (fn, val) => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                fn(val);
+              };
+              const onLoad = () => finish(res, 'loaded');
+              const onError = () => finish(rej, new Error('Failed to load frame image: ' + expectedSrc));
+              const cancel = () => finish(res, 'superseded');
+              activeImageWaitCleanups.add(cancel);
+              timer = setTimeout(
+                () => finish(rej, new Error('Timed out loading frame image: ' + expectedSrc)),
+                IMAGE_WAIT_TIMEOUT_MS
+              );
+              img.addEventListener('load', onLoad);
+              img.addEventListener('error', onError);
             });
+            if (loadOutcome === 'superseded' || expectedGen !== seekGeneration) return;
+          }
+          if (expectedGen !== seekGeneration) return;
+          if (!img.complete || img.naturalWidth === 0) {
+            throw new Error('Broken or empty frame image: ' + expectedSrc);
           }
           if (typeof img.decode === 'function') {
-            try { await img.decode(); } catch {}
+            await new Promise((res, rej) => {
+              let settled = false;
+              let timer = null;
+              const finish = (fn, val) => {
+                if (settled) return;
+                settled = true;
+                if (timer !== null) {
+                  clearTimeout(timer);
+                  timer = null;
+                }
+                activeImageWaitCleanups.delete(cancel);
+                fn(val);
+              };
+              const cancel = () => finish(res, undefined);
+              activeImageWaitCleanups.add(cancel);
+              timer = setTimeout(
+                () => finish(rej, new Error('Timed out decoding frame image: ' + expectedSrc)),
+                IMAGE_WAIT_TIMEOUT_MS
+              );
+              Promise.resolve()
+                .then(() => img.decode())
+                .then(
+                  () => finish(res, undefined),
+                  (err) => {
+                    const detail = err && err.message ? err.message : String(err || 'decode error');
+                    finish(rej, new Error('Failed to decode frame image ' + expectedSrc + ': ' + detail));
+                  }
+                );
+            });
+            if (expectedGen !== seekGeneration) return;
           }
         }
       }
@@ -707,7 +777,8 @@
       window.__seek = applyTime;
       window.__seekAsync = async function (tSec) {
         applyTime(tSec);
-        await waitVisibleImagesDecoded();
+        const gen = seekGeneration;
+        await waitVisibleImagesDecoded(gen);
       };
       window.__timelines = window.__timelines || {};
       window.__timelines['the-tunnel-shorts-ru'] = {
