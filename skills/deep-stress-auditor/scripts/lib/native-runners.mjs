@@ -202,6 +202,211 @@ function uniqueManifestDirs(paths = [], rootDir = '.', maxCount = 6) {
   return dirs.length > 0 ? dirs : [resolve(rootDir || '.')];
 }
 
+const CARGO_WS_MEMBERS_RE = /^\s*members\s*=\s*\[([\s\S]*?)\]/m;
+const CARGO_WS_EXCLUDE_RE = /^\s*exclude\s*=\s*\[([\s\S]*?)\]/m;
+
+function stripTomlComments(text) {
+  const s = String(text || '');
+  let out = '';
+  let i = 0;
+  let mode = 0; // 0=code, 1=double, 2=single, 3=triple-double, 4=triple-single
+  while (i < s.length) {
+    const ch = s[i];
+    if (mode === 0) {
+      if (ch === '#') {
+        while (i < s.length && s[i] !== '\n' && s[i] !== '\r') i++;
+        continue;
+      }
+      if (ch === '"' && s[i + 1] === '"' && s[i + 2] === '"') {
+        out += '"""';
+        i += 3;
+        mode = 3;
+        continue;
+      }
+      if (ch === "'" && s[i + 1] === "'" && s[i + 2] === "'") {
+        out += "'''";
+        i += 3;
+        mode = 4;
+        continue;
+      }
+      if (ch === '"') mode = 1;
+      else if (ch === "'") mode = 2;
+      out += ch;
+      i++;
+    } else if (mode === 1) {
+      if (ch === '\\' && i + 1 < s.length) {
+        out += ch + s[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === '"' || ch === '\n' || ch === '\r') mode = 0;
+      out += ch;
+      i++;
+    } else if (mode === 2) {
+      if (ch === "'" || ch === '\n' || ch === '\r') mode = 0;
+      out += ch;
+      i++;
+    } else if (mode === 3) {
+      if (ch === '\\' && i + 1 < s.length) {
+        out += ch + s[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === '"' && s[i + 1] === '"' && s[i + 2] === '"') {
+        out += '"""';
+        i += 3;
+        mode = 0;
+        continue;
+      }
+      out += ch;
+      i++;
+    } else {
+      if (ch === "'" && s[i + 1] === "'" && s[i + 2] === "'") {
+        out += "'''";
+        i += 3;
+        mode = 0;
+        continue;
+      }
+      out += ch;
+      i++;
+    }
+  }
+  return out;
+}
+
+function parseCargoWorkspaceMeta(cargoTomlPath) {
+  try {
+    if (!existsSync(cargoTomlPath)) return null;
+    const raw = readFileSync(cargoTomlPath, 'utf8');
+    const clean = stripTomlComments(raw.charCodeAt(0) === 0xFEFF ? raw.slice(1) : raw);
+    const wsMatch = clean.match(/^\s*\[workspace\]\s*$/m);
+    if (!wsMatch) return null;
+    const hasPackage = /^\s*\[package\]\s*$/m.test(clean);
+    const afterWs = clean.slice(wsMatch.index + wsMatch[0].length);
+    const nextHeader = afterWs.search(/^\s*\[/m);
+    const body = nextHeader >= 0 ? afterWs.slice(0, nextHeader) : afterWs;
+    const hasDefaultMembers = /^\s*default-members\s*=/m.test(body);
+    const extractStringList = (listRe) => {
+      const m = body.match(listRe);
+      if (!m) return [];
+      const items = [];
+      for (const sm of m[1].matchAll(/"([^"]+)"|'([^']+)'/g)) {
+        const val = (sm[1] || sm[2] || '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+        if (val) items.push(val);
+      }
+      return items;
+    };
+    return {
+      hasPackage,
+      hasDefaultMembers,
+      members: extractStringList(CARGO_WS_MEMBERS_RE),
+      exclude: extractStringList(CARGO_WS_EXCLUDE_RE),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function matchCargoWorkspacePattern(relPath, pattern) {
+  const norm = (s) => {
+    const clean = String(s || '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+    return process.platform === 'win32' ? clean.toLowerCase() : clean;
+  };
+  const rel = norm(relPath);
+  const pat = norm(pattern);
+  if (!rel || !pat) return false;
+  if (!pat.includes('*')) return rel === pat;
+  const relSegs = rel.split('/');
+  const patSegs = pat.split('/');
+  const segMatch = (s, p) => {
+    if (p === '*') return true;
+    if (!p.includes('*')) return s === p;
+    const parts = p.split('*');
+    if (!s.startsWith(parts[0]) || !s.endsWith(parts[parts.length - 1])) return false;
+    let pos = parts[0].length;
+    for (let i = 1; i < parts.length - 1; i++) {
+      const idx = s.indexOf(parts[i], pos);
+      if (idx === -1) return false;
+      pos = idx + parts[i].length;
+    }
+    return pos <= s.length - parts[parts.length - 1].length;
+  };
+  let ri = 0;
+  let pi = 0;
+  let starPi = -1;
+  let starRi = -1;
+  while (ri < relSegs.length) {
+    if (pi < patSegs.length && patSegs[pi] === '**') {
+      starPi = pi++;
+      starRi = ri;
+    } else if (pi < patSegs.length && segMatch(relSegs[ri], patSegs[pi])) {
+      ri++;
+      pi++;
+    } else if (starPi !== -1) {
+      pi = starPi + 1;
+      ri = ++starRi;
+    } else {
+      return false;
+    }
+  }
+  while (pi < patSegs.length && patSegs[pi] === '**') pi++;
+  return pi === patSegs.length;
+}
+
+function sameDir(a, b) {
+  const ra = resolve(a || '.');
+  const rb = resolve(b || '.');
+  return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+}
+
+function isDirInsideBase(baseDir, candidateDir) {
+  const rel = relative(baseDir, candidateDir);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !rel.startsWith('../') && !isAbsolute(rel));
+}
+
+function resolveCargoDiagPath(absRoot, crateDir, rawFile, workspaceDirs = []) {
+  if (!rawFile) return '';
+  const trimmed = String(rawFile).trim();
+  if (isAbsolute(trimmed)) return normRel(absRoot, trimmed);
+  const absCrate = resolve(crateDir || absRoot);
+  if (sameDir(absCrate, absRoot)) return normRel(absRoot, trimmed);
+
+  const crateCandidate = resolve(absCrate, trimmed);
+  if (existsSync(crateCandidate)) return normRel(absRoot, crateCandidate);
+
+  // Walk enclosing directories up to absRoot (handles root and nested Cargo workspaces)
+  let curDir = dirname(absCrate);
+  while (isDirInsideBase(absRoot, curDir)) {
+    const ancestorCandidate = resolve(curDir, trimmed);
+    if (existsSync(ancestorCandidate)) return normRel(absRoot, ancestorCandidate);
+    if (sameDir(curDir, absRoot)) break;
+    const parent = dirname(curDir);
+    if (parent === curDir) break;
+    curDir = parent;
+  }
+
+  // Fallback for virtual/non-existent files: avoid doubling prefix when rawFile already carries workspace-relative prefix
+  const cleanRaw = trimmed.replace(/\\/g, '/').replace(/^\.\//, '');
+  const hasRelPrefix = (relPrefix) => {
+    if (!relPrefix || relPrefix.startsWith('..')) return false;
+    return process.platform === 'win32'
+      ? (cleanRaw.toLowerCase() === relPrefix.toLowerCase() || cleanRaw.toLowerCase().startsWith(`${relPrefix.toLowerCase()}/`))
+      : (cleanRaw === relPrefix || cleanRaw.startsWith(`${relPrefix}/`));
+  };
+  for (const wsDir of workspaceDirs) {
+    if (!isDirInsideBase(wsDir, absCrate)) continue;
+    const relFromWs = relative(wsDir, absCrate).replace(/\\/g, '/');
+    if (hasRelPrefix(relFromWs)) {
+      return normRel(absRoot, resolve(wsDir, trimmed));
+    }
+  }
+  const crateRel = normRel(absRoot, absCrate);
+  if (hasRelPrefix(crateRel)) {
+    return normRel(absRoot, resolve(absRoot, trimmed));
+  }
+  return normRel(absRoot, crateCandidate);
+}
+
 /**
  * Runs detected Contour B native tools matching repository stack.
  */
@@ -291,7 +496,8 @@ export async function runNativeCheckers(opts = {}) {
         recordToolMeta('biome', r);
         try {
           const parsed = JSON.parse(r.stdout || '{}');
-          for (const d of (parsed.diagnostics || []).filter((x) => x.severity === 'error').slice(0, 25)) {
+          const biomeDiags = Array.isArray(parsed?.diagnostics) ? parsed.diagnostics : [];
+          for (const d of biomeDiags.filter((x) => x?.severity === 'error' || x?.severity === 'fatal').slice(0, 25)) {
             findings.push({
               tier: 'NATIVE',
               ruleId: 'BIOME_ERROR',
@@ -324,13 +530,18 @@ export async function runNativeCheckers(opts = {}) {
 
     if (safeManifests.tsconfigPaths?.length > 0) {
       tasks.push((async () => {
-        const localTsc = join(rootDir, 'node_modules', '.bin', process.platform === 'win32' ? 'tsc.cmd' : 'tsc');
-        const bin = existsSync(localTsc) ? localTsc : 'tsc';
         const absRoot = resolve(rootDir || '.');
+        const tscBinName = process.platform === 'win32' ? 'tsc.cmd' : 'tsc';
+        const rootLocalTsc = join(absRoot, 'node_modules', '.bin', tscBinName);
         const configs = safeManifests.tsconfigPaths.slice(0, 6);
         let matchedCount = 0;
         for (const cfgPath of configs) {
           const absCfg = isAbsolute(String(cfgPath)) ? resolve(String(cfgPath)) : resolve(absRoot, String(cfgPath));
+          const cfgDir = dirname(absCfg);
+          const cfgLocalTsc = !sameDir(cfgDir, absRoot) ? join(cfgDir, 'node_modules', '.bin', tscBinName) : '';
+          const bin = (cfgLocalTsc && existsSync(cfgLocalTsc))
+            ? cfgLocalTsc
+            : (existsSync(rootLocalTsc) ? rootLocalTsc : 'tsc');
           const isRootDefault =
             (process.platform === 'win32'
               ? absCfg.toLowerCase() === resolve(absRoot, 'tsconfig.json').toLowerCase()
@@ -338,11 +549,10 @@ export async function runNativeCheckers(opts = {}) {
           const tscArgs = isRootDefault
             ? ['--noEmit', '--pretty', 'false']
             : ['--noEmit', '--pretty', 'false', '-p', absCfg];
-          const r = await runToolSafe(bin, tscArgs, rootDir, 7000, { allowNpmCmdShim: true, execFileImpl });
+          const r = await runToolSafe(bin, tscArgs, cfgDir, 7000, { allowNpmCmdShim: true, execFileImpl });
           if (!r.available) return;
           recordToolMeta('tsc', r);
           if (r.code !== 0) {
-            const cfgDir = dirname(absCfg);
             for (const line of `${r.stdout}\n${r.stderr}`.split(/\r?\n/)) {
               if (matchedCount >= 25) break;
               const m = line.match(/^(.+?)\((\d+),\d+\):\s*error\s+(TS\d+):\s*(.+)/);
@@ -354,7 +564,7 @@ export async function runNativeCheckers(opts = {}) {
                   severity: 'HIGH',
                   cwe: 'CWE-1006',
                   confidence: 0.97,
-                  file: resolveDiagPath(rootDir, cfgDir, m[1].trim()),
+                  file: resolveDiagPath(absRoot, cfgDir, m[1].trim()),
                   line: Number(m[2]),
                   message: m[4].slice(0, 140),
                   evidence: m[3],
@@ -376,11 +586,15 @@ export async function runNativeCheckers(opts = {}) {
       recordToolMeta('ruff', r);
       try {
         const arr = JSON.parse(r.stdout || '[]');
-        for (const d of arr.slice(0, 30)) {
+        if (!Array.isArray(arr)) throw new Error('expected JSON array');
+        const valid = arr.filter((d) => d && typeof d === 'object');
+        const isHighRuff = (d) => /^[FE]/.test(String(d.code || ''));
+        const prioritized = [...valid.filter(isHighRuff), ...valid.filter((d) => !isHighRuff(d))];
+        for (const d of prioritized.slice(0, 30)) {
           findings.push({
             tier: 'NATIVE',
             ruleId: `RUFF_${d.code || 'ERR'}`,
-            severity: /^[FE]/.test(String(d.code || '')) ? 'HIGH' : 'MEDIUM',
+            severity: isHighRuff(d) ? 'HIGH' : 'MEDIUM',
             cwe: 'CWE-1006',
             confidence: 0.94,
             file: normRel(rootDir, d.filename || ''),
@@ -509,26 +723,76 @@ export async function runNativeCheckers(opts = {}) {
   // 4. Rust: cargo check
   if (langs.has('rust') && safeManifests.cargoTomlPaths?.length > 0) {
     tasks.push((async () => {
-      const crateDirs = uniqueManifestDirs(safeManifests.cargoTomlPaths, rootDir, 6);
+      const absRoot = resolve(rootDir || '.');
+      const allCrateDirs = uniqueManifestDirs(safeManifests.cargoTomlPaths, absRoot, 64);
+      const workspaceEntries = [];
+      for (const dir of allCrateDirs) {
+        const wsMeta = parseCargoWorkspaceMeta(join(dir, 'Cargo.toml'));
+        if (wsMeta) workspaceEntries.push({ dir, meta: wsMeta });
+      }
+      // Deepest workspace first for nested workspace resolution
+      workspaceEntries.sort((a, b) => b.dir.length - a.dir.length);
+      const workspaceDirs = workspaceEntries.map((e) => e.dir);
+
+      const isCoveredByWorkspace = (crateDir) => {
+        for (const { dir: wsDir, meta } of workspaceEntries) {
+          if (sameDir(wsDir, crateDir) || !isDirInsideBase(wsDir, crateDir)) continue;
+          if (meta.hasPackage || meta.hasDefaultMembers || meta.members.length === 0) continue;
+          const relFromWs = relative(wsDir, crateDir).replace(/\\/g, '/');
+          if (meta.exclude.some((pat) => matchCargoWorkspacePattern(relFromWs, pat))) continue;
+          if (meta.members.some((pat) => matchCargoWorkspacePattern(relFromWs, pat))) return true;
+        }
+        return false;
+      };
+
+      const crateDirs = allCrateDirs.filter((d) => !isCoveredByWorkspace(d)).slice(0, 6);
+      const seenCargo = new Set();
+      let matchedCount = 0;
       for (const crateDir of crateDirs) {
+        if (matchedCount >= 25) break;
         const r = await runToolSafe('cargo', ['check', '--message-format=json', '-q'], crateDir, 8000, { execFileImpl });
         if (!r.available) return;
         recordToolMeta('cargo-check', r);
         for (const line of r.stdout.split(/\r?\n/)) {
+          if (matchedCount >= 25) break;
           if (!line.startsWith('{')) continue;
           try {
             const obj = JSON.parse(line);
             if (obj.reason === 'compiler-message' && obj.message?.level === 'error') {
-              const sp = obj.message.spans?.[0];
+              const msgObj = obj.message;
+              const spans = Array.isArray(msgObj.spans) ? msgObj.spans : [];
+              const msgText = String(msgObj.message || '').trim();
+              // Skip rustc/cargo abort summaries (code === null, spans === [])
+              if (
+                spans.length === 0 &&
+                !msgObj.code?.code &&
+                (!msgText || /^(?:aborting due to\b|could not compile\b)/i.test(msgText))
+              ) {
+                continue;
+              }
+              const sp = spans.find((s) => s?.is_primary) || spans[0];
+              const resolvedFile = resolveCargoDiagPath(
+                absRoot,
+                crateDir,
+                sp?.file_name || obj.manifest_path || 'Cargo.toml',
+                workspaceDirs
+              );
+              const lineNum = Number(sp?.line_start || 1);
+              const ruleId = `CARGO_${msgObj.code?.code || 'ERR'}`;
+              const message = String(msgObj.message || 'Rust compiler error').slice(0, 140);
+              const dedupKey = `${resolvedFile}::${lineNum}::${ruleId}::${message}`;
+              if (seenCargo.has(dedupKey)) continue;
+              seenCargo.add(dedupKey);
+              matchedCount++;
               findings.push({
                 tier: 'NATIVE',
-                ruleId: `CARGO_${obj.message.code?.code || 'ERR'}`,
+                ruleId,
                 severity: 'CRITICAL',
                 cwe: 'CWE-1006',
                 confidence: 0.98,
-                file: resolveDiagPath(rootDir, crateDir, sp?.file_name || 'Cargo.toml'),
-                line: Number(sp?.line_start || 1),
-                message: String(obj.message.message || 'Rust compiler error').slice(0, 140),
+                file: resolvedFile,
+                line: lineNum,
+                message,
                 evidence: 'cargo check',
               });
             }
