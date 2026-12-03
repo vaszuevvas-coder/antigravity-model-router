@@ -132,8 +132,89 @@ function createIsolatedSidecarAppClass() {
   };
 }
 
-export async function launchBrowserCdp(browserExe, userDataDir) {
-  const proc = spawn(browserExe, [
+const activeBrowserProcs = new Map();
+
+function trackBrowserProc(proc) {
+  if (!proc) return () => {};
+  const existing = activeBrowserProcs.get(proc);
+  if (existing) return existing;
+  const untrack = () => {
+    activeBrowserProcs.delete(proc);
+    proc.off?.('exit', untrack);
+    proc.off?.('close', untrack);
+    proc.off?.('error', untrack);
+  };
+  activeBrowserProcs.set(proc, untrack);
+  proc.once?.('exit', untrack);
+  proc.once?.('close', untrack);
+  proc.once?.('error', untrack);
+  return untrack;
+}
+
+export function getTrackedBrowserCount() {
+  return activeBrowserProcs.size;
+}
+
+export function killTrackedBrowsers(killFn = killBrowser) {
+  const entries = Array.from(activeBrowserProcs.entries());
+  for (const [proc, untrack] of entries) {
+    untrack();
+    try {
+      killFn(proc);
+    } catch {}
+  }
+  return entries.length;
+}
+
+export function createShortsCaptureSignalHandler({
+  getCdp = () => null,
+  getApp = () => null,
+  launchAbortController = null,
+  tmpDir = '',
+  killBrowsersFn = killTrackedBrowsers,
+  rmSyncFn = fs.rmSync,
+  exitFn = (code) => process.exit(code),
+} = {}) {
+  let signalHandled = false;
+  return function onSignal(sig) {
+    if (signalHandled) return;
+    signalHandled = true;
+    try {
+      launchAbortController?.abort?.(new Error(`Interrupted by ${sig}`));
+    } catch {}
+    try {
+      getCdp()?.close?.();
+    } catch {}
+    try {
+      killBrowsersFn();
+    } catch {}
+    try {
+      getApp()?.close?.();
+    } catch {}
+    if (tmpDir) {
+      try {
+        rmSyncFn(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+      } catch {}
+    }
+    exitFn(sig === 'SIGINT' ? 130 : 143);
+  };
+}
+
+export async function launchBrowserCdp(browserExe, userDataDir, options = {}) {
+  const {
+    onSpawn = null,
+    signal = null,
+    spawnFn = spawn,
+    killFn = killBrowser,
+  } = options || {};
+  const getAbortError = () => (
+    signal?.reason instanceof Error ? signal.reason : new Error('Browser launch aborted')
+  );
+  if (signal?.aborted) {
+    throw getAbortError();
+  }
+
+  const proc = spawnFn(browserExe, [
     '--headless=new',
     '--disable-gpu',
     '--no-first-run',
@@ -145,8 +226,17 @@ export async function launchBrowserCdp(browserExe, userDataDir) {
     'about:blank',
   ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
 
+  const untrackProc = trackBrowserProc(proc);
   let ws = null;
+  const cleanupProc = () => {
+    untrackProc();
+    killFn(proc);
+  };
   try {
+    if (typeof onSpawn === 'function') onSpawn(proc);
+    if (signal?.aborted) {
+      throw getAbortError();
+    }
     const { cdpPort } = await new Promise((resolveUrl, rejectUrl) => {
       let logs = '';
       let settled = false;
@@ -156,6 +246,7 @@ export async function launchBrowserCdp(browserExe, userDataDir) {
         proc.stdout?.off('data', onData);
         proc.off('error', onError);
         proc.off('exit', onExit);
+        signal?.removeEventListener('abort', onAbort);
       };
       const fail = (err) => {
         if (settled) return;
@@ -169,7 +260,8 @@ export async function launchBrowserCdp(browserExe, userDataDir) {
         fail(new Error(`CDP timeout:\n${logs}`));
       }, 15000);
       const onError = (err) => fail(err);
-      const onExit = (code, signal) => fail(new Error(`Browser exited early (${code ?? signal}):\n${logs}`));
+      const onExit = (code, sig) => fail(new Error(`Browser exited early (${code ?? sig}):\n${logs}`));
+      const onAbort = () => fail(getAbortError());
       const onData = (chunk) => {
         if (settled) return;
         logs += chunk.toString('utf8');
@@ -186,22 +278,50 @@ export async function launchBrowserCdp(browserExe, userDataDir) {
       proc.stdout?.on('data', onData);
       proc.once('error', onError);
       proc.once('exit', onExit);
+      if (signal) {
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
     });
 
     let pageWsUrl = null;
     const deadline = Date.now() + 8000;
-    while (Date.now() < deadline && !pageWsUrl && proc.exitCode === null) {
+    const isProcRunning = () => proc.exitCode === null && proc.signalCode === null && !proc.killed;
+    while (Date.now() < deadline && !pageWsUrl && isProcRunning() && !signal?.aborted) {
       try {
-        const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`, {
-          signal: AbortSignal.timeout(Math.max(250, Math.min(1500, deadline - Date.now()))),
-        });
+        const reqTimeoutMs = Math.max(250, Math.min(1500, deadline - Date.now()));
+        const res = signal
+          ? await fetch(`http://127.0.0.1:${cdpPort}/json/list`, {
+              signal: AbortSignal.any([AbortSignal.timeout(reqTimeoutMs), signal]),
+            })
+          : await fetch(`http://127.0.0.1:${cdpPort}/json/list`, {
+              signal: AbortSignal.timeout(reqTimeoutMs),
+            });
         if (res.ok) {
           const list = await res.json();
           const t = Array.isArray(list) ? list.find((x) => x?.type === 'page' && x?.webSocketDebuggerUrl) : null;
           if (t) pageWsUrl = t.webSocketDebuggerUrl;
         }
       } catch {}
-      if (!pageWsUrl && proc.exitCode === null) await new Promise((r) => setTimeout(r, 80));
+      if (!pageWsUrl && isProcRunning() && !signal?.aborted) {
+        await new Promise((r) => {
+          const onAb = () => {
+            clearTimeout(t);
+            r();
+          };
+          const t = setTimeout(() => {
+            signal?.removeEventListener('abort', onAb);
+            r();
+          }, 80);
+          signal?.addEventListener('abort', onAb, { once: true });
+        });
+      }
+    }
+    if (signal?.aborted) {
+      throw getAbortError();
     }
     if (!pageWsUrl) {
       throw new Error('No CDP page target found');
@@ -215,6 +335,8 @@ export async function launchBrowserCdp(browserExe, userDataDir) {
         ws.removeEventListener('open', onOpen);
         ws.removeEventListener('error', onErr);
         ws.removeEventListener('close', onClose);
+        proc.off?.('exit', onProcExit);
+        signal?.removeEventListener('abort', onAbort);
       };
       const onOpen = () => {
         if (settled) return;
@@ -234,6 +356,18 @@ export async function launchBrowserCdp(browserExe, userDataDir) {
         cleanup();
         rejectOpen(new Error('CDP WS closed during handshake'));
       };
+      const onProcExit = (code, sig) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        rejectOpen(new Error(`Browser exited during CDP WS handshake (${code ?? sig})`));
+      };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        rejectOpen(getAbortError());
+      };
       const timer = setTimeout(() => {
         if (settled) return;
         settled = true;
@@ -243,6 +377,14 @@ export async function launchBrowserCdp(browserExe, userDataDir) {
       ws.addEventListener('open', onOpen, { once: true });
       ws.addEventListener('error', onErr, { once: true });
       ws.addEventListener('close', onClose, { once: true });
+      proc.once?.('exit', onProcExit);
+      if (signal) {
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
     });
 
     let nextId = 1;
@@ -330,12 +472,12 @@ export async function launchBrowserCdp(browserExe, userDataDir) {
       close() {
         failAll(new Error('CDP client closed'));
         try { ws.close(); } catch {}
-        killBrowser(proc);
+        cleanupProc();
       },
     };
   } catch (err) {
     try { ws?.close?.(); } catch {}
-    killBrowser(proc);
+    cleanupProc();
     throw err;
   }
 }
@@ -420,15 +562,13 @@ async function main() {
   let cdp = null;
   let shutdownCpuPool = null;
   let destroyOllamaKeepAliveAgents = null;
-  let signalHandled = false;
-  const onSignal = (sig) => {
-    if (signalHandled) return;
-    signalHandled = true;
-    try { cdp?.close?.(); } catch {}
-    try { app?.close?.(); } catch {}
-    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
-    process.exit(sig === 'SIGINT' ? 130 : 143);
-  };
+  const launchAbortController = new AbortController();
+  const onSignal = createShortsCaptureSignalHandler({
+    getCdp: () => cdp,
+    getApp: () => app,
+    launchAbortController,
+    tmpDir,
+  });
   process.on('SIGINT', onSignal);
   process.on('SIGTERM', onSignal);
 
@@ -481,7 +621,9 @@ async function main() {
     const SidecarAppCls = createIsolatedSidecarAppClass();
     app = await startSidecarPanel({ port: 0, SidecarAppClass: SidecarAppCls, expectedToken: '' });
     const originUrl = `http://127.0.0.1:${app.port}`;
-    cdp = await launchBrowserCdp(browserExe, path.join(tmpDir, 'profile'));
+    cdp = await launchBrowserCdp(browserExe, path.join(tmpDir, 'profile'), {
+      signal: launchAbortController.signal,
+    });
 
     await cdp.send('Page.enable');
     await cdp.send('Runtime.enable');
@@ -924,6 +1066,7 @@ async function main() {
     process.off('SIGINT', onSignal);
     process.off('SIGTERM', onSignal);
     try { cdp?.close?.(); } catch {}
+    try { killTrackedBrowsers(); } catch {}
     try { await app?.close?.(); } catch {}
     try { await shutdownCpuPool?.(); } catch {}
     try { destroyOllamaKeepAliveAgents?.(); } catch {}

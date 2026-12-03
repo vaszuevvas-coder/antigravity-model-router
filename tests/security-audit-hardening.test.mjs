@@ -785,9 +785,14 @@ test('P1-5: SHA-256 CSP, HTTP/IPC origin & 32MB bounds, URL token cleanup, and e
   assert.doesNotMatch(scriptSrcMatch[1], /unsafe-inline/);
   const inlineScriptM = /<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/i.exec(uiHtml);
   assert.ok(inlineScriptM);
-  const expectedHash = crypto.createHash('sha256').update(inlineScriptM[1], 'utf8').digest('base64');
+  const expectedHash = crypto.createHash('sha256').update(inlineScriptM[1].replace(/\r\n/g, '\n'), 'utf8').digest('base64');
   assert.ok(metaM[1].includes(`'sha256-${expectedHash}'`));
   assert.equal(extractOrBuildPanelCsp(uiHtml), metaM[1]);
+  // Verify fallback CSP hashing normalizes CRLF -> LF per W3C HTML5/CSP3 spec
+  assert.equal(
+    extractOrBuildPanelCsp('<script>const a = 1;\r\nconst b = 2;</script>'),
+    extractOrBuildPanelCsp('<script>const a = 1;\nconst b = 2;</script>')
+  );
 
   // Verify 01-workspace-wizard.js strips token & sidecarToken from URL search
   const wizardJs = fs.readFileSync(

@@ -167,34 +167,34 @@ function isPrivateOrLoopbackHost(rawHost = '') {
 /**
  * Validates that an external design reference URL is strictly public http(s) and non-SSRF.
  * @param {string} rawUrl
- * @returns {{ ok: boolean, url: string, host: string, reason?: string }}
+ * @returns {{ ok: boolean, url: string, host: string, hostname: string, reason?: string }}
  */
 export function validatePublicRefUrl(rawUrl) {
   if (typeof rawUrl !== 'string') {
-    return { ok: false, url: '', host: '', reason: 'invalid_url' };
+    return { ok: false, url: '', host: '', hostname: '', reason: 'invalid_url' };
   }
   const trimmed = rawUrl.trim();
   if (!trimmed || trimmed.length > 2048 || /[\r\n\0]/.test(trimmed)) {
-    return { ok: false, url: '', host: '', reason: 'invalid_url' };
+    return { ok: false, url: '', host: '', hostname: '', reason: 'invalid_url' };
   }
   let parsed;
   try {
     parsed = new URL(trimmed);
   } catch {
-    return { ok: false, url: '', host: '', reason: 'invalid_url' };
+    return { ok: false, url: '', host: '', hostname: '', reason: 'invalid_url' };
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    return { ok: false, url: '', host: '', reason: 'unsupported_scheme' };
+    return { ok: false, url: '', host: '', hostname: '', reason: 'unsupported_scheme' };
   }
   if (parsed.username || parsed.password) {
-    return { ok: false, url: '', host: '', reason: 'credentials_disallowed' };
+    return { ok: false, url: '', host: '', hostname: '', reason: 'credentials_disallowed' };
   }
   const normHostname = parsed.hostname.toLowerCase().replace(/\.+$/, '');
   const host = normHostname.replace(/^www\./, '');
   if (isPrivateOrLoopbackHost(normHostname)) {
-    return { ok: false, url: '', host, reason: 'ssrf_private_host' };
+    return { ok: false, url: '', host, hostname: normHostname, reason: 'ssrf_private_host' };
   }
-  return { ok: true, url: parsed.href, host };
+  return { ok: true, url: parsed.href, host, hostname: normHostname };
 }
 
 /**
@@ -832,7 +832,7 @@ export async function safeFetchWithRedirectGuard(rawUrl, rawOpts = {}) {
         await res?.body?.cancel?.().catch(() => {});
         return { ok: false, blocked: true, reason: repValid.reason || 'ssrf_redirect', status, finalUrl: reportedUrl, res: null };
       }
-      if (shouldCheckDns && repValid.host !== v.host) {
+      if (shouldCheckDns && repValid.hostname !== v.hostname) {
         const repDns = await verifyResolvedHostIsPublic(reportedUrl, lookupFn, Math.max(1, overallDeadline - Date.now()));
         if (!repDns.ok) {
           clearTimeout(timer);
@@ -888,10 +888,41 @@ export function buildSafeHeadlessScreenshotArgs({ hostname, resolvedIp, tmpProfi
   ];
 }
 
-async function tryCaptureHeadlessScreenshot(targetUrl, outPngPath, opts = {}) {
+function isValidPngFile(filePath, minBytes = 1000) {
+  if (!filePath || !fs.existsSync(filePath)) return false;
+  const st = fs.statSync(filePath);
+  if (!st.isFile() || st.size <= minBytes) return false;
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const header = Buffer.alloc(16);
+    const bytesRead = fs.readSync(fd, header, 0, header.length, 0);
+    if (bytesRead < 12) return false;
+    return (
+      detectImageExtensionFromBuffer(header) === '.png' &&
+      header[4] === 0x0d &&
+      header[5] === 0x0a &&
+      header[6] === 0x1a &&
+      header[7] === 0x0a
+    );
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+export async function tryCaptureHeadlessScreenshot(targetUrl, outPngPath, opts = {}) {
   const safeOpts = opts && typeof opts === 'object' ? opts : {};
-  const browserExe = findHeadlessBrowserExecutable();
+  const browserExe = typeof safeOpts.browserExe === 'string' && safeOpts.browserExe.trim()
+    ? safeOpts.browserExe.trim()
+    : findHeadlessBrowserExecutable();
   if (!browserExe) return false;
+  const spawnFn = typeof safeOpts.spawnImpl === 'function' ? safeOpts.spawnImpl : spawn;
+  const execFileSyncFn = typeof safeOpts.execFileSyncImpl === 'function' ? safeOpts.execFileSyncImpl : execFileSync;
+  const killPidFn = typeof safeOpts.killPidImpl === 'function' ? safeOpts.killPidImpl : (pid, sig) => process.kill(pid, sig);
+  const platform = typeof safeOpts.platform === 'string' && safeOpts.platform ? safeOpts.platform : process.platform;
+  const isWin = platform === 'win32';
+  const sigtermGraceMs = normalizePositiveTimeoutMs(safeOpts.sigtermGraceMs, 5000) || 400;
+  const postKillGraceMs = normalizePositiveTimeoutMs(safeOpts.postKillGraceMs, 5000) || 500;
+
   const v = validatePublicRefUrl(targetUrl);
   if (!v.ok) return false;
   let parsed;
@@ -934,6 +965,9 @@ async function tryCaptureHeadlessScreenshot(targetUrl, outPngPath, opts = {}) {
   let tmpProfileDir = null;
   let proc = null;
   try {
+    if (fs.existsSync(outPngPath)) {
+      fs.rmSync(outPngPath, { force: true });
+    }
     tmpProfileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-webref-'));
     const args = buildSafeHeadlessScreenshotArgs({
       hostname: cleanHost,
@@ -944,51 +978,130 @@ async function tryCaptureHeadlessScreenshot(targetUrl, outPngPath, opts = {}) {
     });
     const okExit = await new Promise((resolveDone) => {
       let settled = false;
-      proc = spawn(browserExe, args, { stdio: 'ignore', windowsHide: true });
-      const timer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        if (process.platform === 'win32' && proc.pid) {
+      let timedOut = false;
+      let exited = false;
+      let timer = null;
+      let sigkillTimer = null;
+      let postKillTimer = null;
+
+      proc = spawnFn(browserExe, args, {
+        stdio: 'ignore',
+        windowsHide: true,
+        detached: !isWin,
+      });
+
+      const clearTimers = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (sigkillTimer) {
+          clearTimeout(sigkillTimer);
+          sigkillTimer = null;
+        }
+        if (postKillTimer) {
+          clearTimeout(postKillTimer);
+          postKillTimer = null;
+        }
+      };
+
+      const isProcEnded = () => exited || proc.exitCode !== null || proc.signalCode !== null;
+
+      const killProcessTree = (signal = 'SIGKILL') => {
+        if (!proc?.pid) return;
+        if (isWin) {
           try {
-            execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
+            execFileSyncFn('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
               stdio: 'ignore',
               windowsHide: true,
-              timeout: 2000,
+              timeout: 2500,
             });
-          } catch {}
-          try { proc.kill(); } catch {}
-          resolveDone(false);
+          } catch {
+            // Expected when the browser process tree already exited cleanly.
+          }
+          if (!isProcEnded()) {
+            try { proc.kill(); } catch {}
+          }
           return;
         }
-        try { proc.kill('SIGTERM'); } catch {}
-        if (proc.exitCode !== null || proc.signalCode !== null) {
-          resolveDone(false);
+        let groupSignalled = false;
+        try {
+          killPidFn(-proc.pid, signal);
+          groupSignalled = true;
+        } catch {
+          // Process group may already be gone; fall back to direct child signal below.
+        }
+        if (!groupSignalled && !isProcEnded()) {
+          try { proc.kill(signal); } catch {}
+        }
+      };
+
+      const finish = (ok) => {
+        if (settled) return;
+        settled = true;
+        clearTimers();
+        resolveDone(ok);
+      };
+
+      const waitAfterKill = () => {
+        if (isProcEnded()) {
+          finish(false);
           return;
         }
-        const killWait = setTimeout(() => {
-          try { proc.kill('SIGKILL'); } catch {}
-          resolveDone(false);
-        }, 400);
-        if (typeof killWait.unref === 'function') killWait.unref();
-        proc.once('exit', () => {
-          clearTimeout(killWait);
-          resolveDone(false);
-        });
+        postKillTimer = setTimeout(() => {
+          postKillTimer = null;
+          finish(false);
+        }, postKillGraceMs);
+        if (typeof postKillTimer.unref === 'function') postKillTimer.unref();
+      };
+
+      timer = setTimeout(() => {
+        timer = null;
+        if (settled) return;
+        timedOut = true;
+        if (isWin) {
+          killProcessTree('SIGKILL');
+          waitAfterKill();
+          return;
+        }
+        killProcessTree('SIGTERM');
+        if (isProcEnded()) {
+          killProcessTree('SIGKILL');
+          finish(false);
+          return;
+        }
+        sigkillTimer = setTimeout(() => {
+          sigkillTimer = null;
+          if (settled) return;
+          killProcessTree('SIGKILL');
+          waitAfterKill();
+        }, sigtermGraceMs);
+        if (typeof sigkillTimer.unref === 'function') sigkillTimer.unref();
       }, safeTimeoutMs);
+
+      const onTerminate = (code) => {
+        exited = true;
+        if (settled) return;
+        clearTimers();
+        killProcessTree('SIGKILL');
+        finish(!timedOut && code === 0);
+      };
+
       proc.once('error', () => {
+        exited = true;
         if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolveDone(false);
+        clearTimers();
+        killProcessTree('SIGKILL');
+        finish(false);
       });
-      proc.once('exit', (code) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolveDone(code === 0);
-      });
+      proc.once('exit', onTerminate);
+      proc.once('close', onTerminate);
     });
-    return okExit && fs.existsSync(outPngPath) && fs.statSync(outPngPath).size > 1000;
+    const validPng = okExit && isValidPngFile(outPngPath, 1000);
+    if (!validPng && fs.existsSync(outPngPath)) {
+      try { fs.rmSync(outPngPath, { force: true }); } catch {}
+    }
+    return validPng;
   } catch {
     return false;
   } finally {
@@ -1004,7 +1117,44 @@ function sha1Key(str) {
   return crypto.createHash('sha1').update(String(str || '')).digest('hex').slice(0, 16);
 }
 
-function loadCachedReference(cacheDir, url, ttlMs, lang = 'en') {
+function resolveSafeCacheImagePath(cacheDir, rawImageFile) {
+  if (typeof rawImageFile !== 'string' || rawImageFile.length === 0) return '';
+  if (
+    rawImageFile !== rawImageFile.trim() ||
+    rawImageFile === '.' ||
+    rawImageFile === '..' ||
+    rawImageFile.includes('/') ||
+    rawImageFile.includes('\\') ||
+    rawImageFile.includes('\0') ||
+    rawImageFile.includes(':') ||
+    path.basename(rawImageFile) !== rawImageFile
+  ) {
+    return '';
+  }
+  const resolvedCacheDir = path.resolve(cacheDir);
+  const resolvedImg = path.resolve(resolvedCacheDir, rawImageFile);
+  const rel = path.relative(resolvedCacheDir, resolvedImg);
+  if (
+    !rel ||
+    rel === '.' ||
+    rel === '..' ||
+    rel.startsWith(`..${path.sep}`) ||
+    rel.startsWith('../') ||
+    rel.startsWith('..\\') ||
+    path.isAbsolute(rel)
+  ) {
+    return '';
+  }
+  try {
+    const st = fs.lstatSync(resolvedImg);
+    if (!st.isFile() || st.isSymbolicLink()) return '';
+  } catch (err) {
+    if (err?.code !== 'ENOENT') return '';
+  }
+  return resolvedImg;
+}
+
+export function loadCachedReference(cacheDir, url, ttlMs, lang = 'en') {
   try {
     if (ttlMs <= 0) return null;
     const key = sha1Key(`${lang || 'en'}|${url}`);
@@ -1012,7 +1162,7 @@ function loadCachedReference(cacheDir, url, ttlMs, lang = 'en') {
     if (!fs.existsSync(metaPath)) return null;
     const data = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
     if (!data || !data.cachedAt || Date.now() - Number(data.cachedAt) >= ttlMs) return null;
-    const imgPath = data.cachedImageFile ? path.join(cacheDir, data.cachedImageFile) : '';
+    const imgPath = resolveSafeCacheImagePath(cacheDir, data.cachedImageFile);
     if (!imgPath || !fs.existsSync(imgPath)) return null;
     return { data, imgPath };
   } catch {
@@ -1037,7 +1187,7 @@ function atomicWriteFileSync(destPath, data, encoding = undefined) {
   }
 }
 
-function pruneWebRefCache(cacheDir, { ttlMs = DEFAULT_CACHE_TTL_MS, maxEntries = MAX_CACHE_ENTRIES } = {}) {
+export function pruneWebRefCache(cacheDir, { ttlMs = DEFAULT_CACHE_TTL_MS, maxEntries = MAX_CACHE_ENTRIES } = {}) {
   try {
     if (!fs.existsSync(cacheDir)) return;
     const entries = fs.readdirSync(cacheDir, { withFileTypes: true });
@@ -1049,8 +1199,10 @@ function pruneWebRefCache(cacheDir, { ttlMs = DEFAULT_CACHE_TTL_MS, maxEntries =
       try {
         const data = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
         const cachedAt = Number(data?.cachedAt || 0);
-        const imgFile = data?.cachedImageFile ? path.join(cacheDir, data.cachedImageFile) : '';
-        if (!cachedAt || (ttlMs > 0 && now - cachedAt >= ttlMs) || (imgFile && !fs.existsSync(imgFile))) {
+        const rawImgFile = data?.cachedImageFile;
+        const imgFile = rawImgFile ? resolveSafeCacheImagePath(cacheDir, rawImgFile) : '';
+        const hasUnsafeImgRef = Boolean(rawImgFile) && !imgFile;
+        if (!cachedAt || !imgFile || hasUnsafeImgRef || (ttlMs > 0 && now - cachedAt >= ttlMs) || !fs.existsSync(imgFile)) {
           try { fs.unlinkSync(metaPath); } catch {}
           if (imgFile) {
             try { fs.unlinkSync(imgFile); } catch {}
@@ -1204,6 +1356,7 @@ export async function fetchWebReferencesBatch(urls = [], rawOpts = {}) {
     if (platformHint.oembedUrl && typeof fetchImpl === 'function') {
       const oe = await safeFetchWithRedirectGuard(platformHint.oembedUrl, {
         fetchImpl,
+        lookupImpl: options.lookupImpl,
         timeoutMs: Math.min(timeoutMs, 3000),
         accept: 'application/json',
       });
@@ -1231,6 +1384,7 @@ export async function fetchWebReferencesBatch(urls = [], rawOpts = {}) {
 
     const pageFetch = await safeFetchWithRedirectGuard(valid.url, {
       fetchImpl,
+      lookupImpl: options.lookupImpl,
       timeoutMs,
       accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
     });
@@ -1271,6 +1425,7 @@ export async function fetchWebReferencesBatch(urls = [], rawOpts = {}) {
       if (cssUrl) {
         const cssFetch = await safeFetchWithRedirectGuard(cssUrl, {
           fetchImpl,
+          lookupImpl: options.lookupImpl,
           timeoutMs: Math.min(timeoutMs, 2500),
           accept: 'text/css,*/*;q=0.1',
         });
@@ -1303,15 +1458,20 @@ export async function fetchWebReferencesBatch(urls = [], rawOpts = {}) {
     for (const candidateImgUrl of candidateImgUrls) {
       const imgFetch = await safeFetchWithRedirectGuard(candidateImgUrl, {
         fetchImpl,
+        lookupImpl: options.lookupImpl,
         timeoutMs,
         accept: 'image/png,image/jpeg,image/webp,image/gif,*/*;q=0.5',
       });
       try {
         if (imgFetch.ok && imgFetch.res && imgFetch.status >= 200 && imgFetch.status < 300) {
-          const imgBuf = await readResponseBufferLimited(imgFetch.res, MAX_IMAGE_BYTES, {
+          const imgBuf = await readResponseBufferLimited(imgFetch.res, MAX_IMAGE_BYTES + 1, {
             timeoutMs: imgFetch.remainingTimeoutMs || timeoutMs,
             signal: imgFetch.signal,
           });
+          if (imgBuf.length === 0 || imgBuf.length > MAX_IMAGE_BYTES) {
+            await imgFetch.res?.body?.cancel?.().catch(() => {});
+            continue;
+          }
           const ext = detectImageExtensionFromBuffer(imgBuf);
           if (ext) {
             savedImgPath = path.join(artifactDir, `ref-${idx}${ext}`);

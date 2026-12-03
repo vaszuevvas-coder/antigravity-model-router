@@ -504,3 +504,38 @@ test('8. run-wave-fixer.py enforces full_suite_timeout_sec, TimeoutExpired handl
   assert.match(pyCode, /NEVER call `process\.chdir\(\)` inside tests/);
   assert.match(pyCode, /impacted_report\s*=\s*run_node_json[\s\S]+?elif run_full_now:[\s\S]+?run_full_test_suite_safe/);
 });
+
+test('9. run-wave-fixer.py supports repo-agnostic companion_rules for generated artifacts without hardcoded repo paths', () => {
+  const pyCode = fs.readFileSync(WAVE_FIXER_PY, 'utf8');
+  assert.doesNotMatch(pyCode, /ui\.html/);
+  const helperTestScript = [
+    'import ast, json, sys',
+    'src = sys.stdin.read()',
+    'wrapped = "async def _wf():\\n" + "\\n".join(("    " + l) if l.strip() else "" for l in src.splitlines()) + "\\n"',
+    'tree = ast.parse(wrapped)',
+    'fn_names = {"parse_companion_rules", "match_companion_rules", "expand_wave_allowed_files", "build_fixer_prompt", "build_revision_prompt"}',
+    'fn_nodes = [n for n in tree.body[0].body if isinstance(n, ast.FunctionDef) and n.name in fn_names]',
+    'mod = ast.Module(body=fn_nodes, type_ignores=[])',
+    'ns = {"json": json, "target_dir": "/repo", "companion_rules": []}',
+    'exec(compile(mod, "<wave-fixer-helpers>", "exec"), ns)',
+    'rules = ns["parse_companion_rules"](json.dumps([{"prefix": "sidecars/panel/ui-src/", "allowed": "sidecars/panel/ui.html", "build_cmd": "node scripts/build-panel-ui.mjs", "check_cmd": "node scripts/build-panel-ui.mjs --check"}]))',
+    'ns["companion_rules"] = rules',
+    'expanded_ui = ns["expand_wave_allowed_files"](["sidecars\\\\panel\\\\ui-src\\\\js\\\\04-sentinel-layout.js"])',
+    'expanded_dedup = ns["expand_wave_allowed_files"](["sidecars/panel/ui-src/styles.css", "sidecars/panel/ui.html"])',
+    'expanded_core = ns["expand_wave_allowed_files"](["core/hook-runner.mjs"])',
+    'prompt_ui = ns["build_fixer_prompt"]({"waveId": "wave-01-sidecars", "subsystem": "sidecars", "files": [{"relPath": "sidecars/panel/ui-src/js/04-sentinel-layout.js", "lines": 100, "blastScore": 1}], "findings": []}, "tok", expanded_ui)',
+    'prompt_core = ns["build_fixer_prompt"]({"waveId": "wave-01-core", "subsystem": "core", "files": [{"relPath": "core/hook-runner.mjs", "lines": 100, "blastScore": 1}], "findings": []}, "tok", expanded_core)',
+    'rev_ui = ns["build_revision_prompt"]({"waveId": "wave-01-sidecars"}, "tok", ["scope"], None, expanded_ui)',
+    'print(json.dumps({"rules": rules, "expanded_ui": expanded_ui, "expanded_dedup": expanded_dedup, "expanded_core": expanded_core, "prompt_ui": prompt_ui, "prompt_core": prompt_core, "rev_ui": rev_ui}))',
+  ].join('\n');
+  const out = JSON.parse(execFileSync('python', ['-c', helperTestScript], { input: pyCode, encoding: 'utf8' }));
+  assert.equal(out.rules.length, 1);
+  assert.deepEqual(out.expanded_ui, ['sidecars/panel/ui-src/js/04-sentinel-layout.js', 'sidecars/panel/ui.html']);
+  assert.deepEqual(out.expanded_dedup, ['sidecars/panel/ui-src/styles.css', 'sidecars/panel/ui.html']);
+  assert.deepEqual(out.expanded_core, ['core/hook-runner.mjs']);
+  assert.match(out.prompt_ui, /sidecars\/panel\/ui\.html/);
+  assert.match(out.prompt_ui, /node scripts\/build-panel-ui\.mjs/);
+  assert.match(out.prompt_ui, /node scripts\/build-panel-ui\.mjs --check/);
+  assert.doesNotMatch(out.prompt_core, /build-panel-ui\.mjs/);
+  assert.match(out.rev_ui, /node scripts\/build-panel-ui\.mjs/);
+});

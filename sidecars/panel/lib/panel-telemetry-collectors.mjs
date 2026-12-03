@@ -151,10 +151,12 @@ export const gpuStatusPanelCache = { ts: 0, epoch: 0, value: null };
 let gpuStatusInFlight = null;
 let gpuStatusSeq = 0;
 let gpuStatusAppliedSeq = 0;
+let gpuStatusInvalidationEpoch = 0;
 
 export function invalidateGpuStatusPanelCache() {
   gpuStatusSeq += 1;
   gpuStatusAppliedSeq = gpuStatusSeq;
+  gpuStatusInvalidationEpoch += 1;
   gpuStatusPanelCache.epoch = (Number(gpuStatusPanelCache.epoch) || 0) + 1;
   gpuStatusPanelCache.ts = 0;
   gpuStatusPanelCache.value = null;
@@ -166,6 +168,7 @@ export const invalidateGpuStatusCache = invalidateGpuStatusPanelCache;
 export function writeGpuStatusPanelCache(snap) {
   gpuStatusSeq += 1;
   gpuStatusAppliedSeq = gpuStatusSeq;
+  gpuStatusInvalidationEpoch += 1;
   gpuStatusPanelCache.epoch = (Number(gpuStatusPanelCache.epoch) || 0) + 1;
   gpuStatusInFlight = null;
   if (snap && typeof snap === 'object') {
@@ -204,12 +207,12 @@ export async function safeGetGpuStatus(rawOpts = {}) {
         return await gpuStatusInFlight;
       }
       const reqSeq = ++gpuStatusSeq;
-      const startEpoch = Number(gpuStatusPanelCache.epoch) || 0;
+      const startInvalidationEpoch = gpuStatusInvalidationEpoch;
       const runFetch = (async () => {
         const snap = await mod.getGpuStatusSnapshot({ force });
-        if (snap && reqSeq >= gpuStatusAppliedSeq && (Number(gpuStatusPanelCache.epoch) || 0) === startEpoch) {
+        if (snap && reqSeq >= gpuStatusAppliedSeq && gpuStatusInvalidationEpoch === startInvalidationEpoch) {
           gpuStatusAppliedSeq = reqSeq;
-          gpuStatusPanelCache.epoch = startEpoch + 1;
+          gpuStatusPanelCache.epoch = (Number(gpuStatusPanelCache.epoch) || 0) + 1;
           Object.assign(gpuStatusPanelCache, { ts: Date.now(), value: snap });
         }
         return snap;
@@ -2847,6 +2850,7 @@ const GUARD_PULSE_ENV_TTL_MS = 45000;
 const _guardPulseCache = new Map();
 const _guardPulseEpochs = new Map();
 const _guardPulseGlobalEpochs = { fast: 0, shield: 0, env: 0 };
+let _guardPulseReqSeq = 0;
 
 function getGuardEpochsForKey(key) {
   const local = _guardPulseEpochs.get(key);
@@ -2936,10 +2940,11 @@ export function primeGuardPulseShieldCache(wsRoot = '', shieldReport = null, lan
     const oldestKey = _guardPulseCache.keys().next().value;
     if (oldestKey) _guardPulseCache.delete(oldestKey);
   }
-  const entry = _guardPulseCache.get(key) || { shieldTs: 0, shield: null, shieldLang: '', envTs: 0, env: null, fastTs: 0, fast: null };
+  const entry = _guardPulseCache.get(key) || { shieldTs: 0, shield: null, shieldLang: '', shieldSeq: 0, envTs: 0, env: null, envSeq: 0, fastTs: 0, fast: null, fastSeq: 0 };
   entry.shield = shieldReport;
   entry.shieldLang = lang === 'en' ? 'en' : (lang === 'ru' ? 'ru' : (shieldReport?.lang === 'en' ? 'en' : (shieldReport?.lang === 'ru' ? 'ru' : '')));
   entry.shieldTs = Date.now();
+  entry.shieldSeq = ++_guardPulseReqSeq;
   _guardPulseCache.delete(key);
   _guardPulseCache.set(key, entry);
 }
@@ -2960,6 +2965,7 @@ export async function safeGetGuardPulse(workspaceRoot = '', state = {}, options 
   const forceEnv = forceAll || Boolean(opts.forceEnv);
   const forceFast = forceAll || Boolean(opts.forceFast);
   const startEpochs = getGuardEpochsForKey(key);
+  const reqSeq = ++_guardPulseReqSeq;
 
   if (_guardPulseCache.size > 12 && !_guardPulseCache.has(key)) {
     const oldestKey = _guardPulseCache.keys().next().value;
@@ -2968,7 +2974,7 @@ export async function safeGetGuardPulse(workspaceRoot = '', state = {}, options 
   const existingEntry = _guardPulseCache.get(key);
   const entry = existingEntry
     ? { ...existingEntry }
-    : { shieldTs: 0, shield: null, shieldLang: '', envTs: 0, env: null, fastTs: 0, fast: null };
+    : { shieldTs: 0, shield: null, shieldLang: '', shieldSeq: 0, envTs: 0, env: null, envSeq: 0, fastTs: 0, fast: null, fastSeq: 0 };
 
   // 1. Bugs (Sentinel + Wiretap — always computed live from already-fetched snapshots, 0ms)
   const sen = opts.sentinel && typeof opts.sentinel === 'object' ? opts.sentinel : {};
@@ -3228,15 +3234,33 @@ export async function safeGetGuardPulse(workspaceRoot = '', state = {}, options 
 
   const latestCached = _guardPulseCache.get(key);
   const currentEpochs = getGuardEpochsForKey(key);
+  const canCommitFast = Boolean(
+    fastUpdated &&
+    currentEpochs.fast === startEpochs.fast &&
+    reqSeq >= (Number(latestCached?.fastSeq) || 0)
+  );
+  const canCommitShield = Boolean(
+    shieldUpdated &&
+    currentEpochs.shield === startEpochs.shield &&
+    reqSeq >= (Number(latestCached?.shieldSeq) || 0)
+  );
+  const canCommitEnv = Boolean(
+    envUpdated &&
+    currentEpochs.env === startEpochs.env &&
+    reqSeq >= (Number(latestCached?.envSeq) || 0)
+  );
   const mergedEntry = {
-    fast: (fastUpdated && currentEpochs.fast === startEpochs.fast) ? entry.fast : (latestCached?.fast ?? null),
-    fastTs: (fastUpdated && currentEpochs.fast === startEpochs.fast) ? entry.fastTs : (latestCached?.fastTs ?? 0),
-    shield: (shieldUpdated && currentEpochs.shield === startEpochs.shield) ? entry.shield : (latestCached?.shield ?? null),
-    shieldLang: (shieldUpdated && currentEpochs.shield === startEpochs.shield) ? entry.shieldLang : (latestCached?.shieldLang ?? ''),
-    shieldTs: (shieldUpdated && currentEpochs.shield === startEpochs.shield) ? entry.shieldTs : (latestCached?.shieldTs ?? 0),
-    env: (envUpdated && currentEpochs.env === startEpochs.env) ? entry.env : (latestCached?.env ?? null),
-    envTs: (envUpdated && currentEpochs.env === startEpochs.env) ? entry.envTs : (latestCached?.envTs ?? 0),
-    envGatesSig: (envUpdated && currentEpochs.env === startEpochs.env) ? entry.envGatesSig : latestCached?.envGatesSig,
+    fast: canCommitFast ? entry.fast : (latestCached?.fast ?? null),
+    fastTs: canCommitFast ? entry.fastTs : (latestCached?.fastTs ?? 0),
+    fastSeq: canCommitFast ? reqSeq : (Number(latestCached?.fastSeq) || 0),
+    shield: canCommitShield ? entry.shield : (latestCached?.shield ?? null),
+    shieldLang: canCommitShield ? entry.shieldLang : (latestCached?.shieldLang ?? ''),
+    shieldTs: canCommitShield ? entry.shieldTs : (latestCached?.shieldTs ?? 0),
+    shieldSeq: canCommitShield ? reqSeq : (Number(latestCached?.shieldSeq) || 0),
+    env: canCommitEnv ? entry.env : (latestCached?.env ?? null),
+    envTs: canCommitEnv ? entry.envTs : (latestCached?.envTs ?? 0),
+    envGatesSig: canCommitEnv ? entry.envGatesSig : latestCached?.envGatesSig,
+    envSeq: canCommitEnv ? reqSeq : (Number(latestCached?.envSeq) || 0),
   };
   if (mergedEntry.fast || mergedEntry.shield || mergedEntry.env) {
     _guardPulseCache.delete(key);

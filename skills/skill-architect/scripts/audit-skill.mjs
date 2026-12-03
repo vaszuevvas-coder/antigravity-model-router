@@ -8,7 +8,7 @@
  */
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -20,8 +20,35 @@ const GENERIC_FILLER_RE = /\b(?:write\s+clean\s+code|use\s+meaningful\s+variable
 const TRIGGER_CLAUSE_RE = /(?:use\s+when|use\s+this|use\s+for|activate|trigger|используй|включается|применяй|когда\s+нужно|при\s+)/i;
 const VERIFY_MENTION_RE = /(?:verify|validation|--check|--dry-run|--test|npm\s+test|node\s+|проверк|верификац|тест)/i;
 
+const KNOWN_FRONTMATTER_SCALAR_KEYS = new Set([
+  'name',
+  'description',
+  'license',
+  'compatibility',
+  'allowed-tools',
+  'allowed_tools',
+]);
+
+function decodeYamlInlineScalar(rawVal = '') {
+  if (rawVal.startsWith('"') && rawVal.endsWith('"') && rawVal.length >= 2) {
+    try {
+      return String(JSON.parse(rawVal)).trim();
+    } catch {
+      return rawVal.slice(1, -1).trim();
+    }
+  }
+  if (rawVal.startsWith("'") && rawVal.endsWith("'") && rawVal.length >= 2) {
+    return rawVal.slice(1, -1).replace(/''/g, "'").trim();
+  }
+  return rawVal.trim();
+}
+
+function isPlainScalarContinuationLine(line = '') {
+  return /^\s+\S/.test(line) && !/^\s+[a-zA-Z0-9_-]+:(?:\s|$)/.test(line) && !/^\s+-\s/.test(line);
+}
+
 /**
- * Parses YAML frontmatter including inline scalars and multiline block scalars (`>-`, `>`, `|`, `|-`).
+ * Parses YAML frontmatter including inline scalars, multiline plain scalars, and block scalars (`>-`, `>`, `>+`, `|`, `|-`, `|+`).
  * @param {string} [content='']
  * @returns {{ hasFrontmatter: boolean, name: string, description: string, body: string, bodyLinesCount: number, totalLinesCount: number }}
  */
@@ -63,7 +90,7 @@ export function parseYamlFrontmatter(content = '') {
     const rawVal = kvMatch[2].trim();
 
     let resolvedVal = '';
-    if (/^[>|]-?$/.test(rawVal)) {
+    if (/^[>|][+-]?$/.test(rawVal)) {
       const folded = rawVal.startsWith('>');
       const blockLines = [];
       let j = i + 1;
@@ -83,8 +110,54 @@ export function parseYamlFrontmatter(content = '') {
       resolvedVal = folded
         ? blockLines.filter(Boolean).join(' ').replace(/\s+/g, ' ').trim()
         : blockLines.join('\n').trim();
+    } else if (rawVal === '' && KNOWN_FRONTMATTER_SCALAR_KEYS.has(key)) {
+      const plainLines = [];
+      let j = i + 1;
+      while (j < fmLines.length) {
+        const sub = fmLines[j];
+        if (!sub.trim()) {
+          plainLines.push('');
+          j++;
+        } else if (isPlainScalarContinuationLine(sub)) {
+          plainLines.push(sub.trim());
+          j++;
+        } else {
+          break;
+        }
+      }
+      if (plainLines.some(Boolean)) {
+        i = j - 1;
+        resolvedVal = decodeYamlInlineScalar(plainLines.filter(Boolean).join(' ').replace(/\s+/g, ' ').trim());
+      }
     } else {
-      resolvedVal = rawVal.replace(/^['"]|['"]$/g, '').trim();
+      const isQuoted =
+        (rawVal.startsWith('"') && rawVal.endsWith('"') && rawVal.length >= 2) ||
+        (rawVal.startsWith("'") && rawVal.endsWith("'") && rawVal.length >= 2);
+      if (!isQuoted && KNOWN_FRONTMATTER_SCALAR_KEYS.has(key)) {
+        const plainLines = [rawVal];
+        let j = i + 1;
+        while (j < fmLines.length) {
+          const sub = fmLines[j];
+          if (!sub.trim()) {
+            let lookahead = j + 1;
+            while (lookahead < fmLines.length && !fmLines[lookahead].trim()) lookahead++;
+            if (lookahead < fmLines.length && isPlainScalarContinuationLine(fmLines[lookahead])) {
+              j++;
+              continue;
+            }
+            break;
+          } else if (isPlainScalarContinuationLine(sub)) {
+            plainLines.push(sub.trim());
+            j++;
+          } else {
+            break;
+          }
+        }
+        i = j - 1;
+        resolvedVal = plainLines.join(' ').replace(/\s+/g, ' ').trim();
+      } else {
+        resolvedVal = decodeYamlInlineScalar(rawVal);
+      }
     }
 
     if (key === 'name') name = resolvedVal;
@@ -589,9 +662,18 @@ function loadSiblingSkills(skillsRoot, excludeSlug = '') {
 }
 
 function loadEvalPrompts(skillDir, explicitEvalFile = '') {
-  const candidates = explicitEvalFile
-    ? [resolve(explicitEvalFile), join(skillDir, explicitEvalFile)]
+  const rawEvalFile = String(explicitEvalFile || '').trim();
+  const candidates = rawEvalFile
+    ? isAbsolute(rawEvalFile)
+      ? [resolve(rawEvalFile)]
+      : Array.from(new Set([join(skillDir, rawEvalFile), resolve(rawEvalFile)]))
     : [join(skillDir, 'evals', 'evals.json')];
+  const toNonEmptyPrompts = (arr) =>
+    Array.isArray(arr)
+      ? arr
+          .filter((item) => typeof item === 'string' && item.trim().length > 0)
+          .map((item) => item.trim())
+      : [];
   let foundExisting = false;
   let lastParseError = '';
   for (const cand of candidates) {
@@ -605,28 +687,37 @@ function loadEvalPrompts(skillDir, explicitEvalFile = '') {
     try {
       const raw = readFileSync(cand, 'utf-8').replace(/^\uFEFF/, '');
       const parsed = JSON.parse(raw);
-      const positive = Array.isArray(parsed?.positive) ? parsed.positive.map(String) : [];
-      const negative = Array.isArray(parsed?.negative) ? parsed.negative.map(String) : [];
-      if (Array.isArray(parsed?.evals)) {
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        lastParseError = `Invalid eval file schema (${cand}): root JSON value must be an object`;
+        if (rawEvalFile) {
+          return { positive: [], negative: [], error: lastParseError };
+        }
+        continue;
+      }
+      const positive = toNonEmptyPrompts(parsed.positive);
+      const negative = toNonEmptyPrompts(parsed.negative);
+      if (Array.isArray(parsed.evals)) {
         for (const item of parsed.evals) {
-          if (!item?.prompt) continue;
-          if (item.should_trigger === false) negative.push(String(item.prompt));
-          else positive.push(String(item.prompt));
+          if (!item || typeof item !== 'object' || typeof item.prompt !== 'string') continue;
+          const prompt = item.prompt.trim();
+          if (!prompt) continue;
+          if (item.should_trigger === false) negative.push(prompt);
+          else positive.push(prompt);
         }
       }
       return { positive, negative, error: '' };
     } catch (err) {
       lastParseError = `Invalid JSON in eval file (${cand}): ${err.message}`;
-      if (explicitEvalFile) {
+      if (rawEvalFile) {
         return { positive: [], negative: [], error: lastParseError };
       }
     }
   }
-  if (explicitEvalFile) {
+  if (rawEvalFile) {
     return {
       positive: [],
       negative: [],
-      error: foundExisting ? (lastParseError || `Failed to read eval file: ${explicitEvalFile}`) : `Eval file not found: ${explicitEvalFile}`,
+      error: foundExisting ? (lastParseError || `Failed to read eval file: ${rawEvalFile}`) : `Eval file not found: ${rawEvalFile}`,
     };
   }
   if (foundExisting && lastParseError) {
@@ -643,9 +734,32 @@ function loadEvalPrompts(skillDir, explicitEvalFile = '') {
  */
 export function auditSkill(targetPathOrSlug, { skillsRoot = DEFAULT_SKILLS_ROOT, evalFile = '' } = {}) {
   const rawTarget = String(targetPathOrSlug || '').trim();
-  const isBareSlug = rawTarget && !/[\\/]/.test(rawTarget) && rawTarget !== '.' && rawTarget !== '..';
+  const buildNotFoundResult = (missingDir) => ({
+    ok: false,
+    slug: rawTarget || 'unknown',
+    name: rawTarget || 'unknown',
+    skillDir: missingDir,
+    score: 0,
+    grade: 'D',
+    errorsCount: 1,
+    warningsCount: 0,
+    findings: [{
+      id: 'SKILL_NOT_FOUND',
+      severity: 'error',
+      penalty: 100,
+      message: missingDir ? `SKILL.md not found in ${missingDir}` : 'SKILL.md not found: empty skill target path',
+    }],
+    triggerEval: { recall: 0, specificity: 1, falseNegatives: [], falsePositives: [], collisions: [], syntheticProbesUsed: true },
+    metrics: {},
+  });
+
+  if (!rawTarget) {
+    return buildNotFoundResult('');
+  }
+
+  const isBareSlug = !isAbsolute(rawTarget) && !/[\\/]|^[a-zA-Z]:/.test(rawTarget) && rawTarget !== '.' && rawTarget !== '..';
   const rootCandidate = isBareSlug ? join(resolve(skillsRoot), rawTarget) : '';
-  const directCandidate = rawTarget ? resolve(rawTarget) : '';
+  const directCandidate = resolve(rawTarget);
   let skillDir = '';
 
   if (rootCandidate && existsSync(join(rootCandidate, 'SKILL.md'))) {
@@ -655,24 +769,12 @@ export function auditSkill(targetPathOrSlug, { skillsRoot = DEFAULT_SKILLS_ROOT,
   } else if (directCandidate && basename(directCandidate).toUpperCase() === 'SKILL.MD' && existsSync(directCandidate)) {
     skillDir = canonicalizeDirPath(dirname(directCandidate));
   } else {
-    skillDir = canonicalizeDirPath(join(resolve(skillsRoot), rawTarget));
+    skillDir = isBareSlug ? canonicalizeDirPath(rootCandidate) : canonicalizeDirPath(directCandidate);
   }
 
   const meta = loadSkillMeta(skillDir);
   if (!meta) {
-    return {
-      ok: false,
-      slug: rawTarget || 'unknown',
-      name: rawTarget || 'unknown',
-      skillDir,
-      score: 0,
-      grade: 'D',
-      errorsCount: 1,
-      warningsCount: 0,
-      findings: [{ id: 'SKILL_NOT_FOUND', severity: 'error', penalty: 100, message: `SKILL.md not found in ${skillDir}` }],
-      triggerEval: { recall: 0, specificity: 1, falseNegatives: [], falsePositives: [], collisions: [], syntheticProbesUsed: true },
-      metrics: {},
-    };
+    return buildNotFoundResult(skillDir);
   }
 
   const nt = analyzeNegativeTransfer(meta.content, skillDir);

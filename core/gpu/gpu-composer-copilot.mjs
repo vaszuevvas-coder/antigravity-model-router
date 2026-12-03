@@ -154,17 +154,25 @@ export function sanitizeGhostContinuation(draft = '', rawSuggestion = '') {
   const rawStr = String(rawSuggestion || '');
   if (!rawStr.trim()) return '';
 
-  // Strip reasoning blocks (Qwen/DeepSeek <think> & Gemma 4 <thought>/<|thought|>) and fenced code markers
+  // Strip reasoning blocks (Qwen/DeepSeek <think> & Gemma 4 <thought>/<|thought|>, including prefilled closing tags)
   let stripped = rawStr
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
-    .replace(/<think>[\s\S]*$/gi, '')
     .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
-    .replace(/<thought>[\s\S]*$/gi, '')
     .replace(/<\|thought\|?>[\s\S]*?(?:<\|\/?thought\|>|<channel\|>|<\/thought>|$)/gi, '')
-    .replace(/^```[\w-]*\s*/i, '')
-    .replace(/```$/g, '');
+    .replace(/^[\s\S]*?(?:<\/(?:think|thought)>|<\|\/thought\|>|<channel\|>)/i, '')
+    .replace(/<think>[\s\S]*$/gi, '')
+    .replace(/<thought>[\s\S]*$/gi, '')
+    // Strip fenced code wrappers with whitespace tolerance while preserving continuation leading space
+    .replace(/^\s*```[\w+-]*[ \t]*\r?\n/i, '')
+    .replace(/^\s*```(?:[\w+-]+[ \t]+|[ \t]*)/i, '')
+    .replace(/\s*```\s*$/g, '');
 
-  const firstLine = stripped.split(/\r?\n/).find((ln) => ln.trim().length > 0) || '';
+  const firstLine = stripped
+    .split(/\r?\n/)
+    .find((ln) => {
+      const t = ln.trim();
+      return t.length > 0 && !/^```[\w+-]*\s*$/.test(t);
+    }) || '';
   if (!firstLine.trim()) return '';
 
   const hadLeadingSpace = /^\s/.test(firstLine);
@@ -1938,31 +1946,36 @@ export async function analyzeUiScreenshotLocally(opts = {}) {
         ? res.data.message.content
         : typeof res.data?.response === 'string'
           ? res.data.response
-          : res.data && typeof res.data === 'object'
-            ? JSON.stringify(res.data)
-            : '';
+          : '';
     const parsed = parseStrictBackgroundJson(rawReply);
     if (parsed && (parsed.analysisRu || parsed.analysisEn || parsed.promptPatchRu || parsed.promptPatchEn)) {
       const analysis = String(parsed.analysisEn || parsed.analysisRu || '').trim().slice(0, 800);
-      const defects = Array.isArray(parsed.defectsRu) ? parsed.defectsRu.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 6) : [];
+      const normalizeDefects = (arr) =>
+        Array.isArray(arr) ? arr.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 6) : [];
+      const rawDefectsRu = normalizeDefects(parsed.defectsRu);
+      const rawDefectsEn = normalizeDefects(parsed.defectsEn);
+      const defectsRu = rawDefectsRu.length > 0 ? rawDefectsRu : rawDefectsEn;
+      const defectsEn = rawDefectsEn.length > 0 ? rawDefectsEn : rawDefectsRu;
       const patch = String(parsed.promptPatchEn || parsed.promptPatchRu || analysis || '').trim().slice(0, 600);
       return {
         ok: true,
         analysisRu: String(parsed.analysisRu || analysis).trim().slice(0, 800),
         analysisEn: analysis,
-        defectsRu: defects,
+        defectsRu,
+        defectsEn,
         promptPatchRu: String(parsed.promptPatchRu || patch).trim().slice(0, 600),
         promptPatchEn: patch,
         model: targetModel,
       };
     }
-    const plain = String(rawReply || '').trim();
+    const plain = stripReasoningTags(rawReply).trim();
     if (!plain) return { ok: false, error: isEn ? 'Empty response from multimodal model' : 'Пустой ответ мультимодальной модели' };
     return {
       ok: true,
       analysisRu: plain.slice(0, 800),
       analysisEn: plain.slice(0, 800),
       defectsRu: [],
+      defectsEn: [],
       promptPatchRu: plain.slice(0, 500),
       promptPatchEn: plain.slice(0, 500),
       model: targetModel,

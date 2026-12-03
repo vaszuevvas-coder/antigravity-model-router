@@ -349,19 +349,46 @@ export function deduplicateKeyframes(
 
   for (let i = 0; i < list.length; i++) {
     const item = list[i] && typeof list[i] === 'object' ? list[i] : {};
-    let pngBuf = item.pngBuffer || null;
-    if (!pngBuf && item.path && fs.existsSync(item.path)) {
-      pngBuf = fs.readFileSync(item.path);
+    let pngBuf = Buffer.isBuffer(item.pngBuffer) ? item.pngBuffer : null;
+    if ((!pngBuf || pngBuf.length === 0) && item.path && fs.existsSync(item.path)) {
+      try {
+        pngBuf = fs.readFileSync(item.path);
+      } catch {
+        pngBuf = null;
+      }
     }
 
-    if (!pngBuf) {
-      const fallback = { ...item, isDuplicate: false, diffRatioFromPrev: 1 };
+    if (!Buffer.isBuffer(pngBuf) || pngBuf.length < 33) {
+      const hasInvalidInput = Buffer.isBuffer(item.pngBuffer) || Boolean(item.path);
+      const fallback = {
+        ...item,
+        ...(Buffer.isBuffer(pngBuf) ? { pngBuffer: pngBuf } : {}),
+        isDuplicate: false,
+        diffRatioFromPrev: 1,
+        ...(hasInvalidInput
+          ? { pngError: (Buffer.isBuffer(pngBuf) && pngBuf.length > 0) ? 'invalid_png_buffer' : 'empty_png_buffer' }
+          : {}),
+      };
       enriched.push(fallback);
       uniqueFrames.push(fallback);
       continue;
     }
 
     if (!lastUniqueBuf) {
+      try {
+        decodePngRgba(pngBuf);
+      } catch (err) {
+        const invalidEntry = {
+          ...item,
+          pngBuffer: pngBuf,
+          isDuplicate: false,
+          diffRatioFromPrev: 1,
+          pngError: err?.message || 'invalid_png_buffer',
+        };
+        enriched.push(invalidEntry);
+        uniqueFrames.push(invalidEntry);
+        continue;
+      }
       const first = { ...item, pngBuffer: pngBuf, isDuplicate: false, diffRatioFromPrev: 1 };
       enriched.push(first);
       uniqueFrames.push(first);
@@ -370,11 +397,25 @@ export function deduplicateKeyframes(
       continue;
     }
 
-    const cmp = comparePngBuffers(lastUniqueBuf, pngBuf, {
-      channelTolerance,
-      pixelStep,
-      diffThreshold,
-    });
+    let cmp;
+    try {
+      cmp = comparePngBuffers(lastUniqueBuf, pngBuf, {
+        channelTolerance,
+        pixelStep,
+        diffThreshold,
+      });
+    } catch (err) {
+      const invalidEntry = {
+        ...item,
+        pngBuffer: pngBuf,
+        isDuplicate: false,
+        diffRatioFromPrev: 1,
+        pngError: err?.message || 'invalid_png_buffer',
+      };
+      enriched.push(invalidEntry);
+      uniqueFrames.push(invalidEntry);
+      continue;
+    }
     const entry = {
       ...item,
       pngBuffer: pngBuf,
@@ -450,10 +491,26 @@ function normalizeRect(raw) {
  * @param {Buffer} pngBuffer
  */
 export function analyzePngFrameIntegrity(pngBuffer) {
-  if (!Buffer.isBuffer(pngBuffer) || pngBuffer.length < 32) {
+  if (!Buffer.isBuffer(pngBuffer) || pngBuffer.length === 0) {
     return { ok: false, isBlackOrBlank: true, meanLuma: 0, maxLuma: 0, lumaStdDev: 0, reason: 'empty_png_buffer' };
   }
-  const decoded = decodePngRgba(pngBuffer);
+  if (pngBuffer.length < 33) {
+    return { ok: false, isBlackOrBlank: true, meanLuma: 0, maxLuma: 0, lumaStdDev: 0, reason: 'invalid_png_buffer' };
+  }
+  let decoded;
+  try {
+    decoded = decodePngRgba(pngBuffer);
+  } catch (err) {
+    return {
+      ok: false,
+      isBlackOrBlank: true,
+      meanLuma: 0,
+      maxLuma: 0,
+      lumaStdDev: 0,
+      reason: 'invalid_png_buffer',
+      error: err?.message || 'invalid_png_buffer',
+    };
+  }
   const { width, height, rgba } = decoded;
   const step = Math.max(1, Math.floor((width * height) / 4096));
   let sum = 0;
@@ -748,9 +805,24 @@ export function evaluateStageDomMetrics(snapshot = {}, options = {}) {
     const cRect = normalizeRect(c.rect) || { x: 0, y: 0, width: Number(c.width), height: Number(c.height) };
     registerAnchor(cid, 'canvas_stage', cRect);
 
-    const lowColors = Number.isFinite(Number(c.uniqueColorCount)) && Number(c.uniqueColorCount) <= 1;
-    const lowVar = Number.isFinite(Number(c.variance)) && Number(c.variance) <= 0.5;
-    if (c.isBlank === true || lowColors || lowVar) {
+    const hasUniqueColors =
+      c.uniqueColorCount !== null &&
+      c.uniqueColorCount !== undefined &&
+      c.uniqueColorCount !== '' &&
+      typeof c.uniqueColorCount !== 'boolean' &&
+      Number.isFinite(Number(c.uniqueColorCount));
+    const hasVariance =
+      c.variance !== null &&
+      c.variance !== undefined &&
+      c.variance !== '' &&
+      typeof c.variance !== 'boolean' &&
+      Number.isFinite(Number(c.variance));
+    const lowColors = hasUniqueColors && Number(c.uniqueColorCount) <= 1;
+    const lowVar = hasVariance && Number(c.variance) <= 0.5;
+    const metricsBlank = hasUniqueColors && hasVariance
+      ? (lowColors && lowVar)
+      : (hasUniqueColors ? lowColors : (hasVariance ? lowVar : false));
+    if (c.isBlank === true || metricsBlank) {
       blankCanvasCount += 1;
       findings.push({
         severity: 'high',
@@ -819,31 +891,62 @@ function inferHtmlDimensions(rawHtml = '', explicitFormat = '', explicitW = 0, e
   };
 }
 
-function buildDomProbeExpression() {
+export function buildDomProbeExpression() {
   return `(() => {
+    const getTreeVisibility = (node) => {
+      let cur = node;
+      let effOpacity = 1;
+      let displayVisible = true;
+      while (cur && cur.nodeType === 1) {
+        const s = getComputedStyle(cur);
+        if (s.display === 'none' || s.visibility === 'hidden') {
+          displayVisible = false;
+        }
+        const rawOp = s.opacity;
+        const op = (rawOp === '' || rawOp === undefined || rawOp === null) ? 1 : parseFloat(String(rawOp));
+        if (Number.isFinite(op)) {
+          effOpacity *= Math.max(0, Math.min(1, op));
+        }
+        cur = cur.parentElement;
+      }
+      return {
+        displayVisible,
+        opacity: Number(effOpacity.toFixed(4)),
+        visible: displayVisible && effOpacity > 0.02,
+      };
+    };
+    const isTreeVisible = (node) => getTreeVisibility(node).visible;
+
     const beatLayers = Array.from(document.querySelectorAll('.beat-layer'));
-    let activeScope = document;
+    const hasBeatLayers = beatLayers.length > 0;
+    let activeScope = hasBeatLayers ? null : document;
     let activeBeatVisible = true;
-    if (beatLayers.length > 0) {
+    if (hasBeatLayers) {
       let bestLayer = null;
-      let bestOp = -1;
+      let bestOp = 0;
       for (const bl of beatLayers) {
-        const op = parseFloat(getComputedStyle(bl).opacity || '0');
+        const vis = getTreeVisibility(bl);
+        const op = vis.displayVisible ? vis.opacity : 0;
         if (op > bestOp) {
           bestOp = op;
           bestLayer = bl;
         }
       }
-      if (bestLayer) activeScope = bestLayer;
-      activeBeatVisible = bestOp > 0.05;
+      if (bestLayer && bestOp > 0.05) {
+        activeScope = bestLayer;
+        activeBeatVisible = true;
+      } else {
+        activeScope = null;
+        activeBeatVisible = false;
+      }
     }
     const readEl = (sel, scope = document) => {
-      const el = scope.querySelector(sel) || document.querySelector(sel);
+      if (!scope || typeof scope.querySelector !== 'function') return null;
+      const el = scope.querySelector(sel);
       if (!el) return null;
       const r = el.getBoundingClientRect();
       const cs = getComputedStyle(el);
-      const visible = cs.display !== 'none' && cs.visibility !== 'hidden';
-      const opacity = parseFloat(cs.opacity || '1');
+      const treeVis = getTreeVisibility(el);
       return {
         x: r.left,
         y: r.top,
@@ -855,8 +958,8 @@ function buildDomProbeExpression() {
         clientHeight: el.clientHeight || r.height,
         overflowX: cs.overflowX || '',
         overflowY: cs.overflowY || '',
-        opacity: Number.isFinite(opacity) ? opacity : 1,
-        visible,
+        opacity: treeVis.opacity,
+        visible: treeVis.visible,
         present: true,
       };
     };
@@ -867,21 +970,12 @@ function buildDomProbeExpression() {
     if (camEl) {
       const m = getComputedStyle(camEl).transform;
       if (m && m !== 'none') {
-        const nums = m.replace(/^matrix3d\(|^matrix\(|\)$/g, '').split(',').map(Number);
+        const nums = m.replace(/^matrix3d\\(|^matrix\\(|\\)$/g, '').split(',').map(Number);
         if (nums.length >= 4 && Number.isFinite(nums[0]) && Number.isFinite(nums[1])) {
           cameraZoom = Number(Math.hypot(nums[0], nums[1]).toFixed(3)) || 1;
         }
       }
     }
-    const isTreeVisible = (node) => {
-      let cur = node;
-      while (cur && cur.nodeType === 1) {
-        const s = getComputedStyle(cur);
-        if (s.display === 'none' || s.visibility === 'hidden' || parseFloat(s.opacity || '1') <= 0.02) return false;
-        cur = cur.parentElement;
-      }
-      return true;
-    };
     const canvases = Array.from(document.querySelectorAll('canvas')).map((c, idx) => {
       const r = c.getBoundingClientRect();
       const visible = isTreeVisible(c);
@@ -949,7 +1043,7 @@ function buildDomProbeExpression() {
         heroTitle: readEl('#hero-title, .hero-title', activeScope),
         uiShell: readEl('#ui-shell, .ui-shell', activeScope),
         ctaBtn: readEl('[data-role="cta-btn"], #cta-btn', activeScope),
-        calloutPill: readEl('#callout-pill', activeScope),
+        calloutPill: readEl('#callout-pill, [data-role="callout-pill"]', activeScope),
         captionPill: readEl('#caption-pill', document),
         cursorAnchorPin: readEl('#cursor-anchor-pin', document),
         clickRipple: readEl('#click-ripple', document),
@@ -958,6 +1052,19 @@ function buildDomProbeExpression() {
       canvases,
     };
   })()`;
+}
+
+function formatCdpExceptionDetails(exceptionDetails) {
+  if (!exceptionDetails || typeof exceptionDetails !== 'object') return '';
+  const desc = exceptionDetails.exception?.description
+    || exceptionDetails.exception?.value
+    || exceptionDetails.text
+    || 'Uncaught runtime exception';
+  const firstLine = String(desc).split(/\r?\n/)[0].trim();
+  const loc = Number.isInteger(exceptionDetails.lineNumber)
+    ? ` (line ${exceptionDetails.lineNumber + 1}${Number.isInteger(exceptionDetails.columnNumber) ? `:${exceptionDetails.columnNumber + 1}` : ''})`
+    : '';
+  return `${firstLine}${loc}`;
 }
 
 /**
@@ -994,8 +1101,6 @@ export async function inspectVideoKeyframes(htmlPath, rawOptions = {}) {
     };
   }
 
-  const rawHtml = fs.readFileSync(absHtml, 'utf8');
-  const dims = inferHtmlDimensions(rawHtml, opts.format, opts.width, opts.height);
   const times = Array.from(
     new Set(
       (Array.isArray(opts.timestampsSec) && opts.timestampsSec.length ? opts.timestampsSec : [0, 0.75, 1.5, 2.5, 3.5])
@@ -1004,18 +1109,23 @@ export async function inspectVideoKeyframes(htmlPath, rawOptions = {}) {
   ).sort((a, b) => a - b);
 
   const timeoutMs = Math.max(4000, Number(opts.timeoutMs) || 15000);
+  const cmdTimeoutMs = timeoutMs;
   const savePngs = opts.savePngs !== undefined ? Boolean(opts.savePngs) : Boolean(opts.outDir);
   const resolvedOutDir = savePngs
     ? path.resolve(opts.outDir || path.join(path.dirname(absHtml), 'qa-keyframes'))
     : '';
-  if (resolvedOutDir) fs.mkdirSync(resolvedOutDir, { recursive: true });
 
   const targetUrl = pathToFileURL(absHtml).href;
-  const tmpProfile = fs.mkdtempSync(path.join(os.tmpdir(), 'pvs-cdp-qa-'));
+  let tmpProfile = '';
   let proc = null;
   let ws = null;
 
   try {
+    const rawHtml = fs.readFileSync(absHtml, 'utf8');
+    const dims = inferHtmlDimensions(rawHtml, opts.format, opts.width, opts.height);
+    if (resolvedOutDir) fs.mkdirSync(resolvedOutDir, { recursive: true });
+    tmpProfile = fs.mkdtempSync(path.join(os.tmpdir(), 'pvs-cdp-qa-'));
+
     proc = spawn(
       browserExe,
       buildCdpChromiumArgs({
@@ -1042,7 +1152,7 @@ export async function inspectVideoKeyframes(htmlPath, rawOptions = {}) {
         settled = true;
         cleanupProc();
         rejectUrl(new Error('devtools_listen_timeout'));
-      }, Math.min(7000, timeoutMs));
+      }, Math.min(10000, timeoutMs));
       const onData = (chunk) => {
         if (settled) return;
         buf += chunk.toString('utf8');
@@ -1087,9 +1197,9 @@ export async function inspectVideoKeyframes(htmlPath, rawOptions = {}) {
     }
     if (!pageTarget) {
       return {
-        ok: true,
-        skipped: true,
-        reason: 'no_page_target',
+        ok: false,
+        skipped: false,
+        error: 'no_page_target',
         htmlPath: absHtml,
         frames: [],
         uniqueFrames: [],
@@ -1100,20 +1210,20 @@ export async function inspectVideoKeyframes(htmlPath, rawOptions = {}) {
 
     ws = new globalThis.WebSocket(pageTarget.webSocketDebuggerUrl);
     await new Promise((res, rej) => {
-      const t = setTimeout(() => rej(new Error('ws_open_timeout')), 4000);
+      const t = setTimeout(() => rej(new Error('ws_open_timeout')), Math.min(10000, timeoutMs));
       ws.addEventListener('open', () => { clearTimeout(t); res(); }, { once: true });
       ws.addEventListener('error', (e) => { clearTimeout(t); rej(e?.error || new Error('ws_error')); }, { once: true });
     });
 
     let seq = 1;
-    await sendCdpCommand(ws, seq++, 'Page.enable');
-    await sendCdpCommand(ws, seq++, 'Runtime.enable');
+    await sendCdpCommand(ws, seq++, 'Page.enable', {}, cmdTimeoutMs);
+    await sendCdpCommand(ws, seq++, 'Runtime.enable', {}, cmdTimeoutMs);
     await sendCdpCommand(ws, seq++, 'Emulation.setDeviceMetricsOverride', {
       width: dims.width,
       height: dims.height,
       deviceScaleFactor: 1,
       mobile: false,
-    });
+    }, cmdTimeoutMs);
 
     const loadDeadline = Date.now() + Math.min(4000, timeoutMs);
     while (Date.now() <= loadDeadline) {
@@ -1121,16 +1231,19 @@ export async function inspectVideoKeyframes(htmlPath, rawOptions = {}) {
         const ready = await sendCdpCommand(ws, seq++, 'Runtime.evaluate', {
           returnByValue: true,
           expression: `document.readyState === 'complete'`,
-        });
+        }, cmdTimeoutMs);
         if (ready?.result?.value === true) break;
-      } catch {}
+      } catch (err) {
+        if (ws.readyState !== 1 || proc.exitCode !== null || proc.signalCode !== null) throw err;
+      }
       await new Promise((r) => setTimeout(r, 80));
     }
 
     const rawFrames = [];
     for (let i = 0; i < times.length; i++) {
       const t = times[i];
-      await sendCdpCommand(ws, seq++, 'Runtime.evaluate', {
+      const runtimeFindings = [];
+      const seekRes = await sendCdpCommand(ws, seq++, 'Runtime.evaluate', {
         awaitPromise: true,
         returnByValue: true,
         expression: `(async () => {
@@ -1146,19 +1259,38 @@ export async function inspectVideoKeyframes(htmlPath, rawOptions = {}) {
           await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
           return true;
         })()`,
-      });
+      }, cmdTimeoutMs);
+      if (seekRes?.exceptionDetails) {
+        runtimeFindings.push({
+          severity: 'high',
+          ruleId: 'runtime-seek-exception',
+          message: `Uncaught JS exception while seeking to t=${t}s: ${formatCdpExceptionDetails(seekRes.exceptionDetails)}`,
+        });
+      }
 
       const probeRes = await sendCdpCommand(ws, seq++, 'Runtime.evaluate', {
         returnByValue: true,
         expression: buildDomProbeExpression(),
-      });
-      const domSnap = probeRes?.result?.value || { width: dims.width, height: dims.height, elements: {}, canvases: [] };
+      }, cmdTimeoutMs);
+      if (probeRes?.exceptionDetails) {
+        runtimeFindings.push({
+          severity: 'high',
+          ruleId: 'dom-probe-exception',
+          message: `Uncaught JS exception in DOM probe at t=${t}s: ${formatCdpExceptionDetails(probeRes.exceptionDetails)}`,
+        });
+      }
+      const domSnap = (probeRes?.result?.value && typeof probeRes.result.value === 'object')
+        ? probeRes.result.value
+        : { width: dims.width, height: dims.height, expectVisibleStage: true, elements: {}, canvases: [] };
       const domEval = evaluateStageDomMetrics(
         { ...domSnap, t, format: dims.format, width: dims.width, height: dims.height },
         { maxDriftPx: opts.maxDriftPx, t }
       );
+      if (runtimeFindings.length > 0) {
+        domEval.findings.unshift(...runtimeFindings);
+      }
 
-      const shotRes = await sendCdpCommand(ws, seq++, 'Page.captureScreenshot', { format: 'png' });
+      const shotRes = await sendCdpCommand(ws, seq++, 'Page.captureScreenshot', { format: 'png' }, cmdTimeoutMs);
       const pngBuffer = Buffer.from(String(shotRes?.data || ''), 'base64');
       const pngCheck = analyzePngFrameIntegrity(pngBuffer);
       if (!pngCheck.ok) {
@@ -1209,9 +1341,9 @@ export async function inspectVideoKeyframes(htmlPath, rawOptions = {}) {
     };
   } catch (err) {
     return {
-      ok: true,
-      skipped: true,
-      reason: err?.message || 'cdp_probe_error',
+      ok: false,
+      skipped: false,
+      error: err?.message || 'cdp_probe_error',
       htmlPath: absHtml,
       frames: [],
       uniqueFrames: [],
@@ -1222,7 +1354,7 @@ export async function inspectVideoKeyframes(htmlPath, rawOptions = {}) {
     if (ws && ws.readyState === 1) {
       try {
         await Promise.race([
-          sendCdpCommand(ws, 9999, 'Browser.close'),
+          sendCdpCommand(ws, 9999, 'Browser.close', {}, 300),
           new Promise((r) => setTimeout(r, 300)),
         ]);
       } catch {}
@@ -1260,7 +1392,9 @@ export async function inspectVideoKeyframes(htmlPath, rawOptions = {}) {
         } catch {}
       }
     }
-    try { fs.rmSync(tmpProfile, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 }); } catch {}
+    if (tmpProfile) {
+      try { fs.rmSync(tmpProfile, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 }); } catch {}
+    }
   }
 }
 
@@ -1466,7 +1600,11 @@ if (isMainEntry()) {
     console.log(JSON.stringify(payload, null, 2));
   } else {
     console.log(
-      `🔍 [Keyframe QA] ${cleanInspection.skipped ? `skipped (${cleanInspection.reason})` : `unique=${cleanInspection.uniqueCount}/${cleanInspection.totalFrames}, findings=${cleanInspection.findings.length}, ok=${cleanInspection.ok}`}`
+      `🔍 [Keyframe QA] ${cleanInspection.skipped
+        ? `skipped (${cleanInspection.reason})`
+        : (cleanInspection.error
+          ? `error (${cleanInspection.error}), ok=${cleanInspection.ok}`
+          : `unique=${cleanInspection.uniqueCount}/${cleanInspection.totalFrames}, findings=${cleanInspection.findings.length}, ok=${cleanInspection.ok}`)}`
     );
     for (const f of cleanInspection.findings) {
       console.log(`  - [${String(f.severity).toUpperCase()} · ${f.ruleId}] t=${f.t ?? 0}s — ${f.message}`);

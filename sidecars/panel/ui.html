@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-Ejp4o590v6ki/h4TDgXMrOkch1YVSkEHfpDDmUlRgx0='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-EVT32AJ3AvdtmoXabBaIeivxh82DwnZ1y5PMZGXhYiE='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='5' fill='%230e1014' stroke='%232a2d35' stroke-width='1.8'/%3E%3Cpath d='M5.5 16h5M21.5 16h5' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M16 9l6.5 7-6.5 7-6.5-7z' fill='%23181215' stroke='%23f04848' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 12.8l2.8 3.2-2.8 3.2-2.8-3.2z' fill='%23f04848'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23f3f4f6'/%3E%3C/svg%3E" />
@@ -17782,8 +17782,8 @@
             </div>
           </div>
           <div class="composer-quick-files" id="composerQuickFilesRow">
-            <button type="button" class="composer-quick-file-btn" data-action="applyComposerChip" data-prompt="@README.md " title="Вставить @README.md в поле ввода">@README.md</button>
-            <button type="button" class="composer-quick-file-btn" data-action="applyComposerChip" data-prompt="@package.json " title="Вставить @package.json в поле ввода">@package.json</button>
+            <button type="button" class="composer-quick-file-btn" data-action="insertRagSourceRef" data-source="@README.md" title="Вставить @README.md в поле ввода">@README.md</button>
+            <button type="button" class="composer-quick-file-btn" data-action="insertRagSourceRef" data-source="@package.json" title="Вставить @package.json в поле ввода">@package.json</button>
             <button type="button" class="composer-quick-file-btn" data-action="applyComposerChip" data-prompt="Покажи последние изменённые файлы (git status) и проверь дифф" title="Быстрая проверка git status и диффа">git diff</button>
           </div>
         </div>
@@ -22182,6 +22182,36 @@
       return _workspaceSwitchSeq;
     }
 
+    function scheduleAutoWorkspaceRefresh() {
+      if (_sidecarWsRefreshTimer) {
+        clearTimeout(_sidecarWsRefreshTimer);
+        _sidecarWsRefreshTimer = null;
+      }
+      _sidecarWsRefreshTimer = setTimeout(function () {
+        _sidecarWsRefreshTimer = null;
+        if (_selectedWorkspaceMode !== '__auto__') return;
+        const switchSeq = bumpPanelWorkspaceEpoch();
+        if (typeof resetWorkspaceScopedClientState === 'function') {
+          resetWorkspaceScopedClientState();
+        }
+        if (typeof refreshAll === 'function') {
+          Promise.resolve(refreshAll({ silent: true })).then(function () {
+            if (switchSeq !== getPanelWorkspaceEpoch()) return;
+            if (typeof loadSmartComposerContext === 'function') loadSmartComposerContext();
+            const activeFullTab = (typeof document !== 'undefined' && document && document.body)
+              ? (document.body.getAttribute('data-full-tab') || 'cockpit')
+              : 'cockpit';
+            if (activeFullTab === 'memory' && typeof loadProjectInstincts === 'function') {
+              loadProjectInstincts({ silent: true });
+            }
+            if (activeFullTab === 'bugs' && typeof refreshGatesStatus === 'function') {
+              refreshGatesStatus({ silent: true });
+            }
+          });
+        }
+      }, 25);
+    }
+
     function ensureSidecarWorkspaceSubscription() {
       if (_sidecarWsSubscribed) return;
       if (window.sidecar && typeof window.sidecar.onWorkspaceChange === 'function') {
@@ -22194,20 +22224,7 @@
             _cachedSidecarOpenWorkspaces = nextList;
             _lastOpenWorkspacesPollAt = Date.now();
             if (prevSig !== nextSig && _selectedWorkspaceMode === '__auto__' && typeof lastPayloadCache !== 'undefined' && lastPayloadCache) {
-              if (_sidecarWsRefreshTimer) clearTimeout(_sidecarWsRefreshTimer);
-              _sidecarWsRefreshTimer = setTimeout(function () {
-                _sidecarWsRefreshTimer = null;
-                const switchSeq = bumpPanelWorkspaceEpoch();
-                if (typeof resetWorkspaceScopedClientState === 'function') {
-                  resetWorkspaceScopedClientState();
-                }
-                if (typeof refreshAll === 'function') {
-                  Promise.resolve(refreshAll({ silent: true })).then(function () {
-                    if (switchSeq !== getPanelWorkspaceEpoch()) return;
-                    if (typeof loadSmartComposerContext === 'function') loadSmartComposerContext();
-                  });
-                }
-              }, 25);
+              scheduleAutoWorkspaceRefresh();
             }
           });
           _sidecarWsSubscribed = true;
@@ -22259,13 +22276,7 @@
                 _cachedSidecarOpenWorkspaces = nextList;
                 _lastOpenWorkspacesPollAt = Date.now();
                 if (prevSig !== nextSig && _selectedWorkspaceMode === '__auto__' && typeof lastPayloadCache !== 'undefined' && lastPayloadCache) {
-                  if (_sidecarWsRefreshTimer) clearTimeout(_sidecarWsRefreshTimer);
-                  _sidecarWsRefreshTimer = setTimeout(function () {
-                    _sidecarWsRefreshTimer = null;
-                    if (typeof refreshAll === 'function') {
-                      void refreshAll({ silent: true });
-                    }
-                  }, 25);
+                  scheduleAutoWorkspaceRefresh();
                 }
               });
             }
@@ -22481,6 +22492,10 @@
     }
 
     async function selectPanelWorkspace(nextVal) {
+      if (_sidecarWsRefreshTimer) {
+        clearTimeout(_sidecarWsRefreshTimer);
+        _sidecarWsRefreshTimer = null;
+      }
       const switchSeq = bumpPanelWorkspaceEpoch();
       const clean = String(nextVal || '').trim() || '__auto__';
       _selectedWorkspaceMode = clean;
@@ -22512,17 +22527,39 @@
       if (typeof _inFlightPanelSections !== 'undefined' && _inFlightPanelSections) {
         _inFlightPanelSections.clear();
       }
+      if (typeof _pendingBlockRenders !== 'undefined' && _pendingBlockRenders && typeof _pendingBlockRenders === 'object') {
+        const pendingIds = Object.keys(_pendingBlockRenders);
+        for (let i = 0; i < pendingIds.length; i++) {
+          delete _pendingBlockRenders[pendingIds[i]];
+        }
+      }
       if (typeof lastPayloadCache !== 'undefined' && lastPayloadCache && typeof lastPayloadCache === 'object') {
         const wsScopedKeys = [
           'pitfalls', 'victoryRecipes', 'federatedPeers', 'knowledgeStats',
           'checkpoints', 'turnCheckpoints', 'shadowWorktrees', 'sentinel',
-          'wiretapFaults', 'guardPulse', 'bayesian', 'circuitBreaker', 'compaction'
+          'wiretapFaults', 'guardPulse', 'bayesian', 'circuitBreaker', 'compaction',
+          'skills', 'projectDetection'
         ];
         for (let i = 0; i < wsScopedKeys.length; i++) {
           delete lastPayloadCache[wsScopedKeys[i]];
         }
       }
+      if (typeof discoveredSkills !== 'undefined') discoveredSkills = [];
+      if (typeof detectedProjectInfo !== 'undefined') detectedProjectInfo = null;
+      if (typeof _lastSkillsDomSig !== 'undefined') _lastSkillsDomSig = '';
       telemetryLastSig = '';
+      const skillsContainerEl = document.getElementById('skillsContainer');
+      if (skillsContainerEl) {
+        skillsContainerEl.innerHTML = '';
+      }
+      const skillsSummaryEl = document.getElementById('skillsSummaryLabel');
+      if (skillsSummaryEl) {
+        skillsSummaryEl.textContent = '';
+      }
+      const topSkillsCntEl = document.getElementById('settingsTopCountSkills');
+      if (topSkillsCntEl) {
+        topSkillsCntEl.textContent = '';
+      }
       if (typeof resetWorkspaceTelemetryCaches === 'function') resetWorkspaceTelemetryCaches();
       if (typeof resetSentinelTransientState === 'function') resetSentinelTransientState();
       if (typeof resetGuardDockTransientState === 'function') resetGuardDockTransientState();
@@ -22592,6 +22629,29 @@
     }
 
     const nativeFetch = window.fetch.bind(window);
+    const SIDECAR_TOKEN_SESSION_KEY = 'ag_tunnel_sidecar_token_v1';
+    function readSessionSidecarToken() {
+      try {
+        const st = (typeof window !== 'undefined' && window && window.sessionStorage)
+          || (typeof sessionStorage !== 'undefined' ? sessionStorage : null);
+        if (!st || typeof st.getItem !== 'function') return '';
+        const saved = st.getItem(SIDECAR_TOKEN_SESSION_KEY);
+        return typeof saved === 'string' ? saved.trim() : '';
+      } catch {
+        return '';
+      }
+    }
+    function persistSessionSidecarToken(tok) {
+      const clean = typeof tok === 'string' ? tok.trim() : '';
+      if (!clean) return;
+      try {
+        const st = (typeof window !== 'undefined' && window && window.sessionStorage)
+          || (typeof sessionStorage !== 'undefined' ? sessionStorage : null);
+        if (st && typeof st.setItem === 'function') {
+          st.setItem(SIDECAR_TOKEN_SESSION_KEY, clean);
+        }
+      } catch {}
+    }
     let _exchangedSidecarToken = '';
     let _initialQueryToken = '';
     const _initialAuthCode = (function () {
@@ -22599,6 +22659,9 @@
         const sp = new URLSearchParams(window.location.search);
         const code = (sp.get('authCode') || '').trim();
         _initialQueryToken = (sp.get('token') || sp.get('sidecarToken') || '').trim();
+        if (_initialQueryToken) {
+          persistSessionSidecarToken(_initialQueryToken);
+        }
         const hasSensitiveQueryParam = Boolean(code || sp.has('token') || sp.has('sidecarToken'));
         if (hasSensitiveQueryParam && window.history && typeof window.history.replaceState === 'function') {
           sp.delete('authCode');
@@ -22621,9 +22684,14 @@
           || _initialQueryToken
           || sp.get('token')
           || sp.get('sidecarToken')
+          || readSessionSidecarToken()
           || '';
       } catch {
-        return (window.sidecar && window.sidecar.token) || _exchangedSidecarToken || _initialQueryToken || '';
+        return (window.sidecar && window.sidecar.token)
+          || _exchangedSidecarToken
+          || _initialQueryToken
+          || readSessionSidecarToken()
+          || '';
       }
     }
     let _authCodeExchangePromise = null;
@@ -22639,6 +22707,7 @@
           .then(function (d) {
             if (d && d.ok && typeof d.token === 'string' && d.token) {
               _exchangedSidecarToken = d.token;
+              persistSessionSidecarToken(d.token);
             }
             return _exchangedSidecarToken;
           })

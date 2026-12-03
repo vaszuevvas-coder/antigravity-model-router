@@ -67,11 +67,63 @@ def parse_int_arg(raw, default, min_val=None, max_val=None):
     return val
 
 
+def parse_companion_rules(raw):
+    if raw is None or raw == "":
+        return []
+    parsed = raw
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return []
+        try:
+            parsed = json.loads(text)
+        except (TypeError, ValueError):
+            return []
+    if isinstance(parsed, dict):
+        parsed = [parsed]
+    if not isinstance(parsed, list):
+        return []
+    rules = []
+    for item in parsed:
+        if not isinstance(item, dict):
+            continue
+        prefix = str(item.get("prefix") or "").strip().replace("\\", "/").lstrip("./")
+        raw_allowed = item.get("allowed")
+        if isinstance(raw_allowed, str):
+            allowed_list = [raw_allowed]
+        elif isinstance(raw_allowed, (list, tuple, set)):
+            allowed_list = list(raw_allowed)
+        else:
+            allowed_list = []
+        allowed = []
+        seen_allowed = set()
+        for cand in allowed_list:
+            rel = str(cand or "").strip().replace("\\", "/").lstrip("./")
+            if not rel:
+                continue
+            key = rel.lower()
+            if key not in seen_allowed:
+                seen_allowed.add(key)
+                allowed.append(rel)
+        if not prefix or not allowed:
+            continue
+        rules.append(
+            {
+                "prefix": prefix,
+                "allowed": allowed,
+                "build_cmd": str(item.get("build_cmd") or "").strip(),
+                "check_cmd": str(item.get("check_cmd") or "").strip(),
+            }
+        )
+    return rules
+
+
 target_dir = args.get("target_dir") or (WORKSPACES[0] if WORKSPACES else os.getcwd())
 ledger_path = args.get("ledger_path") or ""
 priorities = normalize_str_list(args.get("priorities"), default=["P1", "P2"], upper=True)
 include_prefixes = normalize_str_list(args.get("include"))
 exclude_prefixes = normalize_str_list(args.get("exclude"))
+companion_rules = parse_companion_rules(args.get("companion_rules"))
 max_bugs_per_wave = parse_int_arg(args.get("max_bugs_per_wave"), 5, min_val=1, max_val=15)
 max_files_per_wave = parse_int_arg(args.get("max_files_per_wave"), 3, min_val=1, max_val=6)
 max_waves = parse_int_arg(args.get("max_waves"), 5, min_val=1, max_val=40)
@@ -321,9 +373,60 @@ CRITIC_SCHEMA = {
 }
 
 
-def build_fixer_prompt(wave, lease_token):
+def match_companion_rules(raw_files, rules=None):
+    active_rules = companion_rules if rules is None else (rules or [])
+    if not active_rules:
+        return []
+    norm_keys = [
+        str(p or "").strip().replace("\\", "/").lstrip("./").lower()
+        for p in (raw_files or [])
+        if str(p or "").strip()
+    ]
+    matched = []
+    for rule in active_rules:
+        pref = str(rule.get("prefix") or "").strip().replace("\\", "/").lstrip("./").lower()
+        if pref and any(k.startswith(pref) for k in norm_keys):
+            matched.append(rule)
+    return matched
+
+
+def expand_wave_allowed_files(raw_files, rules=None):
+    out = []
+    seen = set()
+    for raw in raw_files or []:
+        rel = str(raw or "").strip().replace("\\", "/").lstrip("./")
+        if not rel:
+            continue
+        key = rel.lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(rel)
+    for rule in match_companion_rules(out, rules):
+        for comp in rule.get("allowed") or []:
+            rel = str(comp or "").strip().replace("\\", "/").lstrip("./")
+            if not rel:
+                continue
+            key = rel.lower()
+            if key not in seen:
+                seen.add(key)
+                out.append(rel)
+    return out
+
+
+def build_fixer_prompt(wave, lease_token, allowed_files=None, rules=None):
+    active_rules = companion_rules if rules is None else (rules or [])
+    base_files = [f.get("relPath") for f in (wave.get("files") or [])]
+    effective_allowed = expand_wave_allowed_files(
+        allowed_files if allowed_files is not None else base_files,
+        active_rules,
+    )
+    matched_rules = match_companion_rules(effective_allowed, active_rules)
+    listed_paths = set()
     file_lines = []
     for f in wave.get("files") or []:
+        rel = str(f.get("relPath") or "").strip().replace("\\", "/").lstrip("./")
+        if rel:
+            listed_paths.add(rel.lower())
         imps = ", ".join((f.get("imports") or [])[:10]) or "none"
         callers = ", ".join((f.get("importers") or [])[:10]) or "none"
         file_lines.append(
@@ -331,6 +434,14 @@ def build_fixer_prompt(wave, lease_token):
             f"  imports: {imps}\n"
             f"  callers: {callers}"
         )
+    for rule in matched_rules:
+        for comp in rule.get("allowed") or []:
+            key = comp.lower()
+            if key not in listed_paths:
+                listed_paths.add(key)
+                file_lines.append(
+                    f"- {comp} (generated companion artifact — auto-allowed for `{rule['prefix']}*` waves)"
+                )
 
     finding_lines = []
     for item in wave.get("findings") or []:
@@ -342,6 +453,22 @@ def build_fixer_prompt(wave, lease_token):
             f"  Fix hint: {item.get('fixHint', '')}\n"
             f"  Evidence: {item.get('evidence', '')}"
         )
+
+    companion_rule_block = ""
+    if matched_rules:
+        sync_notes = []
+        for rule in matched_rules:
+            allowed_str = ", ".join(f"`{p}`" for p in rule.get("allowed") or [])
+            cmd_parts = []
+            if rule.get("build_cmd"):
+                cmd_parts.append(f"run `{rule['build_cmd']}`")
+            if rule.get("check_cmd"):
+                cmd_parts.append(f"verify `{rule['check_cmd']}` passes")
+            cmd_clause = " and ".join(cmd_parts) if cmd_parts else f"keep {allowed_str} synchronized"
+            sync_notes.append(
+                f"After ANY edit under `{rule['prefix']}`, {cmd_clause} ({allowed_str} already included in allowedFiles/lease)."
+            )
+        companion_rule_block = "\n8. GENERATED ARTIFACT SYNC: " + " ".join(sync_notes)
 
     return f"""[WAVE_LEASE:{lease_token}]
 Autonomous Fix Wave `{wave['waveId']}` (subsystem: `{wave.get('subsystem', '')}`) in `{target_dir}`.
@@ -362,10 +489,10 @@ STRICT ENGINEERING RULES (NON-NEGOTIABLE):
 4. NEVER delete existing tests, weaken existing assertions, or add `.skip`/`.todo`. Automated diff-tampering guards will reject the wave.
 5. NEVER edit files outside the allowed target files and `tests/**`.
 6. NEVER call `process.chdir()` inside tests — always pass explicit `path.resolve(...)` / absolute paths so parallel `node --test` runs never corrupt shared CWD state.
-7. Run the relevant `node --test <testfile>` command(s) before calling `finish`, and return exact JSON matching the required schema."""
+7. Run the relevant `node --test <testfile>` command(s) before calling `finish`, and return exact JSON matching the required schema.{companion_rule_block}"""
 
 
-def build_revision_prompt(wave, lease_token, layer3_issues, critic_res):
+def build_revision_prompt(wave, lease_token, layer3_issues, critic_res, allowed_files=None, rules=None):
     blocks = []
     if layer3_issues:
         blocks.append("DETERMINISTIC LAYER-3 FAILURES:\n" + "\n".join(f"- {x}" for x in layer3_issues))
@@ -380,12 +507,23 @@ def build_revision_prompt(wave, lease_token, layer3_issues, critic_res):
                     f"- [{chk.get('id')}] root_cause_fixed={chk.get('root_cause_fixed')}, "
                     f"test_proves_fix={chk.get('test_proves_fix')}: {chk.get('note', '')}"
                 )
+    sync_note = ""
+    matched_rules = match_companion_rules(allowed_files, rules)
+    if matched_rules:
+        parts = []
+        for rule in matched_rules:
+            cmds = [f"`{c}`" for c in (rule.get("build_cmd"), rule.get("check_cmd")) if c]
+            allowed_str = ", ".join(f"`{p}`" for p in rule.get("allowed") or [])
+            if cmds:
+                parts.append(f"if you edited `{rule['prefix']}*`, re-run {' and '.join(cmds)} so {allowed_str} stays in sync")
+        if parts:
+            sync_note = " " + "; ".join(parts) + "."
     return f"""[WAVE_LEASE:{lease_token}]
 Wave `{wave['waveId']}` FAILED verification/critic review. You have ONE repair turn to fix every issue below cleanly:
 
 {chr(10).join(blocks)}
 
-Repair the root cause and tests surgically without weakening any existing assertions or touching out-of-scope files. Re-run targeted `node --test` checks, then call `finish` with updated JSON."""
+Repair the root cause and tests surgically without weakening any existing assertions or touching out-of-scope files.{sync_note} Re-run targeted `node --test` checks, then call `finish` with updated JSON."""
 
 
 def build_critic_prompt(wave, fixer_res, diff_text, test_report):
@@ -482,7 +620,7 @@ for wave_num in range(1, max_waves + 1):
     wave_id = f"wave-{wave_num:02d}-{wave.get('subsystem', 'root')}"
     wave["waveId"] = wave_id
     finding_ids = [f["id"] for f in (wave.get("findings") or [])]
-    allowed_files = [f["relPath"] for f in (wave.get("files") or [])]
+    allowed_files = expand_wave_allowed_files([f["relPath"] for f in (wave.get("files") or [])])
     for fid in finding_ids:
         attempted_ids.add(fid)
 
@@ -523,11 +661,11 @@ for wave_num in range(1, max_waves + 1):
 
         for attempt in range(max_retries_per_wave + 1):
             if attempt == 0:
-                fixer_res = await fixer(build_fixer_prompt(wave, lease_token), FIX_SCHEMA)
+                fixer_res = await fixer(build_fixer_prompt(wave, lease_token, allowed_files), FIX_SCHEMA)
             else:
                 log(f"{wave_id}: running bounded repair turn {attempt}/{max_retries_per_wave}")
                 fixer_res = await fixer(
-                    build_revision_prompt(wave, lease_token, failure_reasons, critic_res),
+                    build_revision_prompt(wave, lease_token, failure_reasons, critic_res, allowed_files),
                     FIX_SCHEMA,
                 )
 

@@ -980,6 +980,9 @@ export function generateMotionScaffoldHtml({
   brollSrc = '',
   focusRect = null,
   compare = null,
+  chartData = null,
+  popups = null,
+  annotations = null,
   transitionType = 'cross-scale',
   cameraDrift = true,
   calloutLabel = '',
@@ -1034,9 +1037,9 @@ export function generateMotionScaffoldHtml({
   };
 
   const uiMarkup = buildArchetypeMarkup(arch, {
-    title: escapeHtml(title),
-    subtitle: escapeHtml(subtitle),
-    visualMetaphor: escapeHtml(visualMetaphor),
+    title,
+    subtitle,
+    visualMetaphor,
     isPortrait,
     cleanCanvas: cleanCanvasFlag,
     windowChrome: Boolean(windowChrome),
@@ -1048,6 +1051,9 @@ export function generateMotionScaffoldHtml({
     brollSrc,
     focusRect,
     compare,
+    chartData,
+    popups,
+    annotations,
     showCursor: cursorEnabled,
   });
 
@@ -1393,7 +1399,6 @@ ${dataSfxTags}
       const calloutPillEl = document.getElementById('callout-pill');
       const calloutLineEl = document.getElementById('callout-line');
       const captionEl = document.getElementById('caption-pill');
-      const _prevCam = { t: -1, tx: 0, ty: 0, z: 1 };
 
       const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
       const lerp = (a, b, t) => a + (b - a) * t;
@@ -1433,33 +1438,50 @@ ${getExtraArchetypeRuntimeJs()}
         return { x: sx * z + tx, y: sy * z + ty };
       }
 
-      function applyCamera(zoom, rx, ry, txOverride, tyOverride) {
+      function evaluateCameraPoseAt(sec) {
+        const clampedSec = clamp(Number(sec) || 0, 0, CFG.durationSec);
+        const normT = CFG.durationSec > 0 ? (clampedSec / CFG.durationSec) * 6.0 : 0;
+        const enterP = easeOutCubic(normT / 0.75);
+        const pushIn = easeInOutCubic((normT - 0.95) / 0.85);
+        const pullBack = easeInOutCubic((normT - 4.65) / 0.85);
+        const zoomMax = CFG.isPortrait ? 1.52 : 1.72;
+        const driftDx = CFG.cameraDrift !== false ? Math.sin(normT * 2.1) * 7 : 0;
+        const driftDy = CFG.cameraDrift !== false ? Math.cos(normT * 1.6) * 4 : 0;
+        const driftDz = CFG.cameraDrift !== false ? Math.sin(normT * 1.3) * 0.012 : 0;
+        const activeZoom = Math.max(1.0, lerp(1, zoomMax, pushIn) - (zoomMax - 1) * pullBack + driftDz);
+        const z = clamp(activeZoom, 0.5, 3.0);
+        const rx = lerp(3.2, 0, enterP);
+        const ry = lerp(-2.5, 0, enterP);
+        const tx = clamp(anchorX - targetX * z + driftDx, CFG.width * (1 - z), 0);
+        const ty = clamp(anchorY - targetY * z + driftDy, CFG.height * (1 - z), 0);
+        return { enterP, pushIn, pullBack, activeZoom, z, rx, ry, tx, ty };
+      }
+
+      function applyCamera(zoom, rx, ry, txOverride, tyOverride, realT = 0) {
         const z = clamp(zoom, 0.5, 3.0);
-        let tx = txOverride !== undefined ? txOverride : clamp(anchorX - targetX * z, CFG.width * (1 - z), 0);
-        let ty = tyOverride !== undefined ? tyOverride : clamp(anchorY - targetY * z, CFG.height * (1 - z), 0);
+        const tx = txOverride !== undefined ? txOverride : clamp(anchorX - targetX * z, CFG.width * (1 - z), 0);
+        const ty = tyOverride !== undefined ? tyOverride : clamp(anchorY - targetY * z, CFG.height * (1 - z), 0);
         const tilt = (rx !== 0 || ry !== 0) ? \` perspective(1600px) rotateX(\${rx.toFixed(2)}deg) rotateY(\${ry.toFixed(2)}deg)\` : '';
         cameraEl.style.transform = \`translate3d(\${tx.toFixed(2)}px, \${ty.toFixed(2)}px, 0) scale(\${z.toFixed(4)})\${tilt}\`;
         const dtFrame = 1 / Math.max(12, CFG.fps || 30);
-        if (_prevCam.t >= 0 && Math.abs(_prevCam.t - _prevCam.lastT) > 1e-4) {
-          const dt = Math.max(dtFrame, Math.abs(_prevCam.t - _prevCam.lastT));
-          const vPx = Math.hypot(tx - _prevCam.tx, ty - _prevCam.ty) / dt;
+        const prevSec = Math.max(0, realT - dtFrame);
+        const dt = realT - prevSec;
+        if (dt > 1e-4) {
+          const prevPose = evaluateCameraPoseAt(prevSec);
+          const vPx = Math.hypot(tx - prevPose.tx, ty - prevPose.ty) / dt;
           const blurPx = vPx > 650 ? clamp((vPx - 650) * 0.0035, 0, 5.5) : 0;
           cameraEl.style.filter = blurPx > 0.15 ? \`blur(\${blurPx.toFixed(2)}px)\` : 'none';
         } else {
           cameraEl.style.filter = 'none';
         }
-        _prevCam.lastT = _prevCam.t;
-        _prevCam.tx = tx;
-        _prevCam.ty = ty;
-        _prevCam.z = z;
         return projectStagePointToHud(targetX, targetY, z, tx, ty);
       }
 
       function applyFrameAt(rawSec) {
         const realT = clamp(Number(rawSec) || 0, 0, CFG.durationSec);
         const t = CFG.durationSec > 0 ? (realT / CFG.durationSec) * 6.0 : 0;
-        _prevCam.t = realT;
-        const enterP = easeOutCubic(t / 0.75);
+        const camPose = evaluateCameraPoseAt(realT);
+        const enterP = camPose.enterP;
         const titleP = easeOutCubic((t - 0.12) / 0.55);
         if (shellEl) {
           const tr = CFG.transitionType || 'cross-scale';
@@ -1482,19 +1504,10 @@ ${getExtraArchetypeRuntimeJs()}
           titleEl.style.opacity = clamp(0.25 + 0.75 * titleP, 0, 1).toFixed(3);
         }
 
-        const pushIn = easeInOutCubic((t - 0.95) / 0.85);
-        const pullBack = easeInOutCubic((t - 4.65) / 0.85);
-        const zoomMax = CFG.isPortrait ? 1.52 : 1.72;
-        const driftDx = CFG.cameraDrift !== false ? Math.sin(t * 2.1) * 7 : 0;
-        const driftDy = CFG.cameraDrift !== false ? Math.cos(t * 1.6) * 4 : 0;
-        const driftDz = CFG.cameraDrift !== false ? Math.sin(t * 1.3) * 0.012 : 0;
-        const activeZoom = Math.max(1.0, lerp(1, zoomMax, pushIn) - (zoomMax - 1) * pullBack + driftDz);
-        const rx = lerp(3.2, 0, enterP);
-        const ry = lerp(-2.5, 0, enterP);
-
-        const baseTx = clamp(anchorX - targetX * activeZoom + driftDx, CFG.width * (1 - activeZoom), 0);
-        const baseTy = clamp(anchorY - targetY * activeZoom + driftDy, CFG.height * (1 - activeZoom), 0);
-        const hudPt = applyCamera(activeZoom, rx, ry, baseTx, baseTy);
+        const pushIn = camPose.pushIn;
+        const pullBack = camPose.pullBack;
+        const activeZoom = camPose.activeZoom;
+        const hudPt = applyCamera(activeZoom, camPose.rx, camPose.ry, camPose.tx, camPose.ty, realT);
 
         if (scrimEl) {
           const scrimAmt = clamp(pushIn - pullBack, 0, 1) * 0.85;
@@ -1531,10 +1544,12 @@ ${getExtraArchetypeRuntimeJs()}
         }
 
         if (tourTrackEl) {
+          const maxSteps = Math.max(0, (tourTrackEl.children ? tourTrackEl.children.length : 0) - 1);
           const step1 = easeInOutCubic((t - 1.75) / 0.55);
           const step2 = easeInOutCubic((t - 3.20) / 0.55);
+          const steps = Math.min(maxSteps, step1 + step2);
           const stride = CFG.isPortrait ? 812 : 652;
-          const shiftX = -(step1 + step2) * stride;
+          const shiftX = steps > 0 ? -(steps * stride) : 0;
           tourTrackEl.style.transform = \`translate3d(\${shiftX.toFixed(2)}px, 0, 0)\`;
         }
 
@@ -1625,16 +1640,42 @@ ${getExtraArchetypeRuntimeJs()}
       // Optional GSAP bridge when gsap is loaded, while keeping deterministic offline fallback
       let registered = controller;
       if (window.gsap && typeof window.gsap.timeline === 'function') {
-        const proxy = { t: 0 };
+        let proxyT = 0;
+        let lastProxyRenderT = NaN;
+        const proxy = {
+          get t() {
+            return proxyT;
+          },
+          set t(v) {
+            proxyT = Number(v) || 0;
+            lastProxyRenderT = proxyT;
+            applyFrameAt(proxyT);
+          },
+        };
         const tl = window.gsap.timeline({ paused: true });
-        tl.fromTo(proxy, { t: 0 }, { t: CFG.durationSec, duration: CFG.durationSec, ease: 'none', onUpdate: () => applyFrameAt(proxy.t) }, 0);
+        tl.fromTo(
+          proxy,
+          { t: 0 },
+          {
+            t: CFG.durationSec,
+            duration: CFG.durationSec,
+            ease: 'none',
+            onUpdate: () => {
+              if (lastProxyRenderT !== proxyT) {
+                lastProxyRenderT = proxyT;
+                applyFrameAt(proxyT);
+              }
+            },
+          },
+          0
+        );
         registered = tl;
       }
 
       window.__timelines = window.__timelines || {};
       window.__timelines[CFG.compositionId] = registered;
       window.__seekAsync = async (sec) => {
-        if (typeof registered.seek === 'function') registered.seek(sec);
+        if (typeof registered.seek === 'function') registered.seek(sec, false);
         if (typeof syncBrollVideo === 'function') await syncBrollVideo(sec);
       };
       applyFrameAt(0);
@@ -1687,14 +1728,32 @@ function buildArchetypeMarkup(
     brollSrc = '',
     focusRect = null,
     compare = null,
+    chartData = null,
+    popups = null,
+    annotations = null,
     showCursor = false,
   } = {}
 ) {
+  const safeTitle = escapeHtml(title);
+  const safeSubtitle = escapeHtml(subtitle);
+  const safeVisualMetaphor = escapeHtml(visualMetaphor);
+
   if (EXTRA_ARCHETYPES.includes(arch)) {
+    const hasPopups = Array.isArray(popups) && popups.length > 0;
+    const hasCards = Array.isArray(cards) && cards.length > 0;
+    // scene-archetypes.mjs re-escapes ui-popup-stack fallback entries, so supply raw strings once
+    const effectivePopups = arch === 'ui-popup-stack' && !hasPopups && !hasCards
+      ? [{
+          badge: eyebrow || '',
+          title: String(title ?? ''),
+          meta: String(visualMetaphor ?? '') || String(subtitle ?? ''),
+          accent: true,
+        }]
+      : popups;
     return buildExtraArchetypeMarkup(arch, {
-      title,
-      subtitle,
-      visualMetaphor,
+      title: safeTitle,
+      subtitle: safeSubtitle,
+      visualMetaphor: safeVisualMetaphor,
       cleanCanvas,
       windowChrome,
       eyebrow,
@@ -1705,6 +1764,9 @@ function buildArchetypeMarkup(
       brollSrc,
       focusRect,
       compare,
+      chartData,
+      popups: effectivePopups,
+      annotations,
       showCursor,
     });
   }
@@ -1719,13 +1781,13 @@ function buildArchetypeMarkup(
     const mAfter = metricList[1] || {};
     const beforeLabel = escapeHtml(cmp.beforeLabel || mBefore.label || '');
     const beforeValue = escapeHtml(cmp.beforeValue ?? mBefore.value ?? '');
-    const beforeDesc = escapeHtml(cmp.beforeDesc || '') || visualMetaphor;
+    const beforeDesc = escapeHtml(cmp.beforeDesc || '') || safeVisualMetaphor;
     const afterLabel = escapeHtml(cmp.afterLabel || mAfter.label || '');
     const afterValue = escapeHtml(cmp.afterValue ?? mAfter.value ?? '');
-    const afterDesc = escapeHtml(cmp.afterDesc || '') || subtitle;
+    const afterDesc = escapeHtml(cmp.afterDesc || '') || safeSubtitle;
     return `      <section id="ui-shell" class="ui-shell">
-${topChrome}        <div class="title-mask"><h1 id="hero-title" class="hero-title">${title}</h1></div>
-        ${subtitle ? `<p class="hero-sub">${subtitle}</p>` : ''}
+${topChrome}        <div class="title-mask"><h1 id="hero-title" class="hero-title">${safeTitle}</h1></div>
+        ${safeSubtitle ? `<p class="hero-sub">${safeSubtitle}</p>` : ''}
         <div class="compare-stage">
           <div class="compare-layer compare-before">
             ${beforeLabel ? `<span class="badge-chip">${beforeLabel}</span>` : ''}
@@ -1755,7 +1817,7 @@ ${topChrome}        <div class="title-mask"><h1 id="hero-title" class="hero-titl
               value: escapeHtml(m?.value ?? ''),
               label: escapeHtml(m?.label || ''),
             }))
-          : [{ badge: '', value: title, label: visualMetaphor || subtitle || '' }]);
+          : [{ badge: '', value: safeTitle, label: safeVisualMetaphor || safeSubtitle || '' }]);
     const tourHtml = tourItems
       .map((item, idx) => {
         const kpiId = idx === tourItems.length - 1 ? ' id="kpi-counter"' : '';
@@ -1767,8 +1829,8 @@ ${topChrome}        <div class="title-mask"><h1 id="hero-title" class="hero-titl
       })
       .join('\n');
     return `      <section id="ui-shell" class="ui-shell">
-${topChrome}        <div class="title-mask"><h1 id="hero-title" class="hero-title">${title}</h1></div>
-        ${subtitle ? `<p class="hero-sub">${subtitle}</p>` : ''}
+${topChrome}        <div class="title-mask"><h1 id="hero-title" class="hero-title">${safeTitle}</h1></div>
+        ${safeSubtitle ? `<p class="hero-sub">${safeSubtitle}</p>` : ''}
         <div id="tour-track" class="tour-track">
 ${tourHtml}
         </div>
@@ -1779,15 +1841,15 @@ ${tourHtml}
   const m0 = metricList[0] || cardList[0] || {};
   const primaryBadge = escapeHtml(m0?.eyebrow || m0?.badge || '');
   const primaryVal = escapeHtml(m0?.value ?? '');
-  const primaryLabel = escapeHtml(m0?.label || '') || visualMetaphor || subtitle;
+  const primaryLabel = escapeHtml(m0?.label || '') || safeVisualMetaphor || safeSubtitle;
   const actionCard = cardList[1] || {};
   const actionBadge = escapeHtml(actionCard?.eyebrow || actionCard?.badge || '');
   const actionLabel = escapeHtml(actionCard?.label || '');
-  const safeCta = escapeHtml(ctaLabel || actionCard?.ctaLabel || '') || title;
+  const safeCta = escapeHtml(ctaLabel || actionCard?.ctaLabel || '') || safeTitle;
   return `      <section id="ui-shell" class="ui-shell">
         <div id="spotlight-scrim" class="spotlight-scrim"></div>
-${topChrome}        <div class="title-mask"><h1 id="hero-title" class="hero-title">${title}</h1></div>
-        ${subtitle ? `<p class="hero-sub">${subtitle}</p>` : ''}
+${topChrome}        <div class="title-mask"><h1 id="hero-title" class="hero-title">${safeTitle}</h1></div>
+        ${safeSubtitle ? `<p class="hero-sub">${safeSubtitle}</p>` : ''}
         <div class="card-grid">
           <div class="panel-card">
             ${primaryBadge ? `<span class="badge-chip">${primaryBadge}</span>` : ''}

@@ -748,7 +748,8 @@ const STRICT_TEST_RUNNER_RE = /\b(?:node\s+(?:[^\n;|]*?\s)?--(?:test|check)\b|(?
 const TEST_EXEC_PREFIX_RE = /^(?:(?:cd|pushd|Set-Location|sl)\s+[^;&|\n]+[;&|]+\s*)*(?:node|python3?|tsx|ts-node|npx|bun|deno|vitest|jest|pytest|mocha)\b/i;
 
 export function formatCommandStepLabel(commandLine = '', toolSummary = '', isPost = false) {
-  const cmd = String(commandLine || '').trim();
+  const cmd = redactSecretsInText(String(commandLine || '')).trim();
+  const safeSummary = redactSecretsInText(String(toolSummary || '')).trim();
   const hasTestRunner = STRICT_TEST_RUNNER_RE.test(cmd);
   const isReconCmd = !hasTestRunner && RECON_CMD_RE.test(cmd);
   const isTestCmd = !isReconCmd && hasTestRunner;
@@ -796,7 +797,7 @@ export function formatCommandStepLabel(commandLine = '', toolSummary = '', isPos
     return {
       title: lbl.title,
       postTitle: isPost ? `${sf} выполнен ✓` : lbl.title,
-      fullTitle: `Команда: ${sf}${toolSummary ? ` (${toolSummary})` : ''}`.slice(0, 140),
+      fullTitle: `Команда: ${sf}${safeSummary ? ` (${safeSummary})` : ''}`.slice(0, 140),
       isTestCmd,
       isReconCmd: false,
     };
@@ -810,15 +811,15 @@ export function formatCommandStepLabel(commandLine = '', toolSummary = '', isPos
     return {
       title: lbl.title,
       postTitle: isPost ? 'Проверки пройдены · финализация' : lbl.title,
-      fullTitle: toolSummary ? `${toolSummary} (${runner})` : `Прогон тестов (${runner})`,
+      fullTitle: safeSummary ? `${safeSummary} (${runner})` : `Прогон тестов (${runner})`,
       isTestCmd: true,
       isReconCmd: false,
     };
   }
 
   // 4. Russian/clean toolSummary
-  if (toolSummary) {
-    const lbl = compactTechnicalStepLabel(toolSummary, 30);
+  if (safeSummary) {
+    const lbl = compactTechnicalStepLabel(safeSummary, 30);
     if (lbl.title) {
       return {
         title: lbl.title,
@@ -957,10 +958,11 @@ export function normalizeChecklistSteps(rawSteps = []) {
 
 export function formatMcpToolSubtitle(toolName = '', args = {}) {
   const t = String(toolName || '');
-  const f = args?.filePath || args?.Path || args?.path || '';
+  const rawF = args?.filePath ?? args?.Path ?? args?.path ?? '';
+  const f = typeof rawF === 'string' ? unwrapTranscriptStringArg(rawF) : rawF;
   const shortF = sanitizeFileBasename(f);
-  const rawSummary = String(args?.toolSummary || '').trim();
-  const rawQuery = String(args?.query || args?.prompt || '').trim();
+  const rawSummary = unwrapTranscriptStringArg(args?.toolSummary || '');
+  const rawQuery = unwrapTranscriptStringArg(args?.query || args?.prompt || '');
   const qCompact = rawQuery ? truncateAtCleanBoundary(rawQuery, 18) : '';
 
   if (t === 'update_steps') return 'Обновление чек-листа';
@@ -975,7 +977,8 @@ export function formatMcpToolSubtitle(toolName = '', args = {}) {
   if (t === 'read_file') return shortF ? `Чтение ${shortF}` : 'Чтение файла';
   if (t === 'edit_file' || t === 'write_file') return shortF ? `Правка ${shortF}` : 'Внесение изменений';
   if (t === 'run_command') {
-    return formatCommandStepLabel(args?.CommandLine || args?.command || args?.cmd || '', rawSummary, false).title;
+    const rawCmd = unwrapTranscriptStringArg(args?.CommandLine || args?.command || args?.cmd || '');
+    return formatCommandStepLabel(rawCmd, rawSummary, false).title;
   }
   if (t === 'exit_plan_mode') return 'Фиксация плана работ';
   if (rawSummary) return compactTechnicalStepLabel(rawSummary, 30).title;
@@ -999,7 +1002,9 @@ export const RAM_GPU_TOOL_RE = /(?:ram_search|ram_slice|ram_context_pack|ram_gra
 export const RAM_SAVED_TOKENS_PER_CALL = 650;
 
 export function extractSkillSlugFromPath(rawPath = '') {
-  const clean = String(rawPath || '').replace(/^@file:/i, '').trim();
+  const clean = unwrapTranscriptStringArg(
+    unwrapTranscriptStringArg(rawPath).replace(/^@file:/i, '').trim()
+  );
   if (!clean) return '';
   const m = SKILL_PATH_RE.exec(clean);
   return m && m[1] ? m[1] : '';
@@ -1021,16 +1026,27 @@ function parseTranscriptEntryTs(entry, fallback = 0) {
 }
 
 function unwrapTranscriptStringArg(raw = '') {
-  let s = String(raw ?? '').trim();
+  const s = String(raw ?? '').trim();
   if (!s) return '';
   if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) {
     try {
       const parsed = JSON.parse(s);
       if (typeof parsed === 'string') return parsed.trim();
     } catch {}
+    const inner = s.slice(1, -1);
+    if (!/(?:^|[^\\])"/.test(inner)) {
+      return inner.replace(/\\"/g, '"').trim();
+    }
+    return s;
   }
-  s = s.replace(/^["']+/, '').replace(/["']+$/, '');
-  return s.replace(/\\"/g, '"').trim();
+  if (s.startsWith("'") && s.endsWith("'") && s.length >= 2) {
+    const inner = s.slice(1, -1);
+    if (!/(?:^|[^\\])'/.test(inner)) {
+      return inner.replace(/\\'/g, "'").trim();
+    }
+    return s;
+  }
+  return s;
 }
 
 function extractGenericToolOutputBody(content = '') {
@@ -1137,13 +1153,39 @@ function readBoundedLogHeadAndTail(filePath, maxHeadBytes = 512, maxTailBytes = 
   };
 }
 
+const BG_EXIT_CODE_FOOTER_RE =
+  /^(?:(?:command|process|task|script|job|workflow)\s+)?exit(?:ed)?(?:\s+with)?\s+(?:exit\s+)?(?:code|status)[:=\s]+(\d+)\b/i;
+const BG_ERROR_FOOTER_RE =
+  /^(?:(?:command|process|task|job|workflow)\s+(?:failed|errored|finished\s+with\s+error)\b|(?:status|state)\s*:\s*(?:failed|error|errored)\b)/i;
+const BG_CANCELLED_FOOTER_RE =
+  /^(?:(?:command|process|task|job|workflow)\s+(?:was\s+)?(?:killed|cancelled|canceled|terminated|aborted|stopped)\b|(?:status|state)\s*:\s*(?:killed|cancelled|canceled|terminated|aborted|stopped)\b|(?:killed|terminated)\s+by\s+signal\b)/i;
+const BG_DONE_FOOTER_RE =
+  /^(?:(?:command|process|task|job|workflow)\s+(?:completed|finished|succeeded)\b|(?:status|state)\s*:\s*(?:completed|finished|done)\b)/i;
+const BG_TRAILER_META_RE =
+  /^(?:completed\s+at|finished\s+at|duration|elapsed|timestamp|task\s+logs?)\s*:/i;
+
 function inferBgStatusFromLogTail(tailText = '') {
-  const s = String(tailText || '');
-  if (!s) return '';
-  if (/\bexit(?:ed)?(?:\s+with)?\s+(?:code|status)[:=\s]+0\b/i.test(s)) return 'done';
-  if (/\bexit(?:ed)?(?:\s+with)?\s+(?:code|status)[:=\s]+[1-9]\d*\b/i.test(s)) return 'error';
-  if (/\b(?:killed|cancelled|canceled|terminated|aborted)\b/i.test(s)) return 'cancelled';
-  if (/\b(?:completed|finished)\b/i.test(s)) return 'done';
+  const clean = String(tailText || '').replace(/\x1b(?:\[[0-9;?]*[a-zA-Z]|\][^\x07]*(?:\x07|\x1b\\))/g, '');
+  if (!clean.trim()) return '';
+  const lines = clean
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return '';
+
+  const minIdx = Math.max(0, lines.length - 4);
+  for (let i = lines.length - 1; i >= minIdx; i--) {
+    const line = lines[i];
+    const exitMatch = BG_EXIT_CODE_FOOTER_RE.exec(line);
+    if (exitMatch) {
+      return Number(exitMatch[1]) === 0 ? 'done' : 'error';
+    }
+    if (BG_ERROR_FOOTER_RE.test(line)) return 'error';
+    if (BG_CANCELLED_FOOTER_RE.test(line)) return 'cancelled';
+    if (BG_DONE_FOOTER_RE.test(line)) return 'done';
+    if (BG_TRAILER_META_RE.test(line)) continue;
+    break;
+  }
   return '';
 }
 
@@ -1253,12 +1295,18 @@ export function extractWorkflowAgentsFromLogText(logText = '') {
   return { rolesByCid, runningCids, finishedCids };
 }
 
-function readWorkflowAgentsFromTaskLogFile(fullPath, mtimeMs = 0, size = 0, preSample = null) {
-  const cacheKey = `${fullPath}::${Math.round(Number(mtimeMs || 0))}::${Number(size || 0)}`;
+const WORKFLOW_PROBE_HEAD_BYTES = 4096;
+const WORKFLOW_PROBE_TAIL_BYTES = 4096;
+const WORKFLOW_SCAN_HEAD_BYTES = 32768;
+const WORKFLOW_SCAN_TAIL_BYTES = 131072;
+
+function readWorkflowAgentsFromTaskLogFile(fullPath, mtimeMs = 0, size = 0, preSample = null, opts = {}) {
+  const forceWorkflowScan = Boolean(opts?.forceWorkflowScan);
+  const cacheKey = `${fullPath}::${Math.round(Number(mtimeMs || 0))}::${Number(size || 0)}::${forceWorkflowScan ? '1' : '0'}`;
   if (mtimeMs > 0 && WORKFLOW_LOG_SCAN_CACHE.has(cacheKey)) {
     return WORKFLOW_LOG_SCAN_CACHE.get(cacheKey);
   }
-  const sample = preSample || readBoundedLogHeadAndTail(fullPath, 1024, 4096);
+  const sample = preSample || readBoundedLogHeadAndTail(fullPath, WORKFLOW_PROBE_HEAD_BYTES, WORKFLOW_PROBE_TAIL_BYTES);
   if (!sample) return null;
   const hasWorkflowMarker =
     /\[agent:[^\]]+\]|\[phase\]/i.test(sample.headText) ||
@@ -1270,12 +1318,27 @@ function readWorkflowAgentsFromTaskLogFile(fullPath, mtimeMs = 0, size = 0, preS
     finishedCids: [],
     mtimeMs: sample.mtimeMs,
   };
-  if (hasWorkflowMarker) {
-    const wfSample = readBoundedLogHeadAndTail(fullPath, 0, 131072);
-    const wfText = wfSample?.tailText || `${sample.headText}\n${sample.tailText}`;
+  if (hasWorkflowMarker || forceWorkflowScan) {
+    const wfSample = readBoundedLogHeadAndTail(fullPath, WORKFLOW_SCAN_HEAD_BYTES, WORKFLOW_SCAN_TAIL_BYTES);
+    let wfText = '';
+    if (wfSample) {
+      if (wfSample.size <= WORKFLOW_SCAN_HEAD_BYTES) {
+        wfText = wfSample.headText;
+      } else if (wfSample.size <= WORKFLOW_SCAN_TAIL_BYTES) {
+        wfText = wfSample.tailText;
+      } else {
+        wfText = `${wfSample.headText}\n${wfSample.tailText}`;
+      }
+    } else {
+      wfText = `${sample.headText}\n${sample.tailText}`;
+    }
     const wfAgents = extractWorkflowAgentsFromLogText(wfText);
+    const detectedMarker =
+      hasWorkflowMarker ||
+      Object.keys(wfAgents.rolesByCid).length > 0 ||
+      /\[agent:[^\]]+\]|\[phase\]/i.test(wfText);
     result = {
-      hasWorkflowMarker: true,
+      hasWorkflowMarker: detectedMarker,
       rolesByCid: wfAgents.rolesByCid,
       runningCids: Array.from(wfAgents.runningCids),
       finishedCids: Array.from(wfAgents.finishedCids),
@@ -1390,9 +1453,23 @@ function scanConversationBackgroundTaskLogs(transcriptPath, bgTasksMap, upsertBg
     const slice = logCandidates.slice(0, MAX_TASK_LOGS_TO_SCAN);
 
     for (const item of slice) {
-      const sample = readBoundedLogHeadAndTail(item.fullPath, 1024, 4096);
+      let matchedKey = '';
+      if (bgTasksMap.has(item.taskId)) {
+        matchedKey = item.taskId;
+      } else {
+        for (const existingKey of bgTasksMap.keys()) {
+          if (existingKey.endsWith(`/${item.taskId}`) || existingKey.endsWith(`-${item.taskId}`) || existingKey === `task-${item.taskId}`) {
+            matchedKey = existingKey;
+            break;
+          }
+        }
+      }
+      const matchedPrev = matchedKey ? bgTasksMap.get(matchedKey) : null;
+      const sample = readBoundedLogHeadAndTail(item.fullPath, WORKFLOW_PROBE_HEAD_BYTES, WORKFLOW_PROBE_TAIL_BYTES);
       if (!sample) continue;
-      const wfParsed = readWorkflowAgentsFromTaskLogFile(item.fullPath, item.mtimeMs, item.size, sample);
+      const wfParsed = readWorkflowAgentsFromTaskLogFile(item.fullPath, item.mtimeMs, item.size, sample, {
+        forceWorkflowScan: Boolean(matchedPrev?.isWorkflow),
+      });
       const wfRunningCount = wfParsed?.hasWorkflowMarker ? (wfParsed.runningCids?.length || 0) : 0;
       if (wfParsed?.hasWorkflowMarker && spawnedSubagentRoles && typeof spawnedSubagentRoles === 'object') {
         for (const [rawWfCid, wfRole] of Object.entries(wfParsed.rolesByCid || {})) {
@@ -1405,20 +1482,9 @@ function scanConversationBackgroundTaskLogs(transcriptPath, bgTasksMap, upsertBg
       const boundedTail = sample.tailText.slice(-1024);
       const tailStatus = wfRunningCount > 0 ? '' : inferBgStatusFromLogTail(boundedTail);
       const parsedProg = extractBgProgressFromLogTail(boundedTail);
-      let matchedKey = '';
-      if (bgTasksMap.has(item.taskId)) {
-        matchedKey = item.taskId;
-      } else {
-        for (const existingKey of bgTasksMap.keys()) {
-          if (existingKey.endsWith(`/${item.taskId}`) || existingKey.endsWith(`-${item.taskId}`) || existingKey === `task-${item.taskId}`) {
-            matchedKey = existingKey;
-            break;
-          }
-        }
-      }
 
       if (matchedKey) {
-        const prev = bgTasksMap.get(matchedKey);
+        const prev = matchedPrev;
         const nextStatus = prev.status === 'running'
           ? (wfRunningCount > 0 ? 'running' : (tailStatus || 'running'))
           : prev.status;
@@ -1463,13 +1529,34 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
   }
   if (!st.size) return { exists: true, mtimeMs: st.mtimeMs, size: 0, state: 'empty', stepKey: '' };
 
-  const tailBytes = Math.min(st.size, 65536);
-  const buf = Buffer.alloc(tailBytes);
+  const TAIL_WINDOWS = [65536, 262144, 1048576];
+  let parsed = [];
   let bytesRead = 0;
   let fd = null;
   try {
     fd = openSync(transcriptPath, 'r');
-    bytesRead = readSync(fd, buf, 0, tailBytes, Math.max(0, st.size - tailBytes));
+    for (const maxWindow of TAIL_WINDOWS) {
+      const tailBytes = Math.min(st.size, maxWindow);
+      const buf = Buffer.alloc(tailBytes);
+      bytesRead = readSync(fd, buf, 0, tailBytes, Math.max(0, st.size - tailBytes));
+      if (bytesRead <= 0) break;
+      const rawText = buf.subarray(0, bytesRead).toString('utf-8');
+      const rawLines = rawText.split('\n');
+      const startIdx = st.size > tailBytes ? 1 : 0;
+      const nextParsed = [];
+      for (let i = startIdx; i < rawLines.length; i++) {
+        const line = rawLines[i].trim();
+        if (!line) continue;
+        try {
+          nextParsed.push(JSON.parse(line));
+        } catch {}
+      }
+      if (nextParsed.length > 0) {
+        parsed = nextParsed;
+        break;
+      }
+      if (tailBytes >= st.size) break;
+    }
   } catch {
     return { exists: false };
   } finally {
@@ -1479,21 +1566,6 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
   }
   if (bytesRead <= 0) {
     return { exists: true, mtimeMs: st.mtimeMs, size: 0, state: 'empty', stepKey: '' };
-  }
-
-  const rawText = buf.subarray(0, bytesRead).toString('utf-8');
-  const rawLines = rawText.split('\n');
-  const startIdx = st.size > tailBytes ? 1 : 0;
-  const parsed = [];
-  for (let i = startIdx; i < rawLines.length; i++) {
-    const line = rawLines[i].trim();
-    if (!line) continue;
-    try {
-      parsed.push(JSON.parse(line));
-    } catch {}
-  }
-  if (parsed.length === 0) {
-    return { exists: true, mtimeMs: st.mtimeMs, size: st.size, state: 'active', stepKey: '' };
   }
 
   let lastUserIdx = -1;
@@ -1560,6 +1632,7 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
       description: nextPreview || nextLabel,
       status: patch.status || prev?.status || 'running',
       isDaemon: typeof patch.isDaemon === 'boolean' ? patch.isDaemon : Boolean(prev?.isDaemon),
+      isWorkflow: typeof patch.isWorkflow === 'boolean' ? patch.isWorkflow : Boolean(prev?.isWorkflow),
       startedAt: prevStarted > 0 ? prevStarted : patchStarted,
       updatedAt: Math.max(prevUpdated, patchUpdated, patchStarted),
       progressPct: nextProgressPct,
@@ -1632,26 +1705,38 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
         if (tName === 'run_command') {
           const rawDaemon = unwrapTranscriptStringArg(tArgs.IsDaemon ?? tArgs.isDaemon ?? '').toLowerCase();
           pendingRunCommands.push({
+            kind: 'command',
             summary: unwrapTranscriptStringArg(tArgs.toolSummary || '').replace(/\s+/g, ' ').trim().slice(0, 120),
             command: unwrapTranscriptStringArg(tArgs.CommandLine || tArgs.command || tArgs.cmd || '').trim(),
             isDaemon: tArgs.IsDaemon === true || tArgs.isDaemon === true || rawDaemon === 'true',
             createdAt: entryTs,
           });
           if (pendingRunCommands.length > 20) pendingRunCommands.shift();
+        } else if (tName === 'run_workflow') {
+          allSubagentsStoppedByRestart = false;
+          killedAllSubagents = false;
+          pendingRunCommands.push({
+            kind: 'workflow',
+            summary: unwrapTranscriptStringArg(tArgs.Description || tArgs.description || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+            command: '',
+            isDaemon: false,
+            createdAt: entryTs,
+          });
+          if (pendingRunCommands.length > 20) pendingRunCommands.shift();
         } else if (tName === 'invoke_subagent') {
           allSubagentsStoppedByRestart = false;
           killedAllSubagents = false;
-          const r = String(tArgs.Role || tArgs.role || '').trim();
+          const r = unwrapTranscriptStringArg(tArgs.Role || tArgs.role || '');
           if (r) pendingInvokeRoles.push(r);
         } else if (tName === 'manage_task') {
-          const mtAct = String(tArgs.Action || tArgs.action || '').replace(/^["'\s]+|["'\s]+$/g, '').toLowerCase();
-          const mtId = String(tArgs.TaskId || tArgs.taskId || '').replace(/^["'\s]+|["'\s]+$/g, '').trim();
+          const mtAct = unwrapTranscriptStringArg(tArgs.Action || tArgs.action || '').toLowerCase();
+          const mtId = unwrapTranscriptStringArg(tArgs.TaskId || tArgs.taskId || '');
           if (mtAct === 'kill' && mtId) {
             upsertBgTask(mtId, { status: 'cancelled', updatedAt: entryTs || undefined });
           }
         } else if (tName === 'swarm') {
-          const act = String(tArgs.action || '').replace(/^["'\s]+|["'\s]+$/g, '').toLowerCase();
-          const rawMember = String(tArgs.name || '').replace(/^["'\s]+|["'\s]+$/g, '').toLowerCase();
+          const act = unwrapTranscriptStringArg(tArgs.action || '').toLowerCase();
+          const rawMember = unwrapTranscriptStringArg(tArgs.name || '').toLowerCase();
           if (act === 'add') {
             allSubagentsStoppedByRestart = false;
             killedAllSubagents = false;
@@ -1670,7 +1755,7 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
             }
           }
         } else if (tName === 'manage_subagents') {
-          const mAct = String(tArgs.Action || tArgs.action || '').replace(/^["'\s]+|["'\s]+$/g, '').toLowerCase();
+          const mAct = unwrapTranscriptStringArg(tArgs.Action || tArgs.action || '').toLowerCase();
           if (mAct === 'kill_all') {
             killedAllSubagents = true;
             for (const sc of Object.keys(spawnedSubagentRoles)) killedSubagentCids.add(sc);
@@ -1687,7 +1772,7 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
             }
           }
         } else if (tName === 'post_message') {
-          const pTxt = String(tArgs.text || '').replace(/^["'\s]+|["'\s]+$/g, '');
+          const pTxt = unwrapTranscriptStringArg(tArgs.text || '');
           if (/^\[done\]/i.test(pTxt)) {
             coordinatorPostedDone = true;
           }
@@ -1713,7 +1798,11 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
           if (normDesc) {
             for (let pi = pendingRunCommands.length - 1; pi >= 0; pi--) {
               const normCmd = String(pendingRunCommands[pi]?.command || '').replace(/\s+/g, ' ').trim();
-              if (normCmd && (normCmd === normDesc || normCmd.includes(normDesc) || normDesc.includes(normCmd))) {
+              const normSum = String(pendingRunCommands[pi]?.summary || '').replace(/\s+/g, ' ').trim();
+              if (
+                (normCmd && (normCmd === normDesc || normCmd.includes(normDesc) || normDesc.includes(normCmd))) ||
+                (normSum && (normSum === normDesc || normSum.includes(normDesc) || normDesc.includes(normSum)))
+              ) {
                 matchIdx = pi;
                 break;
               }
@@ -1733,11 +1822,13 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
           label: bgLabel,
           commandPreview: safePreview || bgLabel,
           isDaemon: Boolean(pairedCmd?.isDaemon),
+          isWorkflow: pairedCmd?.kind === 'workflow',
           startedAt: entryTs || pairedCmd?.createdAt || undefined,
           updatedAt: entryTs || pairedCmd?.createdAt || undefined,
         });
       } else if (!isCodeDump && /^Command exited with code\b/im.test(gBody) && pendingRunCommands.length > 0) {
-        pendingRunCommands.shift();
+        const cmdIdx = pendingRunCommands.findIndex((entryItem) => entryItem?.kind !== 'workflow');
+        if (cmdIdx !== -1) pendingRunCommands.splice(cmdIdx, 1);
       }
       const bgStatusDoneMatch = !isCodeDump
         ? /^Task:\s*([A-Za-z0-9_./:-]+)\s+Status:\s*(COMPLETED|DONE|FAILED|ERROR|KILLED|CANCELLED|CANCELED|EXITED|STOPPED|TERMINATED)\b/im.exec(gBody)
@@ -1802,8 +1893,8 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
       const lastTc = item.tool_calls[item.tool_calls.length - 1];
       const sub = formatMcpToolSubtitle(lastTc?.name, lastTc?.args);
       if (sub) latestToolSubtitle = sub;
-      const wsArg = lastTc?.args?.workspaceRoot || lastTc?.args?.Cwd || '';
-      if (wsArg && typeof wsArg === 'string' && !isBrainOrTempWorkspacePath(wsArg)) {
+      const wsArg = unwrapTranscriptStringArg(lastTc?.args?.workspaceRoot || lastTc?.args?.Cwd || '');
+      if (wsArg && !isBrainOrTempWorkspacePath(wsArg)) {
         detectedWorkspace = sanitizeWorkspaceRoot(wsArg);
       }
       for (const tc of item.tool_calls) {
@@ -1815,10 +1906,13 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
             latestChecklistSteps = parsedChecklist;
           }
         }
-        if (tName === 'exit_plan_mode' && typeof tArgs.plan === 'string' && tArgs.plan.trim()) {
-          const parsedPlan = extractStepsFromPlanText(tArgs.plan, 24);
-          if (parsedPlan.length >= 2) {
-            extractedPlanSteps = parsedPlan;
+        if (tName === 'exit_plan_mode' && typeof tArgs.plan === 'string') {
+          const unwrappedPlan = unwrapTranscriptStringArg(tArgs.plan);
+          if (unwrappedPlan) {
+            const parsedPlan = extractStepsFromPlanText(unwrappedPlan, 24);
+            if (parsedPlan.length >= 2) {
+              extractedPlanSteps = parsedPlan;
+            }
           }
         }
         if (tName === 'ask_question') {
@@ -1832,7 +1926,7 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
           const qLine = firstQ.split(/[\n?!]/)[0].trim().slice(0, 100);
           askedQuestions.push(qLine || 'Вопрос пользователю');
         }
-        const rawPathArg = String(tArgs.filePath || tArgs.Path || tArgs.path || tArgs.text || '').trim();
+        const rawPathArg = unwrapTranscriptStringArg(tArgs.filePath || tArgs.Path || tArgs.path || tArgs.text || '');
         const skillSlug = extractSkillSlugFromPath(rawPathArg);
         if (skillSlug && (tName === 'read_file' || tName.includes('ram_slice') || tName.includes('gpu_distill')) && !activeSkills.includes(skillSlug) && activeSkills.length < 6) {
           activeSkills.push(skillSlug);
@@ -1840,20 +1934,21 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
         if (RAM_GPU_TOOL_RE.test(tName)) {
           ramSavedCalls += 1;
         }
-        const fArg = sanitizeFileBasename(tArgs.filePath || tArgs.Path || tArgs.path || '');
+        const rawFileArg = tArgs.filePath ?? tArgs.Path ?? tArgs.path ?? '';
+        const fArg = sanitizeFileBasename(typeof rawFileArg === 'string' ? unwrapTranscriptStringArg(rawFileArg) : rawFileArg);
         if (fArg && (tName === 'read_file' || tName.includes('ram_slice') || tName.includes('gpu_distill'))) {
           if (!inspectedFiles.includes(fArg)) inspectedFiles.push(fArg);
         }
         if (tName.includes('ram_search') || tName.includes('gpu_semantic_search') || tName.includes('ram_context_pack')) {
-          const q = String(tArgs.query || tArgs.prompt || '').trim();
+          const q = unwrapTranscriptStringArg(tArgs.query || tArgs.prompt || '');
           if (q && !searchQueries.includes(q)) searchQueries.push(q);
         }
         if (fArg && (tName === 'edit_file' || tName === 'write_file')) {
           if (!editedFiles.includes(fArg)) editedFiles.push(fArg);
         }
         if (tName === 'run_command') {
-          const cmdStr = String(tArgs.CommandLine || tArgs.command || tArgs.cmd || '').trim();
-          const cmdMeta = formatCommandStepLabel(cmdStr, String(tArgs.toolSummary || '').trim(), false);
+          const cmdStr = unwrapTranscriptStringArg(tArgs.CommandLine || tArgs.command || tArgs.cmd || '');
+          const cmdMeta = formatCommandStepLabel(cmdStr, unwrapTranscriptStringArg(tArgs.toolSummary || ''), false);
           if (cmdMeta.isTestCmd) {
             ranTestLabel = cmdMeta.title;
           }
@@ -1877,7 +1972,7 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
     }
     if (lastPlannerIdx >= 0 && lastMeaningfulIdx >= 0) break;
   }
-  if (!lastMeaningful) {
+  if (!lastMeaningful && parsed.length > 0) {
     lastMeaningful = parsed[parsed.length - 1];
     lastMeaningfulIdx = parsed.length - 1;
   }
@@ -1894,7 +1989,9 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
     }
   }
 
-  const stepKey = `${lastMeaningful?.step_index ?? ''}:${lastMeaningful?.created_at ?? ''}:${lastMeaningful?.type ?? ''}`;
+  const stepKey = lastMeaningful
+    ? `${lastMeaningful?.step_index ?? ''}:${lastMeaningful?.created_at ?? ''}:${lastMeaningful?.type ?? ''}`
+    : '';
   const statusUpper = String(lastMeaningful?.status || '').toUpperCase();
   const lastToolCalls = lastMeaningful?.type === 'PLANNER_RESPONSE' && Array.isArray(lastMeaningful.tool_calls)
     ? lastMeaningful.tool_calls

@@ -430,6 +430,77 @@ async function animateMapCamera(cdp, framesDir, startIdx, {
   return idx;
 }
 
+export function selectHubNodeInPage(hubId) {
+  if (typeof pgState === 'undefined' || !pgState) return null;
+  const node = pgState.nodeById?.get(hubId) || pgState.nodes?.[0];
+  if (!node) return null;
+  if (typeof pgSelectNodeById === 'function') pgSelectNodeById(node.id);
+  const sx = (node.x - pgState.camX) * pgState.camScale + pgState.width / 2;
+  const sy = (node.y - pgState.camY) * pgState.camScale + pgState.height / 2;
+  if (typeof pgUpdateHoverTooltip === 'function') pgUpdateHoverTooltip(node, sx, sy);
+  if (typeof pgDrawGraph === 'function') pgDrawGraph();
+  const canvasRect =
+    typeof document !== 'undefined'
+      ? document.getElementById('projectGraphCanvas')?.getBoundingClientRect()
+      : null;
+  return {
+    x: (canvasRect?.left || 0) + sx,
+    y: (canvasRect?.top || 0) + sy,
+  };
+}
+
+export async function activateBlastLensAndSelectHubInPage(hubId) {
+  if (typeof pgUpdateHoverTooltip === 'function') pgUpdateHoverTooltip(null, 0, 0);
+  if (typeof pgSetLens === 'function') await pgSetLens('blast');
+  await new Promise((r) => setTimeout(r, 320));
+  if (hubId && typeof pgSelectNodeById === 'function') pgSelectNodeById(hubId);
+  await new Promise((r) => setTimeout(r, 220));
+}
+
+export async function transitionToGlobalHotspotsInPage(hubId, options = {}) {
+  const timeoutMs = Number.isFinite(options?.timeoutMs) ? options.timeoutMs : 12000;
+  const pollMs = Number.isFinite(options?.pollMs) ? options.pollMs : 50;
+  const deadline = Date.now() + Math.max(100, timeoutMs);
+
+  if (typeof pgSetGraphMode === 'function') {
+    pgSetGraphMode('global');
+  } else {
+    pgState.mode = 'global';
+    pgState.focusFile = '';
+    if (typeof pgLoadGraph === 'function') {
+      await pgLoadGraph({ silent: true });
+    }
+  }
+
+  while (Date.now() < deadline && pgState?.loading) {
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+
+  if (typeof pgSetLens === 'function') {
+    await pgSetLens('hotspots');
+  }
+
+  while (Date.now() < deadline && (pgState?.loading || pgState?.churnLoading)) {
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+
+  if (typeof pgDrawGraph === 'function') pgDrawGraph();
+
+  const hubNode = (hubId && pgState?.nodeById?.get?.(hubId)) || null;
+  return {
+    mode: pgState?.mode || '',
+    lens: pgState?.lens || '',
+    loading: Boolean(pgState?.loading),
+    churnLoading: Boolean(pgState?.churnLoading),
+    nodeCount: Array.isArray(pgState?.nodes) ? pgState.nodes.length : 0,
+    hubX: Number.isFinite(hubNode?.x) ? hubNode.x : null,
+    hubY: Number.isFinite(hubNode?.y) ? hubNode.y : null,
+    camX: pgState?.camX || 0,
+    camY: pgState?.camY || 0,
+    camScale: pgState?.camScale || 1,
+  };
+}
+
 export async function measureRealEngineTelemetry() {
   const { RamMemoryEngine } = await import('../core/ram-memory-engine.mjs');
   const { estimateTaskGradeAndThinkingBudget } = await import('../core/tool-pruner.mjs');
@@ -949,20 +1020,7 @@ async function main() {
     await saveShot('project-map-arch.png');
 
     // Scene 3: Hover & Select Zoomed Hub Node -> Rich Tooltip
-    const nodeScreenPt = await cdp.evaluate((hubId) => {
-      const node = pgState.nodeById?.get(hubId) || pgState.nodes?.[0];
-      if (!node) return null;
-      if (typeof pgSelectNode === 'function') pgSelectNode(node.id);
-      const sx = (node.x - pgState.camX) * pgState.camScale + pgState.width / 2;
-      const sy = (node.y - pgState.camY) * pgState.camScale + pgState.height / 2;
-      if (typeof pgUpdateHoverTooltip === 'function') pgUpdateHoverTooltip(node, sx, sy);
-      if (typeof pgDrawGraph === 'function') pgDrawGraph();
-      const canvasRect = document.getElementById('projectGraphCanvas')?.getBoundingClientRect();
-      return {
-        x: (canvasRect?.left || 0) + sx,
-        y: (canvasRect?.top || 0) + sy,
-      };
-    }, filesMeta.hubId);
+    const nodeScreenPt = await cdp.evaluate(selectHubNodeInPage, filesMeta.hubId);
     if (nodeScreenPt) {
       gIdx = await moveCursorSmooth(cdp, nodeScreenPt.x, nodeScreenPt.y, graphFramesDir, gIdx, 4);
     }
@@ -974,13 +1032,7 @@ async function main() {
 
     // Scene 4: Blast & Diff Lens -> Smooth zoom/pan to 1.55x around hub + Click "+ Add wave to cart"
     gIdx = await moveAndClickPanel('#pgLensBlastBtn', graphFramesDir, gIdx, async () => {
-      await cdp.evaluate(async (hubId) => {
-        if (typeof pgUpdateHoverTooltip === 'function') pgUpdateHoverTooltip(null, 0, 0);
-        if (typeof pgSetLens === 'function') await pgSetLens('blast');
-        await new Promise((r) => setTimeout(r, 320));
-        if (hubId && typeof pgSelectNode === 'function') pgSelectNode(hubId);
-        await new Promise((r) => setTimeout(r, 220));
-      }, filesMeta.hubId);
+      await cdp.evaluate(activateBlastLensAndSelectHubInPage, filesMeta.hubId);
     });
     const blastCam = await cdp.evaluate(() => ({
       x: pgState?.camX || 0,
@@ -1017,24 +1069,26 @@ async function main() {
 
     // Return to global & switch to Git Hotspots (1.55x zoom)
     gIdx = await moveAndClickPanel('#pgLensHotspotsBtn', graphFramesDir, gIdx, async () => {
-      await cdp.evaluate(async () => {
-        pgState.mode = 'global';
-        pgState.focusFile = '';
-        if (typeof pgSetLens === 'function') await pgSetLens('hotspots');
-        await new Promise((r) => setTimeout(r, 600));
-      });
+      await cdp.evaluate(transitionToGlobalHotspotsInPage, filesMeta.hubId);
     });
-    const hotCam = await cdp.evaluate(() => ({
-      x: pgState?.camX || 0,
-      y: pgState?.camY || 0,
-      scale: pgState?.camScale || 1,
-    }));
+    const hotCam = await cdp.evaluate((hubId) => {
+      const hubNode = (hubId && pgState?.nodeById?.get?.(hubId)) || null;
+      return {
+        x: pgState?.camX || 0,
+        y: pgState?.camY || 0,
+        scale: pgState?.camScale || 1,
+        hubX: Number.isFinite(hubNode?.x) ? hubNode.x : null,
+        hubY: Number.isFinite(hubNode?.y) ? hubNode.y : null,
+      };
+    }, filesMeta.hubId);
+    const hotTargetX = Number.isFinite(hotCam.hubX) ? hotCam.hubX : filesMeta.hubX;
+    const hotTargetY = Number.isFinite(hotCam.hubY) ? hotCam.hubY : filesMeta.hubY;
     gIdx = await animateMapCamera(cdp, graphFramesDir, gIdx, {
       fromX: hotCam.x,
       fromY: hotCam.y,
       fromScale: hotCam.scale,
-      toX: filesMeta.hubX - 70,
-      toY: filesMeta.hubY,
+      toX: hotTargetX - 70,
+      toY: hotTargetY,
       toScale: Math.min(2.2, filesMeta.baseCamScale * 1.55),
       steps: 10,
     });

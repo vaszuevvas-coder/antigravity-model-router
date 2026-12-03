@@ -5,7 +5,7 @@
  * and Skill-Architect Negative Transfer & sibling collision checks before any SKILL.md lands in `skills/`.
  */
 
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scanSkillFile } from './agent-shield.mjs';
@@ -20,6 +20,10 @@ const PLUGIN_ROOT = join(__dirname, '..');
 const SKILL_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const REPO_SLUG_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty']);
+const WIN_RESERVED_SEGMENT_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+const INVALID_WIN_PATH_CHARS_RE = /[\x00-\x1f<>:"|?*]/;
+const WIN_FS_RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES', 'ENOTEMPTY']);
+const INSTALL_TX_DIR_NAME = '.install-staging';
 const MAX_QUARANTINE_FILE_BYTES = 512 * 1024;
 const MAX_QUARANTINE_FILES = 120;
 const MAX_QUARANTINE_DEPTH = 4;
@@ -29,7 +33,7 @@ const MAX_SKILL_MD_CACHE = 128;
 
 export function validateSkillSlug(raw = '') {
   const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
-  if (!s || UNSAFE_KEYS.has(s) || !SKILL_SLUG_RE.test(s)) return '';
+  if (!s || UNSAFE_KEYS.has(s) || !SKILL_SLUG_RE.test(s) || WIN_RESERVED_SEGMENT_RE.test(s)) return '';
   return s;
 }
 
@@ -213,8 +217,72 @@ function isPathInsideRoot(rootAbs, targetAbs) {
   return Boolean(rel) && !rel.startsWith('..') && !isAbsolute(rel);
 }
 
-const WIN_RESERVED_SEGMENT_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
-const INVALID_WIN_PATH_CHARS_RE = /[\x00-\x1f<>:"|?*]/;
+function rmWithWinRetry(targetPath) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      rmSync(targetPath, { recursive: true, force: true });
+      return true;
+    } catch (err) {
+      if (err?.code === 'ENOENT') return true;
+      if (attempt < 4 && WIN_FS_RETRY_CODES.has(err?.code)) {
+        sleepSync(25 * (attempt + 1));
+        continue;
+      }
+      return false;
+    }
+  }
+  return false;
+}
+
+function isOrphanSkillTxEntry(entryName, cleanSlug, allowUnprefixed = false) {
+  const name = process.platform === 'win32' ? String(entryName || '').toLowerCase() : String(entryName || '');
+  const slug = process.platform === 'win32' ? String(cleanSlug || '').toLowerCase() : String(cleanSlug || '');
+  if (!name || !slug) return false;
+  if (name.startsWith(`.${slug}.bak-`) || name.startsWith(`.${slug}.stage-`)) return true;
+  if (allowUnprefixed && (name.startsWith(`${slug}.bak-`) || name.startsWith(`${slug}.stage-`))) return true;
+  return false;
+}
+
+function hasOrphanSkillTxDirs(rootAbs, cleanSlug) {
+  try {
+    if (!existsSync(rootAbs) || !statSync(rootAbs).isDirectory()) return false;
+    for (const ent of readdirSync(rootAbs, { withFileTypes: true })) {
+      if (isOrphanSkillTxEntry(ent.name, cleanSlug, false)) return true;
+    }
+    const txRoot = join(rootAbs, INSTALL_TX_DIR_NAME);
+    if (existsSync(txRoot) && statSync(txRoot).isDirectory()) {
+      for (const ent of readdirSync(txRoot, { withFileTypes: true })) {
+        if (isOrphanSkillTxEntry(ent.name, cleanSlug, true)) return true;
+      }
+    }
+  } catch {}
+  return false;
+}
+
+function sweepOrphanSkillTxDirs(rootAbs, cleanSlug) {
+  let removed = 0;
+  try {
+    if (existsSync(rootAbs) && statSync(rootAbs).isDirectory()) {
+      for (const ent of readdirSync(rootAbs, { withFileTypes: true })) {
+        if (!isOrphanSkillTxEntry(ent.name, cleanSlug, false)) continue;
+        if (rmWithWinRetry(join(rootAbs, ent.name))) removed += 1;
+      }
+    }
+  } catch {}
+  const txRoot = join(rootAbs, INSTALL_TX_DIR_NAME);
+  try {
+    if (existsSync(txRoot) && statSync(txRoot).isDirectory()) {
+      for (const ent of readdirSync(txRoot, { withFileTypes: true })) {
+        if (!isOrphanSkillTxEntry(ent.name, cleanSlug, true)) continue;
+        if (rmWithWinRetry(join(txRoot, ent.name))) removed += 1;
+      }
+      try {
+        rmdirSync(txRoot);
+      } catch {}
+    }
+  } catch {}
+  return removed;
+}
 
 function sanitizeRelativeSkillPath(relPath = '') {
   const raw = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '').trim();
@@ -233,7 +301,22 @@ function collectFilesRecursive(dirAbs, baseAbs = dirAbs, depth = 0, out = [], op
   const maxDepth = Number.isInteger(opts?.maxDepth) ? opts.maxDepth : MAX_QUARANTINE_DEPTH;
   const maxFiles = Number.isInteger(opts?.maxFiles) ? opts.maxFiles : MAX_QUARANTINE_FILES;
   const meta = opts && typeof opts.meta === 'object' ? opts.meta : null;
-  if (!existsSync(dirAbs)) return out;
+  const realRootAbs = typeof opts?.realRootAbs === 'string' && opts.realRootAbs ? opts.realRootAbs : '';
+  let dirLst;
+  try {
+    dirLst = lstatSync(dirAbs);
+  } catch {
+    return out;
+  }
+  if (dirLst.isSymbolicLink() || !dirLst.isDirectory()) return out;
+  if (realRootAbs) {
+    try {
+      const realDir = realpathSync(dirAbs);
+      if (realDir !== realRootAbs && !isPathInsideRoot(realRootAbs, realDir)) return out;
+    } catch {
+      return out;
+    }
+  }
   if (depth > maxDepth) {
     if (meta) {
       meta.truncated = true;
@@ -260,6 +343,16 @@ function collectFilesRecursive(dirAbs, baseAbs = dirAbs, depth = 0, out = [], op
           meta.maxFilesExceeded = true;
         }
         break;
+      }
+      if (realRootAbs) {
+        try {
+          const fLst = lstatSync(full);
+          if (fLst.isSymbolicLink() || !fLst.isFile()) continue;
+          const realFile = realpathSync(full);
+          if (!isPathInsideRoot(realRootAbs, realFile)) continue;
+        } catch {
+          continue;
+        }
       }
       const rel = relative(baseAbs, full).replace(/\\/g, '/');
       if (rel) out.push({ fullPath: full, relPath: rel });
@@ -326,9 +419,9 @@ export function quarantineAndAuditSkillCandidate(opts = {}) {
   pruneStaleQuarantineDirs(quarantineRoot);
   const runDir = join(quarantineRoot, `q-${cleanSlug}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
   const qDir = join(runDir, cleanSlug);
-  mkdirSync(qDir, { recursive: true });
 
   try {
+    mkdirSync(qDir, { recursive: true });
     const shieldFindings = [];
     const mdBytes = Buffer.byteLength(mdText, 'utf8');
     if (mdBytes > MAX_QUARANTINE_FILE_BYTES || mdText.includes('\0')) {
@@ -488,9 +581,7 @@ export function quarantineAndAuditSkillCandidate(opts = {}) {
       reasons,
     };
   } catch (err) {
-    try {
-      rmSync(runDir, { recursive: true, force: true });
-    } catch {}
+    rmWithWinRetry(runDir);
     throw err;
   }
 }
@@ -570,9 +661,25 @@ export function installQuarantinedSkill(opts = {}) {
       extraFiles && typeof extraFiles === 'object' && !Array.isArray(extraFiles) ? { ...extraFiles } : {};
     const quarantineMdPath = quarantineDir ? join(quarantineDir, 'SKILL.md') : '';
     if (!md && quarantineMdPath && existsSync(quarantineMdPath)) {
-      const mdStat = statSync(quarantineMdPath);
-      if (!mdStat.isFile()) {
+      let realQRoot = '';
+      let mdStat = null;
+      try {
+        realQRoot = realpathSync(quarantineDir);
+        mdStat = lstatSync(quarantineMdPath);
+      } catch {
         return { ok: false, installed: false, error: 'skill_md_not_a_file' };
+      }
+      if (mdStat.isSymbolicLink() || !mdStat.isFile()) {
+        return { ok: false, installed: false, error: 'skill_md_not_a_file' };
+      }
+      let realMdPath = '';
+      try {
+        realMdPath = realpathSync(quarantineMdPath);
+      } catch {
+        return { ok: false, installed: false, error: 'skill_md_not_a_file' };
+      }
+      if (!isPathInsideRoot(realQRoot, realMdPath)) {
+        return { ok: false, installed: false, blocked: true, securityBlocked: true, error: 'unsafe_symlink_path' };
       }
       md = readFileSync(quarantineMdPath, 'utf8');
       if (Object.keys(mergedExtra).length === 0) {
@@ -581,6 +688,7 @@ export function installQuarantinedSkill(opts = {}) {
           maxDepth: MAX_QUARANTINE_DEPTH,
           maxFiles: MAX_QUARANTINE_FILES,
           meta: qMeta,
+          realRootAbs: realQRoot,
         });
         if (qMeta.truncated) {
           return {
@@ -599,7 +707,10 @@ export function installQuarantinedSkill(opts = {}) {
         for (const f of qFiles) {
           if (f.relPath.toUpperCase() === 'SKILL.MD') continue;
           try {
-            const st = statSync(f.fullPath);
+            const st = lstatSync(f.fullPath);
+            if (st.isSymbolicLink() || !st.isFile()) continue;
+            const realFile = realpathSync(f.fullPath);
+            if (!isPathInsideRoot(realQRoot, realFile)) continue;
             if (FORBIDDEN_BINARY_EXT_RE.test(f.relPath) || st.size > MAX_QUARANTINE_FILE_BYTES) {
               mergedExtra[f.relPath] = { oversizedOrBinary: true };
             } else {
@@ -614,6 +725,20 @@ export function installQuarantinedSkill(opts = {}) {
       typeof targetSkillsDir === 'string' && targetSkillsDir.trim()
         ? targetSkillsDir.trim()
         : DEFAULT_SKILLS_ROOT;
+
+    const rootAbs = resolve(resolvedTargetSkillsDir);
+    const destDir = resolve(resolvedTargetSkillsDir, cleanSlug);
+    if (!isPathInsideRoot(rootAbs, destDir)) {
+      return { ok: false, installed: false, blocked: true, error: 'unsafe_target_path' };
+    }
+
+    if (!dryRun && hasOrphanSkillTxDirs(rootAbs, cleanSlug)) {
+      try {
+        withFileLockSync(destDir, () => {
+          sweepOrphanSkillTxDirs(rootAbs, cleanSlug);
+        }, { maxWaitMs: 12000 });
+      } catch {}
+    }
 
     audit = quarantineAndAuditSkillCandidate({
       slug: cleanSlug,
@@ -660,12 +785,6 @@ export function installQuarantinedSkill(opts = {}) {
       };
     }
 
-    const destDir = resolve(resolvedTargetSkillsDir, cleanSlug);
-    const rootAbs = resolve(resolvedTargetSkillsDir);
-    if (!isPathInsideRoot(rootAbs, destDir)) {
-      return { ok: false, installed: false, blocked: true, error: 'unsafe_target_path' };
-    }
-
     const renameWithWinRetry = (src, dst) => {
       const retryCodes = new Set(['EPERM', 'EBUSY', 'EACCES']);
       for (let attempt = 0; attempt < 5; attempt++) {
@@ -687,9 +806,11 @@ export function installQuarantinedSkill(opts = {}) {
     }
     withFileLockSync(destDir, () => {
       mkdirSync(rootAbs, { recursive: true });
+      sweepOrphanSkillTxDirs(rootAbs, cleanSlug);
+      const txRoot = join(rootAbs, INSTALL_TX_DIR_NAME);
       const suffix = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      const stageDir = join(rootAbs, `.${cleanSlug}.stage-${suffix}`);
-      const backupDir = join(rootAbs, `.${cleanSlug}.bak-${suffix}`);
+      const stageDir = join(txRoot, `${cleanSlug}.stage-${suffix}`);
+      const backupDir = join(txRoot, `${cleanSlug}.bak-${suffix}`);
       const qRootAbs = resolve(audit.quarantineDir);
       const stageDirAbs = resolve(stageDir);
       const auditedFiles = Array.isArray(audit.auditedFiles) ? audit.auditedFiles : [];
@@ -726,13 +847,17 @@ export function installQuarantinedSkill(opts = {}) {
           throw swapErr;
         }
         if (hadExisting && existsSync(backupDir)) {
-          try { rmSync(backupDir, { recursive: true, force: true }); } catch {}
+          rmWithWinRetry(backupDir);
         }
       } catch (innerErr) {
-        try {
-          if (existsSync(stageDirAbs)) rmSync(stageDirAbs, { recursive: true, force: true });
-        } catch {}
+        if (existsSync(stageDirAbs)) {
+          rmWithWinRetry(stageDirAbs);
+        }
         throw innerErr;
+      } finally {
+        try {
+          if (existsSync(txRoot)) rmdirSync(txRoot);
+        } catch {}
       }
     }, { maxWaitMs: 12000 });
 
@@ -816,15 +941,62 @@ export async function importSkillFromSource(opts = {}) {
   const localAbs = resolve(cleanSource);
   if (existsSync(localAbs)) {
     const st = statSync(localAbs);
-    const skillMdFile = st.isDirectory() ? join(localAbs, 'SKILL.md') : localAbs;
-    if (!existsSync(skillMdFile)) {
+    const isDirImport = st.isDirectory();
+    let realLocalRoot = '';
+    if (isDirImport) {
+      try {
+        realLocalRoot = realpathSync(localAbs);
+      } catch {
+        return { ok: false, installed: false, error: 'local_skill_md_not_found' };
+      }
+    }
+    const skillMdFile = isDirImport ? join(localAbs, 'SKILL.md') : localAbs;
+    let mdLst;
+    try {
+      mdLst = lstatSync(skillMdFile);
+    } catch {
       return { ok: false, installed: false, error: 'local_skill_md_not_found' };
     }
-    const mdSt = statSync(skillMdFile);
-    if (!mdSt.isFile()) {
+    if (mdLst.isSymbolicLink()) {
+      return {
+        ok: false,
+        installed: false,
+        blocked: true,
+        securityBlocked: true,
+        error: 'unsafe_symlink_path',
+        reasons: [
+          isEn
+            ? 'SKILL.md cannot be a symbolic link'
+            : 'SKILL.md не может быть символической ссылкой',
+        ],
+      };
+    }
+    if (!mdLst.isFile()) {
       return { ok: false, installed: false, error: 'local_skill_md_not_found' };
     }
-    if (mdSt.size > MAX_QUARANTINE_FILE_BYTES) {
+    if (isDirImport) {
+      let realMdPath = '';
+      try {
+        realMdPath = realpathSync(skillMdFile);
+      } catch {
+        return { ok: false, installed: false, error: 'local_skill_md_not_found' };
+      }
+      if (!isPathInsideRoot(realLocalRoot, realMdPath)) {
+        return {
+          ok: false,
+          installed: false,
+          blocked: true,
+          securityBlocked: true,
+          error: 'unsafe_symlink_path',
+          reasons: [
+            isEn
+              ? 'SKILL.md resolves outside the local skill directory'
+              : 'SKILL.md указывает за пределы каталога навыка',
+          ],
+        };
+      }
+    }
+    if (mdLst.size > MAX_QUARANTINE_FILE_BYTES) {
       return {
         ok: false,
         installed: false,
@@ -840,16 +1012,30 @@ export async function importSkillFromSource(opts = {}) {
     }
     const md = readFileSync(skillMdFile, 'utf8');
     const extraFiles = {};
-    if (st.isDirectory()) {
+    if (isDirImport) {
       const srcMeta = { truncated: false, maxDepthExceeded: false, maxFilesExceeded: false };
       const collectedExtra = [];
       for (const sub of ['scripts', 'references', 'evals', 'examples', 'resources']) {
         const subDir = join(localAbs, sub);
-        if (!existsSync(subDir)) continue;
+        let subLst;
+        try {
+          subLst = lstatSync(subDir);
+        } catch {
+          continue;
+        }
+        if (subLst.isSymbolicLink() || !subLst.isDirectory()) continue;
+        let realSubDir = '';
+        try {
+          realSubDir = realpathSync(subDir);
+        } catch {
+          continue;
+        }
+        if (!isPathInsideRoot(realLocalRoot, realSubDir)) continue;
         collectFilesRecursive(subDir, localAbs, 1, collectedExtra, {
           maxDepth: MAX_QUARANTINE_DEPTH,
           maxFiles: MAX_QUARANTINE_FILES - 1,
           meta: srcMeta,
+          realRootAbs: realLocalRoot,
         });
         if (srcMeta.truncated) break;
       }
@@ -869,7 +1055,10 @@ export async function importSkillFromSource(opts = {}) {
       }
       for (const f of collectedExtra) {
         try {
-          const fst = statSync(f.fullPath);
+          const fst = lstatSync(f.fullPath);
+          if (fst.isSymbolicLink() || !fst.isFile()) continue;
+          const realFile = realpathSync(f.fullPath);
+          if (!isPathInsideRoot(realLocalRoot, realFile)) continue;
           if (FORBIDDEN_BINARY_EXT_RE.test(f.relPath) || fst.size > MAX_QUARANTINE_FILE_BYTES) {
             extraFiles[f.relPath] = { oversizedOrBinary: true };
           } else {

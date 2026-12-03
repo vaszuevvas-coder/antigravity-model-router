@@ -10,7 +10,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { atomicWriteJsonSync, safeReadJsonSync, updateJsonAtomicSync, withFileLockSync } from './safe-json.mjs';
+import { atomicWriteJsonSync, removePathWithRetry, safeReadJsonSync, sleepSync, updateJsonAtomicSync, withFileLockSync } from './safe-json.mjs';
 import { resolveTunnelCacheDir } from './cache-dir.mjs';
 import { DEFAULT_STATE, sanitizeStatePatch } from '../sidecars/panel/lib/panel-state-skills.mjs';
 import { diffRepoChronos, findDeadExports, findSymbolUsagesAcrossRepo } from './repo-mapper.mjs';
@@ -198,7 +198,24 @@ export function backupRouterProfile(backupPath = '', options = {}) {
     const stateFile = typeof options?.statePath === 'string' && options.statePath.trim()
       ? resolve(options.statePath.trim())
       : getRouterStateFile();
-    const state = stripDeprecatedStateKeys(safeReadJsonSync(stateFile, {}, { selfHeal: false }));
+    let rawState = {};
+    if (fs.existsSync(stateFile)) {
+      const loadedState = safeReadJsonSync(stateFile, null, { selfHeal: false, throwOnIoError: true });
+      if (!loadedState || typeof loadedState !== 'object' || Array.isArray(loadedState)) {
+        if (loadedState !== null || fs.existsSync(stateFile)) {
+          return {
+            ok: false,
+            path: targetPath,
+            keysSaved: 0,
+            error: `Refusing to overwrite backup: router state at ${stateFile} is corrupt or not a JSON object`,
+            formatted: `❌ [Profile Backup Failed] Router state at ${stateFile} is corrupt or not a JSON object.`,
+          };
+        }
+      } else {
+        rawState = loadedState;
+      }
+    }
+    const state = stripDeprecatedStateKeys(rawState);
 
     const cacheFiles = {};
     for (const item of BACKUP_CACHE_FILES) {
@@ -280,6 +297,36 @@ export function backupRouterProfile(backupPath = '', options = {}) {
   }
 }
 
+function readExistingFileRawWithRetry(filePath) {
+  let lastErr = null;
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    try {
+      const st = fs.lstatSync(filePath);
+      if (!st.isFile()) {
+        const err = new Error(`Target path is not a regular file: ${filePath}`);
+        err.code = st.isDirectory() ? 'EISDIR' : 'EINVAL';
+        throw err;
+      }
+      const raw = fs.readFileSync(filePath, 'utf8');
+      return { existed: true, raw };
+    } catch (err) {
+      if (err?.code === 'ENOENT') {
+        return { existed: false, raw: null };
+      }
+      if (err?.code === 'EISDIR' || err?.code === 'ENOTDIR' || err?.code === 'EINVAL' || err?.code === 'ENAMETOOLONG' || err?.code === 'ELOOP') {
+        throw err;
+      }
+      lastErr = err;
+      if (attempt < 5 && (err?.code === 'EBUSY' || err?.code === 'EPERM' || err?.code === 'EACCES')) {
+        sleepSync(5 * attempt);
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr || new Error(`Failed to read snapshot from ${filePath}`);
+}
+
 /**
  * Восстанавливает профиль маршрутизатора и кэшированные веса из резервной копии
  * @param {string} [backupPath='']
@@ -327,14 +374,35 @@ export function restoreRouterProfile(backupPath = '', options = {}) {
       };
     }
 
-    const snapshot = safeReadJsonSync(sourcePath, null, { selfHeal: false });
-    if (!snapshot || typeof snapshot !== 'object') {
+    const isPlainObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+    const snapshot = safeReadJsonSync(sourcePath, null, { selfHeal: false, throwOnIoError: true });
+    if (!isPlainObj(snapshot)) {
       return {
         ok: false,
         path: sourcePath,
         restoredKeys: 0,
         error: 'Invalid backup snapshot structure',
         formatted: `❌ [Profile Restore] Failed to parse backup from ${sourcePath}.`
+      };
+    }
+
+    if (snapshot.state !== undefined && !isPlainObj(snapshot.state)) {
+      return {
+        ok: false,
+        path: sourcePath,
+        restoredKeys: 0,
+        error: "Invalid 'state' section in backup snapshot: expected plain object",
+        formatted: `❌ [Profile Restore] Invalid 'state' section in backup snapshot ${sourcePath}.`
+      };
+    }
+
+    if (snapshot.cacheFiles !== undefined && !isPlainObj(snapshot.cacheFiles)) {
+      return {
+        ok: false,
+        path: sourcePath,
+        restoredKeys: 0,
+        error: "Invalid 'cacheFiles' section in backup snapshot: expected plain object",
+        formatted: `❌ [Profile Restore] Invalid 'cacheFiles' section in backup snapshot ${sourcePath}.`
       };
     }
 
@@ -347,10 +415,20 @@ export function restoreRouterProfile(backupPath = '', options = {}) {
       ['project-passport.json', 'project-passport.json'],
     ]);
 
-    const cacheFiles = snapshot.cacheFiles && typeof snapshot.cacheFiles === 'object' && !Array.isArray(snapshot.cacheFiles)
-      ? snapshot.cacheFiles
-      : {};
-    for (const [key, data] of Object.entries(cacheFiles)) {
+    const hasStatePatch = snapshot.state !== undefined;
+    const cacheFiles = snapshot.cacheFiles !== undefined ? snapshot.cacheFiles : {};
+    const cacheEntries = Object.entries(cacheFiles);
+    if (!hasStatePatch && cacheEntries.length === 0) {
+      return {
+        ok: false,
+        path: sourcePath,
+        restoredKeys: 0,
+        error: 'Empty backup snapshot: no state or cacheFiles sections to restore',
+        formatted: `❌ [Profile Restore] Empty backup snapshot at ${sourcePath}.`
+      };
+    }
+
+    for (const [key, data] of cacheEntries) {
       if (basename(key) !== key || key.includes('..') || key.includes('/') || key.includes('\\') || !ALLOWED_RESTORE_CACHE_MAP.has(key)) {
         return {
           ok: false,
@@ -360,7 +438,6 @@ export function restoreRouterProfile(backupPath = '', options = {}) {
           formatted: `❌ [Profile Restore Blocked] Unsafe cache key '${key}' in backup snapshot.`
         };
       }
-      const isPlainObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
       const isPitfallKey = key === 'pitfall-ledger.json' || key === 'pitfalls-ledger.json';
       const isValidCacheData = isPitfallKey
         ? (isPlainObj(data) || (Array.isArray(data) && data.every((el) => isPlainObj(el))))
@@ -379,21 +456,9 @@ export function restoreRouterProfile(backupPath = '', options = {}) {
     const stateFile = typeof options?.statePath === 'string' && options.statePath.trim()
       ? resolve(options.statePath.trim())
       : getRouterStateFile();
-    const hasStatePatch = Boolean(snapshot.state && typeof snapshot.state === 'object' && !Array.isArray(snapshot.state));
-    const stateExisted = hasStatePatch && fs.existsSync(stateFile);
-    const prevStateRaw = stateExisted ? fs.readFileSync(stateFile, 'utf8') : null;
 
+    let prevStateSnap = { existed: false, raw: null };
     const prevCacheSnapshots = new Map();
-    for (const key of Object.keys(cacheFiles)) {
-      const targetName = ALLOWED_RESTORE_CACHE_MAP.get(key);
-      const targetPath = join(cacheDir, targetName);
-      if (!prevCacheSnapshots.has(targetPath)) {
-        const existed = fs.existsSync(targetPath);
-        const raw = existed ? fs.readFileSync(targetPath, 'utf8') : null;
-        prevCacheSnapshots.set(targetPath, { existed, raw });
-      }
-    }
-
     let sectionsRestored = 0;
     let stateKeysRestored = 0;
     let stateMutated = false;
@@ -401,27 +466,33 @@ export function restoreRouterProfile(backupPath = '', options = {}) {
     try {
       if (hasStatePatch) {
         const cleanPatch = sanitizeStatePatch(snapshot.state);
-        updateJsonAtomicSync(stateFile, () => ({}), (prevRaw) => {
-          const prevState = stripDeprecatedStateKeys(prevRaw && typeof prevRaw === 'object' && !Array.isArray(prevRaw) ? prevRaw : {});
-          const safeMerged = sanitizeStatePatch({ ...prevState, ...cleanPatch });
-          stateKeysRestored = Object.keys(safeMerged).length;
-          return {
-            ...safeMerged,
-            updatedAt: new Date().toISOString(),
-          };
+        withFileLockSync(stateFile, () => {
+          prevStateSnap = readExistingFileRawWithRetry(stateFile);
+          updateJsonAtomicSync(stateFile, () => ({}), (prevRaw) => {
+            const prevState = stripDeprecatedStateKeys(prevRaw && typeof prevRaw === 'object' && !Array.isArray(prevRaw) ? prevRaw : {});
+            const safeMerged = sanitizeStatePatch({ ...prevState, ...cleanPatch });
+            stateKeysRestored = Object.keys(safeMerged).length;
+            return {
+              ...safeMerged,
+              updatedAt: new Date().toISOString(),
+            };
+          });
         });
         stateMutated = true;
         sectionsRestored++;
       }
 
-      if (!fs.existsSync(cacheDir)) {
+      if (cacheEntries.length > 0 && !fs.existsSync(cacheDir)) {
         fs.mkdirSync(cacheDir, { recursive: true });
       }
 
-      for (const [key, data] of Object.entries(cacheFiles)) {
+      for (const [key, data] of cacheEntries) {
         const targetName = ALLOWED_RESTORE_CACHE_MAP.get(key);
         const targetPath = join(cacheDir, targetName);
         withFileLockSync(targetPath, () => {
+          if (!prevCacheSnapshots.has(targetPath)) {
+            prevCacheSnapshots.set(targetPath, readExistingFileRawWithRetry(targetPath));
+          }
           atomicWriteJsonSync(targetPath, data);
         });
         if (!writtenCachePaths.includes(targetPath)) {
@@ -430,28 +501,51 @@ export function restoreRouterProfile(backupPath = '', options = {}) {
         sectionsRestored++;
       }
     } catch (writeErr) {
-      for (const p of writtenCachePaths) {
+      const rollbackErrors = [];
+      for (let i = writtenCachePaths.length - 1; i >= 0; i--) {
+        const p = writtenCachePaths[i];
         try {
           const snap = prevCacheSnapshots.get(p);
           if (snap?.existed && snap.raw !== null) {
             withFileLockSync(p, () => {
               atomicWriteJsonSync(p, snap.raw, { raw: true });
             });
-          } else if (fs.existsSync(p)) {
-            fs.unlinkSync(p);
+          } else {
+            withFileLockSync(p, () => {
+              if (fs.existsSync(p)) {
+                const removed = removePathWithRetry(p, { recursive: false });
+                if (!removed && fs.existsSync(p)) {
+                  throw new Error(`Failed to remove newly created cache file ${p}`);
+                }
+              }
+            }, { createDir: false });
           }
-        } catch {}
+        } catch (rbErr) {
+          rollbackErrors.push(`cache rollback (${p}): ${rbErr?.message || rbErr}`);
+        }
       }
       if (stateMutated) {
         try {
-          if (stateExisted && prevStateRaw !== null) {
+          if (prevStateSnap.existed && prevStateSnap.raw !== null) {
             withFileLockSync(stateFile, () => {
-              atomicWriteJsonSync(stateFile, prevStateRaw, { raw: true });
+              atomicWriteJsonSync(stateFile, prevStateSnap.raw, { raw: true });
             });
-          } else if (fs.existsSync(stateFile)) {
-            fs.unlinkSync(stateFile);
+          } else {
+            withFileLockSync(stateFile, () => {
+              if (fs.existsSync(stateFile)) {
+                const removed = removePathWithRetry(stateFile, { recursive: false });
+                if (!removed && fs.existsSync(stateFile)) {
+                  throw new Error(`Failed to remove newly created state file ${stateFile}`);
+                }
+              }
+            }, { createDir: false });
           }
-        } catch {}
+        } catch (rbErr) {
+          rollbackErrors.push(`state rollback (${stateFile}): ${rbErr?.message || rbErr}`);
+        }
+      }
+      if (rollbackErrors.length > 0) {
+        throw new Error(`${writeErr?.message || writeErr} (rollback failures: ${rollbackErrors.join('; ')})`);
       }
       throw writeErr;
     }
@@ -828,12 +922,24 @@ if (process.argv[1] && canonicalCliPath(process.argv[1]) === canonicalCliPath(fi
       const specs = listOpenSpecDeltas({ workspaceRoot: process.cwd(), includeArchived: args.includes('--all') });
       console.log(JSON.stringify({ ok: true, count: specs.length, specs }, null, 2));
     } else if (sub === 'show' && args[2]) {
-      console.log(JSON.stringify(readOpenSpecDelta({ workspaceRoot: process.cwd(), slug: args[2] }), null, 2));
+      const res = readOpenSpecDelta({ workspaceRoot: process.cwd(), slug: args[2] });
+      console.log(JSON.stringify(res, null, 2));
+      if (!res || res.ok === false) process.exit(1);
     } else if ((sub === 'propose' || sub === 'apply' || sub === 'archive') && args[2]) {
       const slug = args[2];
       const existing = readOpenSpecDelta({ workspaceRoot: process.cwd(), slug });
+      if (!existing.ok && existing.error !== 'spec_not_found') {
+        console.log(JSON.stringify(existing, null, 2));
+        process.exit(1);
+      }
+      if ((sub === 'apply' || sub === 'archive') && !args[3] && !existing.ok) {
+        console.log(JSON.stringify(existing, null, 2));
+        process.exit(1);
+      }
       const body = args[3] || existing.content || `# Spec: ${slug}`;
-      console.log(JSON.stringify(upsertOpenSpecDelta({ workspaceRoot: process.cwd(), slug, title: existing?.spec?.title || '', phase: sub, content: body }), null, 2));
+      const res = upsertOpenSpecDelta({ workspaceRoot: process.cwd(), slug, title: existing?.spec?.title || '', phase: sub, content: body });
+      console.log(JSON.stringify(res, null, 2));
+      if (!res || res.ok === false) process.exit(1);
     } else {
       console.error('Usage: node router-cli.mjs spec (list [--all] | show <slug> | propose|apply|archive <slug> ["markdown"])');
       process.exit(1);
@@ -841,7 +947,9 @@ if (process.argv[1] && canonicalCliPath(process.argv[1]) === canonicalCliPath(fi
   } else if (cmd === 'blocks') {
     const sub = args[1] || 'list';
     if (sub === 'save' && args[2] && args[3]) {
-      console.log(JSON.stringify(saveReusableBlock({ workspaceRoot: process.cwd(), name: args[2], command: args[3], description: args[4] || '' }), null, 2));
+      const res = saveReusableBlock({ workspaceRoot: process.cwd(), name: args[2], command: args[3], description: args[4] || '' });
+      console.log(JSON.stringify(res, null, 2));
+      if (!res || res.ok === false) process.exit(1);
     } else {
       console.log(JSON.stringify({ ok: true, blocks: listReusableBlocks({ workspaceRoot: process.cwd(), query: args[2] || '' }) }, null, 2));
     }

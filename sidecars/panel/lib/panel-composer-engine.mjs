@@ -1142,6 +1142,7 @@ export class Queue {
     this._expiryTimer = null;
     this._nextTickHandle = null;
     this._nextTickIsImmediate = false;
+    this._activeEntries = new Set();
     this._stats = {
       enqueued: 0,
       completed: 0,
@@ -1399,6 +1400,17 @@ export class Queue {
   }
 
   async _executeEntry(entry) {
+    if (this._disposed) {
+      this._stats.lastDropReason = 'QUEUE_DISPOSED';
+      const disposedErr = this._rejectEntry(
+        entry,
+        'QUEUE_DISPOSED',
+        pickLang(getActivePanelLang(), 'Очередь остановлена', 'Queue stopped'),
+        true
+      );
+      return { ok: false, id: entry.id, dropped: true, error: disposedErr };
+    }
+
     const startedAt = this._now();
     if (startedAt >= entry.expiresAt) {
       this._stats.droppedExpired += 1;
@@ -1414,8 +1426,17 @@ export class Queue {
 
     const ac = new AbortController();
     let timeoutTimer = null;
+    let settledByDispose = false;
+    let rejectDisposed = null;
+    const cancelTimeout = () => {
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = null;
+      }
+    };
     const timeoutPromise = new Promise((_, rejectTimeout) => {
       timeoutTimer = setTimeout(() => {
+        timeoutTimer = null;
         try { ac.abort(); } catch {}
         const timeoutErr = new Error(pickLang(getActivePanelLang(), `Таймаут шага очереди (${entry.timeoutMs} мс)`, `Queue step timed out (${entry.timeoutMs} ms)`));
         timeoutErr.code = 'QUEUE_TASK_TIMEOUT';
@@ -1424,6 +1445,30 @@ export class Queue {
       }, entry.timeoutMs);
       timeoutTimer.unref?.();
     });
+    timeoutPromise.catch(() => {});
+    const disposePromise = new Promise((_, rejectDispose) => {
+      rejectDisposed = rejectDispose;
+    });
+    disposePromise.catch(() => {});
+
+    const activeRecord = {
+      entry,
+      ac,
+      cancelTimeout,
+      abortForDispose: (code, message) => {
+        if (settledByDispose) return;
+        settledByDispose = true;
+        cancelTimeout();
+        try { ac.abort(); } catch {}
+        this._stats.lastDropReason = code;
+        const disposedErr = this._rejectEntry(entry, code, message, true);
+        if (rejectDisposed) {
+          rejectDisposed(disposedErr);
+          rejectDisposed = null;
+        }
+      },
+    };
+    this._activeEntries.add(activeRecord);
 
     try {
       const execPromise = Promise.resolve().then(() =>
@@ -1436,7 +1481,13 @@ export class Queue {
         })
       );
       execPromise.catch(() => {});
-      const result = await Promise.race([execPromise, timeoutPromise]);
+      const result = await Promise.race([execPromise, timeoutPromise, disposePromise]);
+      if (this._disposed || settledByDispose) {
+        const disposedErr = settledByDispose
+          ? Object.assign(new Error(pickLang(getActivePanelLang(), 'Очередь остановлена', 'Queue stopped')), { code: 'QUEUE_DISPOSED', dropped: true, taskId: entry.id })
+          : this._rejectEntry(entry, 'QUEUE_DISPOSED', pickLang(getActivePanelLang(), 'Очередь остановлена', 'Queue stopped'), true);
+        return { ok: false, id: entry.id, dropped: true, error: disposedErr };
+      }
       this._stats.completed += 1;
       this._stats.totalLatencyMs += Math.max(0, this._now() - startedAt);
       try {
@@ -1445,6 +1496,19 @@ export class Queue {
       return { ok: true, id: entry.id, result };
     } catch (err) {
       const errObj = err instanceof Error ? err : new Error(String(err || 'Queue step failed'));
+      if (this._disposed || settledByDispose) {
+        if (!settledByDispose) {
+          this._stats.lastDropReason = 'QUEUE_DISPOSED';
+          const disposedErr = this._rejectEntry(
+            entry,
+            'QUEUE_DISPOSED',
+            pickLang(getActivePanelLang(), 'Очередь остановлена', 'Queue stopped'),
+            true
+          );
+          return { ok: false, id: entry.id, dropped: true, error: disposedErr };
+        }
+        return { ok: false, id: entry.id, dropped: true, error: errObj };
+      }
       this._stats.failed += 1;
       if (errObj.code === 'QUEUE_TASK_TIMEOUT') {
         this._stats.timedOut += 1;
@@ -1460,10 +1524,8 @@ export class Queue {
       } catch {}
       return { ok: false, id: entry.id, error: errObj };
     } finally {
-      if (timeoutTimer) {
-        clearTimeout(timeoutTimer);
-        timeoutTimer = null;
-      }
+      this._activeEntries.delete(activeRecord);
+      cancelTimeout();
     }
   }
 
@@ -1612,7 +1674,14 @@ export class Queue {
 
   dispose() {
     this._disposed = true;
-    return this.clear('QUEUE_DISPOSED', pickLang(getActivePanelLang(), 'Очередь остановлена', 'Queue stopped'));
+    const msg = pickLang(getActivePanelLang(), 'Очередь остановлена', 'Queue stopped');
+    const active = Array.from(this._activeEntries);
+    this._activeEntries.clear();
+    for (const rec of active) {
+      rec.abortForDispose('QUEUE_DISPOSED', msg);
+    }
+    const clearedPending = this.clear('QUEUE_DISPOSED', msg);
+    return clearedPending + active.length;
   }
 
   getStats() {

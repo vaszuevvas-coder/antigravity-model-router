@@ -136,9 +136,12 @@ function resolveClosestAncestorRealpath(targetPath) {
 }
 
 function assertTargetInsideWorkspaceRealpath(filePath, workspaceRoot, isEn) {
-  const effectiveRoot = resolveEffectiveProjectRoot(filePath, workspaceRoot || '') || (workspaceRoot ? resolve(workspaceRoot) : '');
-  if (!effectiveRoot) return;
-  const realRoot = resolveClosestAncestorRealpath(effectiveRoot);
+  const cleanWs = safeStr(workspaceRoot, 1024).trim();
+  const anchorRoot = (cleanWs && cleanWs !== '__all__' && cleanWs !== '__auto__')
+    ? resolve(cleanWs)
+    : resolveEffectiveProjectRoot(filePath, '');
+  if (!anchorRoot) return;
+  const realRoot = resolveClosestAncestorRealpath(anchorRoot);
   const realParent = resolveClosestAncestorRealpath(dirname(filePath));
   if (!realRoot || !realParent) {
     throw new Error(isEn ? 'Unable to verify realpath inside workspace root' : 'Не удалось проверить реальный путь внутри воркспейса');
@@ -146,7 +149,7 @@ function assertTargetInsideWorkspaceRealpath(filePath, workspaceRoot, isEn) {
   const normRoot = process.platform === 'win32' ? realRoot.toLowerCase() : realRoot;
   const normParent = process.platform === 'win32' ? realParent.toLowerCase() : realParent;
   const rel = relative(normRoot, normParent);
-  if (rel !== '' && (rel.startsWith('..') || isAbsolute(rel))) {
+  if (rel !== '' && (/^\.\.(?:[\\/]|$)/.test(rel) || isAbsolute(rel))) {
     throw new Error(isEn ? 'Target parent resolves outside workspace root' : 'Родительская директория выходит за пределы воркспейса (симлинк/junction)');
   }
 }
@@ -774,17 +777,26 @@ export function listTurnCheckpoints(limit = 12, workspaceRoot = '') {
         filesSet: new Set(),
         checkpointIds: [],
         restoredCount: 0,
+        earliestByFile: new Map(),
       };
       grouped.set(grpKey, grp);
     }
     if (cp.fileName) grp.filesSet.add(cp.fileName);
     grp.checkpointIds.push(cp.id);
     if (cp.restored) grp.restoredCount += 1;
+    // filtered is newest -> oldest, so overwriting keeps the earliest pre-turn baseline per file
+    if (cp.filePath) {
+      grp.earliestByFile.set(normPathKey(cp.filePath), cp);
+    }
     if (!grp.turnLabel && cp.turnLabel) grp.turnLabel = safeStr(cp.turnLabel, 120);
   }
 
   const out = [];
   for (const grp of grouped.values()) {
+    const earliestBaselines = Array.from(grp.earliestByFile.values());
+    const allRestored = earliestBaselines.length > 0
+      ? earliestBaselines.every((cp) => Boolean(cp.restored))
+      : (grp.checkpointIds.length > 0 && grp.restoredCount === grp.checkpointIds.length);
     out.push({
       turnId: grp.turnId,
       workspaceRoot: grp.workspaceRoot,
@@ -797,7 +809,7 @@ export function listTurnCheckpoints(limit = 12, workspaceRoot = '') {
       editsCount: grp.checkpointIds.length,
       files: Array.from(grp.filesSet),
       checkpointIds: grp.checkpointIds,
-      allRestored: grp.checkpointIds.length > 0 && grp.restoredCount === grp.checkpointIds.length,
+      allRestored,
     });
     if (out.length >= safeLimit) break;
   }
@@ -807,6 +819,41 @@ export function listTurnCheckpoints(limit = 12, workspaceRoot = '') {
 function resolveTurnKeyMatch(cp, turnId) {
   const cpKey = safeStr(cp?.turnId, 128).trim() || `single_${cp?.id || ''}`;
   return cpKey === turnId;
+}
+
+function getTurnEarliestByFile(turnCps) {
+  const earliestByFile = new Map();
+  for (let i = turnCps.length - 1; i >= 0; i--) {
+    const cp = turnCps[i];
+    if (!cp?.filePath) continue;
+    const fKey = normPathKey(cp.filePath);
+    if (!earliestByFile.has(fKey)) {
+      earliestByFile.set(fKey, cp);
+    }
+  }
+  return earliestByFile;
+}
+
+function resolveLatestActiveTurnId(candidates) {
+  const turnsOrder = new Map();
+  for (const cp of candidates) {
+    if (!cp || !cp.id) continue;
+    const turnKey = safeStr(cp.turnId, 128).trim() || `single_${cp.id}`;
+    let cps = turnsOrder.get(turnKey);
+    if (!cps) {
+      cps = [];
+      turnsOrder.set(turnKey, cps);
+    }
+    cps.push(cp);
+  }
+  for (const [turnKey, cps] of turnsOrder.entries()) {
+    const earliest = getTurnEarliestByFile(cps);
+    if (Array.from(earliest.values()).some((cp) => !cp.restored)) {
+      return turnKey;
+    }
+  }
+  const fallback = candidates[0];
+  return safeStr(fallback?.turnId, 128).trim() || `single_${fallback?.id || ''}`;
 }
 
 /**
@@ -837,8 +884,7 @@ export function getTurnDiffSummary(turnId = 'latest', workspaceRoot = '', opts =
 
   let resolvedTurnId = cleanTurnArg;
   if (resolvedTurnId === 'latest') {
-    const firstActive = candidates.find((c) => !c.restored) || candidates[0];
-    resolvedTurnId = safeStr(firstActive.turnId, 128).trim() || `single_${firstActive.id}`;
+    resolvedTurnId = resolveLatestActiveTurnId(candidates);
   }
 
   // Filter checkpoints in this turn (list is newest -> oldest)
@@ -940,7 +986,7 @@ export function getTurnDiffSummary(turnId = 'latest', workspaceRoot = '', opts =
  * @returns {object}
  */
 export function rollbackTurn(turnId = 'latest', workspaceRoot = '', opts = {}) {
-  const { lang = 'ru', maxWaitMs = 12000 } = opts && typeof opts === 'object' ? opts : {};
+  const { lang = 'ru', maxWaitMs = 12000, modelTier = '', grade = '' } = opts && typeof opts === 'object' ? opts : {};
   const isEn = String(lang || '').trim().toLowerCase() === 'en';
   const cleanTurnArg = safeStr(turnId, 128).trim();
   const rawWs = safeStr(workspaceRoot, 1024).trim();
@@ -966,8 +1012,7 @@ export function rollbackTurn(turnId = 'latest', workspaceRoot = '', opts = {}) {
 
       let resolvedTurnId = cleanTurnArg;
       if (resolvedTurnId === 'latest') {
-        const targetCp = candidates.find((c) => !c.restored) || candidates[0];
-        resolvedTurnId = safeStr(targetCp.turnId, 128).trim() || `single_${targetCp.id}`;
+        resolvedTurnId = resolveLatestActiveTurnId(candidates);
       }
 
       const turnCps = candidates.filter((c) => resolveTurnKeyMatch(c, resolvedTurnId));
@@ -977,15 +1022,7 @@ export function rollbackTurn(turnId = 'latest', workspaceRoot = '', opts = {}) {
 
       // First select true earliest pre-turn baseline per file across ALL turnCps;
       // if that earliest baseline is already restored, skip the file instead of falling back to a mid-turn snapshot.
-      const earliestByFile = new Map();
-      for (let i = turnCps.length - 1; i >= 0; i--) {
-        const cp = turnCps[i];
-        if (!cp?.filePath) continue;
-        const fKey = normPathKey(cp.filePath);
-        if (!earliestByFile.has(fKey)) {
-          earliestByFile.set(fKey, cp);
-        }
-      }
+      const earliestByFile = getTurnEarliestByFile(turnCps);
       const baselineByFile = new Map();
       for (const [fKey, cp] of earliestByFile.entries()) {
         if (!cp.restored) {
@@ -1054,6 +1091,10 @@ export function rollbackTurn(turnId = 'latest', workspaceRoot = '', opts = {}) {
           deletedFiles,
           count: restoredFiles.length + deletedFiles.length,
           primaryCheckpoint: primaryCp,
+          rolledBackItems: Array.from(baselineByFile.values()).map((cp) => ({
+            filePath: cp.filePath,
+            workspaceRoot: cp.workspaceRoot || '',
+          })),
         };
       } catch (err) {
         if (restoredFiles.length > 0 || deletedFiles.length > 0) {
@@ -1113,6 +1154,20 @@ export function rollbackTurn(turnId = 'latest', workspaceRoot = '', opts = {}) {
         workspaceRoot: effectiveWs,
         success: false,
         signalType: 'rollback',
+        modelTier: safeStr(modelTier, 64).trim() || cp0.modelTier || '',
+        grade: safeStr(grade, 8).trim() || cp0.grade || 'M',
+      });
+    } catch {}
+  }
+
+  for (const item of lockOutcome.rolledBackItems || []) {
+    const effectiveFileWs = resolveEffectiveProjectRoot(item.filePath, item.workspaceRoot || '');
+    try {
+      recordFileFragility({
+        filePath: item.filePath,
+        workspaceRoot: effectiveFileWs,
+        success: false,
+        eventType: 'rollback',
       });
     } catch {}
   }

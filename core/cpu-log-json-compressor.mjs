@@ -317,15 +317,15 @@ function setOwnProp(obj, key, val) {
   }
 }
 
-function pruneObjectKeys(value, pruneEmpty) {
-  if (!isPlainObject(value)) return value;
+function pruneObjectKeys(value, pruneEmpty, depth = 0) {
+  if (depth > 12 || !isPlainObject(value)) return value;
   const out = {};
   for (const [k, v] of Object.entries(value)) {
     if (pruneEmpty) {
       if (v === null || v === undefined || v === '') continue;
       if (Array.isArray(v) && v.length === 0) continue;
     }
-    setOwnProp(out, k, isPlainObject(v) ? pruneObjectKeys(v, pruneEmpty) : v);
+    setOwnProp(out, k, isPlainObject(v) ? pruneObjectKeys(v, pruneEmpty, depth + 1) : v);
   }
   return out;
 }
@@ -500,19 +500,22 @@ export function crushStructuredPayload(rawText = '', { minChars = 500, sampleKee
 
   if (requestedFormat === 'toon' && Array.isArray(parsed)) {
     const toonRes = crushJsonArrayToToon(parsed, { sampleKeep, maxAnomalies });
-    if (toonRes.ok && toonRes.wasCrushed && toonRes.toonChars < originalChars) {
-      const savedChars = originalChars - toonRes.toonChars;
-      return {
-        crushed: toonRes.toon,
-        wasCrushed: true,
-        format: 'toon',
-        anomaliesKept: toonRes.anomaliesKept,
-        originalChars,
-        crushedChars: toonRes.toonChars,
-        savedChars,
-        savedTokensEstimate: Math.round(savedChars / 3.8),
-        elapsedMs: Number((performance.now() - t0).toFixed(3)),
-      };
+    if (toonRes.ok && toonRes.wasCrushed) {
+      const safeToon = redactSecretsInText(toonRes.toon);
+      if (safeToon.length < originalChars) {
+        const savedChars = originalChars - safeToon.length;
+        return {
+          crushed: safeToon,
+          wasCrushed: true,
+          format: 'toon',
+          anomaliesKept: toonRes.anomaliesKept,
+          originalChars,
+          crushedChars: safeToon.length,
+          savedChars,
+          savedTokensEstimate: Math.round(savedChars / 3.8),
+          elapsedMs: Number((performance.now() - t0).toFixed(3)),
+        };
+      }
     }
   }
 
@@ -528,12 +531,16 @@ export function crushStructuredPayload(rawText = '', { minChars = 500, sampleKee
       const res = crushHomogeneousArray(parsed, homo.schemaKeys, { sampleKeep, maxAnomalies, pruneEmpty });
       totalAnomaliesKept += res.anomaliesKept;
       const lines = [res.schemaLine];
-      for (const n of res.keptNormals) lines.push(JSON.stringify(n));
-      if (res.omittedLine) lines.push(res.omittedLine);
-      for (const a of res.keptAnomalies) lines.push(JSON.stringify(a));
+      try {
+        for (const n of res.keptNormals) lines.push(JSON.stringify(n));
+        if (res.omittedLine) lines.push(res.omittedLine);
+        for (const a of res.keptAnomalies) lines.push(JSON.stringify(a));
+      } catch {
+        return noOpResult(format);
+      }
       if (res.extraAnomalyLine) lines.push(res.extraAnomalyLine);
 
-      const candidate = lines.join('\n');
+      const candidate = redactSecretsInText(lines.join('\n'));
       if (candidate.length < originalChars) {
         const crushedChars = candidate.length;
         const savedChars = originalChars - crushedChars;
@@ -608,7 +615,16 @@ export function crushStructuredPayload(rawText = '', { minChars = 500, sampleKee
 
   if (!isTopLevelHomogeneous) {
     const transformed = transformNode(parsed, 0);
-    const candidate = JSON.stringify(transformed);
+    let rawCandidate = '';
+    try {
+      rawCandidate = JSON.stringify(transformed);
+    } catch {
+      return noOpResult(format);
+    }
+    if (typeof rawCandidate !== 'string') {
+      return noOpResult(format);
+    }
+    const candidate = redactSecretsInText(rawCandidate);
     const savedChars = originalChars - candidate.length;
     const significantCompact = savedChars >= originalChars * 0.25;
     if (candidate.length < originalChars && (didStructuralCrush || significantCompact)) {

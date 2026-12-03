@@ -6,7 +6,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { statSync } from 'node:fs';
+import fs from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { updateJsonAtomicSync, safeReadJsonSync } from './safe-json.mjs';
@@ -266,11 +266,17 @@ function loadStore() {
   }
   let st = null;
   try {
-    st = statSync(circuitFile);
-  } catch {
-    const empty = createInitialStore();
-    _cachedCircuitStore = { filePath: circuitFile, mtimeMs: 0, size: 0, checkedAt: now, nextExpiryAt: Infinity, store: empty };
-    return empty;
+    st = fs.statSync(circuitFile);
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      const empty = createInitialStore();
+      _cachedCircuitStore = { filePath: circuitFile, mtimeMs: 0, size: 0, checkedAt: now, nextExpiryAt: Infinity, store: empty };
+      return empty;
+    }
+    if (_cachedCircuitStore.store && _cachedCircuitStore.filePath === circuitFile) {
+      return _cachedCircuitStore.store;
+    }
+    return createInitialStore();
   }
   if (
     _cachedCircuitStore.store &&
@@ -413,10 +419,19 @@ export function recordEditStateHash(opts = {}) {
       state.reason = `Warning: repeated file state (2x) in ${basename(absPath)}`;
       state.targetFile = absPath;
     } else if (state.status === 'WARNING') {
-      state.status = 'CLOSED';
-      state.repeatCount = count;
-      state.reason = '';
-      state.targetFile = '';
+      const resolvedWarnTarget = state.targetFile ? resolveScopedFilePath(state.targetFile, workspaceRoot) : '';
+      const warnTargetNorm = resolvedWarnTarget
+        ? (process.platform === 'win32' ? resolvedWarnTarget.toLowerCase() : resolvedWarnTarget)
+        : '';
+      const isEditLoopWarning =
+        /^Warning:\s*repeated file state\b/i.test(String(state.reason || '')) ||
+        (!/^Warning:\s*repeated error\b/i.test(String(state.reason || '')) && state.errorFingerprints.length === 0);
+      if (warnTargetNorm && warnTargetNorm === normTarget && isEditLoopWarning) {
+        state.status = 'CLOSED';
+        state.repeatCount = 0;
+        state.reason = '';
+        state.targetFile = null;
+      }
     }
 
     store.buckets[bucketKey] = state;
@@ -507,12 +522,12 @@ export function recordErrorFingerprint(opts = {}) {
       state.repeatCount = Math.max(3, countInLast5);
       state.reason = `Repeated error 3x (${source}): ${cleanPreview}`;
       state.trippedAt = now;
-      state.targetFile = scopedFile || state.targetFile;
+      state.targetFile = scopedFile || null;
     } else if ((consecutive2 || countInLast5 === 2) && state.status !== 'TRIPPED') {
       state.status = 'WARNING';
       state.repeatCount = 2;
       state.reason = `Warning: repeated error 2x (${source}): ${cleanPreview}`;
-      if (scopedFile) state.targetFile = scopedFile;
+      state.targetFile = scopedFile || null;
     }
 
     store.buckets[bucketKey] = state;

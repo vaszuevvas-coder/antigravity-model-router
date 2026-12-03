@@ -349,6 +349,8 @@ export function buildVideoPreviewHtml(input, options = {}) {
       let currentSpeed = 1;
       let currentTime = 0;
       let showMasks = false;
+      let aspectReloadGen = 0;
+      let pendingReload = null;
 
       function activeSpec() {
         return MODEL.targets[activeAspect] || MODEL.targets[MODEL.availableFormats[0]];
@@ -462,6 +464,10 @@ export function buildVideoPreviewHtml(input, options = {}) {
 
       scrubberEl.addEventListener('input', () => {
         currentTime = Number(scrubberEl.value) || 0;
+        if (pendingReload) {
+          pendingReload.targetTime = currentTime;
+          pendingReload.rawTargetTime = currentTime;
+        }
         if (isPlaying) {
           isPlaying = false;
           dispatchToFrame('PAUSE');
@@ -480,18 +486,31 @@ export function buildVideoPreviewHtml(input, options = {}) {
         });
       });
 
+      frameEl.addEventListener('load', () => {
+        if (!pendingReload || pendingReload.gen !== aspectReloadGen) return;
+        const job = pendingReload;
+        pendingReload = null;
+        const spec = activeSpec();
+        const resumeTime = Math.min(job.targetTime, Number(spec.durationSec) || job.targetTime);
+        currentTime = resumeTime;
+        dispatchToFrame('SPEED', { rate: currentSpeed });
+        dispatchToFrame('SEEK', { timeSec: resumeTime });
+        if (isPlaying) dispatchToFrame('PLAY');
+        syncReadout();
+      });
+
       aspectBtns.forEach((btn) => {
         btn.addEventListener('click', () => {
           const next = btn.getAttribute('data-aspect');
           if (!next || !MODEL.targets[next] || next === activeAspect) return;
+          const rawTime = pendingReload ? pendingReload.rawTargetTime : currentTime;
           activeAspect = next;
           dispatchToFrame('ASPECT', { aspect: next });
           const spec = activeSpec();
-          frameEl.addEventListener('load', () => {
-            dispatchToFrame('SPEED', { rate: currentSpeed });
-            dispatchToFrame('SEEK', { timeSec: Math.min(currentTime, spec.durationSec) });
-            if (isPlaying) dispatchToFrame('PLAY');
-          }, { once: true });
+          const targetTime = Math.min(rawTime, Number(spec.durationSec) || rawTime);
+          const gen = ++aspectReloadGen;
+          pendingReload = { gen, targetTime, rawTargetTime: rawTime };
+          currentTime = targetTime;
           frameEl.srcdoc = spec.srcdocHtml;
           layoutStage();
           syncReadout();
@@ -509,6 +528,7 @@ export function buildVideoPreviewHtml(input, options = {}) {
       window.addEventListener('message', (ev) => {
         const d = ev && ev.data;
         if (!d || typeof d !== 'object' || d.channel !== CHANNEL || d.type !== 'STATE') return;
+        if (pendingReload) return;
         if (Number.isFinite(Number(d.timeSec))) {
           currentTime = Number(d.timeSec);
           syncReadout();

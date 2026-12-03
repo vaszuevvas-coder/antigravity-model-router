@@ -56,7 +56,7 @@ function findBrowserExecutable() {
   return candidates.find((p) => p && fs.existsSync(p)) || null;
 }
 
-async function launchCdp(browserExe, userDataDir) {
+async function launchCdp(browserExe, userDataDir, { registerHandle = () => {}, unregisterHandle = () => {} } = {}) {
   const proc = spawn(browserExe, [
     '--headless=new',
     '--disable-gpu',
@@ -70,6 +70,13 @@ async function launchCdp(browserExe, userDataDir) {
   ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
 
   let ws = null;
+  const procHandle = {
+    close() {
+      try { ws?.close?.(); } catch {}
+      killBrowser(proc);
+    },
+  };
+  registerHandle(procHandle);
   try {
     const { cdpPort } = await new Promise((resolveUrl, rejectUrl) => {
       let logs = '';
@@ -203,16 +210,21 @@ async function launchCdp(browserExe, userDataDir) {
       waiters.add(w);
     });
 
-    return {
+    const cdpClient = {
       send,
       waitForEvent,
       close() {
+        unregisterHandle(procHandle);
         failAll(new Error('CDP closed'));
         try { ws.close(); } catch {}
         killBrowser(proc);
       },
     };
+    registerHandle(cdpClient);
+    unregisterHandle(procHandle);
+    return cdpClient;
   } catch (err) {
+    unregisterHandle(procHandle);
     try { ws?.close?.(); } catch {}
     killBrowser(proc);
     throw err;
@@ -259,12 +271,30 @@ export function startStaticServer(docsDir, framesRoot) {
     const total = stat.size;
     const ext = path.extname(abs).toLowerCase();
     const contentType = mime[ext] || 'application/octet-stream';
-    const range = req.headers.range;
+    const range = typeof req.headers.range === 'string' ? req.headers.range.trim() : '';
     if (range && /^bytes=\d*-\d*$/i.test(range)) {
       const [rawStart, rawEnd] = range.replace(/^bytes=/i, '').split('-');
-      const start = rawStart ? Number(rawStart) : 0;
-      const end = rawEnd ? Math.min(total - 1, Number(rawEnd)) : total - 1;
-      if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= total) {
+      let start;
+      let end;
+      if (!rawStart && !rawEnd) {
+        res.writeHead(416, { 'Content-Range': `bytes */${total}` });
+        res.end();
+        return;
+      }
+      if (!rawStart) {
+        const suffixLen = Number(rawEnd);
+        if (!Number.isFinite(suffixLen) || suffixLen <= 0 || total <= 0) {
+          res.writeHead(416, { 'Content-Range': `bytes */${total}` });
+          res.end();
+          return;
+        }
+        start = Math.max(0, total - suffixLen);
+        end = total - 1;
+      } else {
+        start = Number(rawStart);
+        end = rawEnd ? Math.min(total - 1, Number(rawEnd)) : total - 1;
+      }
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start > end || start >= total) {
         res.writeHead(416, { 'Content-Range': `bytes */${total}` });
         res.end();
         return;
@@ -382,9 +412,18 @@ export function selectPendingChapterJobs(jobs, rawOpts = {}) {
 }
 
 export async function runChapterWorkerPool(pendingJobs, rawOpts = {}) {
-  const { concurrency = 4, renderJob } = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
+  const { concurrency = 4, renderJob, signal = null } = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
   const list = Array.isArray(pendingJobs) ? pendingJobs : [];
   if (list.length === 0) return;
+
+  const toAbortError = () => (
+    signal?.reason instanceof Error
+      ? signal.reason
+      : new Error(typeof signal?.reason === 'string' && signal.reason ? signal.reason : 'Chapter worker pool aborted')
+  );
+  if (signal?.aborted) {
+    throw toAbortError();
+  }
 
   let nextJobIdx = 0;
   let aborted = false;
@@ -393,11 +432,12 @@ export async function runChapterWorkerPool(pendingJobs, rawOpts = {}) {
 
   const registerHandle = (handle) => {
     if (!handle) return handle;
-    activeHandles.add(handle);
     if (aborted) {
       try { handle.abort?.(); } catch {}
       try { handle.close?.(); } catch {}
+      return handle;
     }
+    activeHandles.add(handle);
     return handle;
   };
   const unregisterHandle = (handle) => {
@@ -407,10 +447,15 @@ export async function runChapterWorkerPool(pendingJobs, rawOpts = {}) {
     if (!firstErr) firstErr = err;
     aborted = true;
     for (const h of Array.from(activeHandles)) {
+      activeHandles.delete(h);
       try { h.abort?.(); } catch {}
       try { h.close?.(); } catch {}
     }
   };
+  const onSignalAbort = () => {
+    triggerAbort(toAbortError());
+  };
+  signal?.addEventListener?.('abort', onSignalAbort, { once: true });
 
   const workerCount = Math.min(Math.max(1, Number(concurrency) || 1), list.length);
   const workers = Array.from({ length: workerCount }, async (_, wId) => {
@@ -431,8 +476,64 @@ export async function runChapterWorkerPool(pendingJobs, rawOpts = {}) {
     }
   });
 
-  await Promise.allSettled(workers);
+  try {
+    await Promise.allSettled(workers);
+  } finally {
+    signal?.removeEventListener?.('abort', onSignalAbort);
+  }
   if (firstErr) throw firstErr;
+}
+
+export function installRenderSignalHandlers({
+  targetProcess = process,
+  abortController = null,
+  getStaticServer = () => null,
+  tmpDir = '',
+  stagingFiles = null,
+  exitFn = (code) => process.exit(code),
+} = {}) {
+  let signalHandled = false;
+  const cleanupResources = (signalName = '') => {
+    try {
+      if (abortController && !abortController.signal?.aborted) {
+        abortController.abort(new Error(signalName ? `Interrupted by ${signalName}` : 'Render cleanup'));
+      }
+    } catch {}
+    const srv = typeof getStaticServer === 'function' ? getStaticServer() : null;
+    try { srv?.server?.close?.(); } catch {}
+    try { srv?.server?.closeAllConnections?.(); } catch {}
+    if (stagingFiles) {
+      for (const stagingPath of Array.from(stagingFiles)) {
+        try {
+          if (stagingPath && fs.existsSync(stagingPath)) {
+            fs.rmSync(stagingPath, { force: true, maxRetries: 5, retryDelay: 120 });
+          }
+        } catch {}
+      }
+      if (typeof stagingFiles.clear === 'function') stagingFiles.clear();
+    }
+    if (tmpDir) {
+      try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 }); } catch {}
+    }
+  };
+  const onSignal = (sig) => {
+    if (signalHandled) return;
+    signalHandled = true;
+    cleanupResources(sig);
+    exitFn(sig === 'SIGINT' ? 130 : 143);
+  };
+  const onSigInt = () => onSignal('SIGINT');
+  const onSigTerm = () => onSignal('SIGTERM');
+  targetProcess.on('SIGINT', onSigInt);
+  targetProcess.on('SIGTERM', onSigTerm);
+  return {
+    onSignal,
+    cleanupResources,
+    dispose() {
+      targetProcess.off('SIGINT', onSigInt);
+      targetProcess.off('SIGTERM', onSigTerm);
+    },
+  };
 }
 
 export function writeChapterCacheMetaAtomic(metaPath, payload) {
@@ -462,16 +563,18 @@ async function renderChapterSegment({
   isAborted = () => false,
   registerHandle = () => {},
   unregisterHandle = () => {},
+  activeStagingFiles = null,
 }) {
   let cdp = null;
   let ffCtrl = null;
   const tmpMp4Path = createAtomicChapterStagingPath(outMp4Path);
+  activeStagingFiles?.add?.(tmpMp4Path);
   try {
     if (cacheMetaPath) {
       try { if (fs.existsSync(cacheMetaPath)) fs.unlinkSync(cacheMetaPath); } catch {}
     }
     if (isAborted()) throw new Error(`Aborted before starting ${chapter.id}`);
-    cdp = await launchCdp(browserExe, tmpProfileDir);
+    cdp = await launchCdp(browserExe, tmpProfileDir, { registerHandle, unregisterHandle });
     registerHandle(cdp);
     if (isAborted()) throw new Error(`Aborted after CDP launch for ${chapter.id}`);
     await cdp.send('Page.enable');
@@ -517,12 +620,14 @@ async function renderChapterSegment({
     unregisterHandle(ffCtrl);
     ffCtrl = null;
     fs.renameSync(tmpMp4Path, outMp4Path);
+    activeStagingFiles?.delete?.(tmpMp4Path);
   } finally {
     unregisterHandle(ffCtrl);
     unregisterHandle(cdp);
     try { ffCtrl?.abort?.(); } catch {}
     try { cdp?.close?.(); } catch {}
     try { if (fs.existsSync(tmpMp4Path)) fs.unlinkSync(tmpMp4Path); } catch {}
+    activeStagingFiles?.delete?.(tmpMp4Path);
   }
 }
 
@@ -639,6 +744,14 @@ async function main() {
   const { cues: sfxCues, variety } = buildShowcaseSfxCues(timeline, manifest);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunnel-8m-render-'));
   let staticSrv = null;
+  const abortController = new AbortController();
+  const activeStagingFiles = new Set();
+  const signalGuard = installRenderSignalHandlers({
+    abortController,
+    getStaticServer: () => staticSrv,
+    tmpDir,
+    stagingFiles: activeStagingFiles,
+  });
 
   try {
     const rawMixWav = path.join(tmpDir, 'master-mix-raw.wav');
@@ -695,6 +808,7 @@ async function main() {
 
     await runChapterWorkerPool(pendingJobs, {
       concurrency: CONCURRENCY,
+      signal: abortController.signal,
       renderJob: async (job, wId, ctx) => {
         const profDir = path.join(tmpDir, `prof-${wId}-${job.chapter.id}`);
         await renderChapterSegment({
@@ -710,6 +824,7 @@ async function main() {
           isAborted: ctx.isAborted,
           registerHandle: ctx.registerHandle,
           unregisterHandle: ctx.unregisterHandle,
+          activeStagingFiles,
         });
         writeChapterCacheMetaAtomic(job.cacheMetaPath, {
           cacheKey: job.cacheKey,
@@ -758,9 +873,8 @@ async function main() {
     const mb = (fs.statSync(finalMp4Path).size / (1024 * 1024)).toFixed(2);
     console.log(`✓ Готово: ${finalMp4Path} (${mb} MB) | ${htmlPath}`);
   } finally {
-    try { staticSrv?.server?.close?.(); } catch {}
-    try { staticSrv?.server?.closeAllConnections?.(); } catch {}
-    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 }); } catch {}
+    signalGuard.dispose();
+    signalGuard.cleanupResources();
   }
 }
 

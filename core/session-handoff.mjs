@@ -897,13 +897,16 @@ export function recordAnchoredLedger(rawOpts = {}) {
  * @param {string} [workspaceRoot='']
  * @returns {{ version: number, lastConvoId: string, lastDomain: string, updatedAt: string|null, recentGoals: Array<string>, touchedFiles: Array<object> }}
  */
-export function getSessionHandoff(workspaceRoot = '', { createDir = true } = {}) {
+export function getSessionHandoff(workspaceRoot = '', { createDir = false } = {}) {
   const isEphemeral = isEphemeralTestWorkspace(workspaceRoot);
-  if (workspaceRoot && !resolveValidWorkspaceDir(workspaceRoot)) {
+  const validWs = resolveValidWorkspaceDir(workspaceRoot);
+  if (workspaceRoot && !validWs) {
     return createInitialState();
   }
 
-  const primaryPath = getStoragePath(workspaceRoot, { createDir });
+  const isRealWsInTest = Boolean(validWs && !isEphemeral && process.env.NODE_TEST_CONTEXT);
+  const effectiveCreateDir = Boolean(createDir) && !isRealWsInTest;
+  const primaryPath = getStoragePath(workspaceRoot, { createDir: effectiveCreateDir });
   const mirrorFile = getMirrorFile();
   const normWs = normWsPath(workspaceRoot);
   let state = safeReadJsonSync(primaryPath, createInitialState, { selfHeal: false });
@@ -1135,39 +1138,49 @@ export function getOrBuildProjectPassport(workspaceRoot = '', { createDir = true
     return existing;
   }
 
+  const existingEntrypoints = Array.isArray(existing?.entrypoints) ? existing.entrypoints.filter(Boolean) : [];
+  const existingInvariants = Array.isArray(existing?.invariants) ? existing.invariants.filter(Boolean) : [];
+  const existingDecisions = Array.isArray(existing?.decisions) ? existing.decisions : [];
+
+  const mergePassportList = (savedList, detectedList) => {
+    const saved = Array.isArray(savedList) ? savedList.filter(Boolean) : [];
+    const detected = Array.isArray(detectedList) ? detectedList.filter(Boolean) : [];
+    return Array.from(new Set([...saved, ...detected])).slice(0, 5);
+  };
+
   if (!targetDir) {
     return {
-      version: 1,
-      name: '',
-      stack: '',
-      entrypoints: [],
-      invariants: [],
-      decisions: [],
-      updatedAt: new Date().toISOString()
+      version: existing?.version || 1,
+      name: existing?.name || '',
+      stack: existing?.stack || '',
+      entrypoints: existingEntrypoints.slice(0, 5),
+      invariants: existingInvariants.slice(0, 5),
+      decisions: existingDecisions,
+      updatedAt: existing?.updatedAt || new Date().toISOString()
     };
   }
   const detection = detectProjectPassport(targetDir);
 
   if (!detection.detected) {
     return {
-      version: 1,
-      name: '',
-      stack: '',
-      entrypoints: [],
-      invariants: [],
-      decisions: Array.isArray(existing?.decisions) ? existing.decisions : [],
-      updatedAt: new Date().toISOString()
+      version: existing?.version || 1,
+      name: existing?.name || '',
+      stack: existing?.stack || '',
+      entrypoints: existingEntrypoints.slice(0, 5),
+      invariants: existingInvariants.slice(0, 5),
+      decisions: existingDecisions,
+      updatedAt: existing?.updatedAt || new Date().toISOString()
     };
   }
 
   if (!effectiveCreateDir) {
     return {
-      version: 1,
-      name: detection.name || basename(targetDir),
+      version: existing?.version || 1,
+      name: detection.name || existing?.name || basename(targetDir),
       stack: detection.stack || '',
-      entrypoints: detection.entrypoints || [],
-      invariants: detection.invariants || [],
-      decisions: Array.isArray(existing?.decisions) ? existing.decisions : [],
+      entrypoints: mergePassportList(existingEntrypoints, detection.entrypoints),
+      invariants: mergePassportList(existingInvariants, detection.invariants),
+      decisions: existingDecisions,
       updatedAt: new Date().toISOString()
     };
   }
@@ -1179,11 +1192,11 @@ export function getOrBuildProjectPassport(workspaceRoot = '', { createDir = true
       return cur;
     }
     return {
-      version: 1,
-      name: detection.name || basename(targetDir),
+      version: cur?.version || 1,
+      name: detection.name || cur?.name || basename(targetDir),
       stack: detection.stack || '',
-      entrypoints: detection.entrypoints || [],
-      invariants: detection.invariants || [],
+      entrypoints: mergePassportList(cur?.entrypoints, detection.entrypoints),
+      invariants: mergePassportList(cur?.invariants, detection.invariants),
       decisions: Array.isArray(cur?.decisions) ? cur.decisions : [],
       updatedAt: new Date().toISOString()
     };

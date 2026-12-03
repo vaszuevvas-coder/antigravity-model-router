@@ -9,7 +9,7 @@
 
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { atomicWriteJsonSync, safeReadJsonSync } from './safe-json.mjs';
@@ -518,7 +518,6 @@ async function isLocalChatModelWarm(cfg, { psTimeoutMs = SEMANTIC_TRIAGE_DEFAULT
  */
 const VALID_ARBITER_INTENTS = new Set(['question', 'read_only', 'edit', 'code', 'mutation']);
 const VALID_ARBITER_DEPTHS = new Set(['tiny', 'small', 'routine', 'medium', 'integrated', 'deep']);
-const VALID_ARBITER_SCOPES = new Set(['narrow', 'small', 'moderate', 'medium', 'wide']);
 
 export function mapLlmArbiterJsonToClass(parsed) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
@@ -527,28 +526,30 @@ export function mapLlmArbiterJsonToClass(parsed) {
   const scope = String(parsed.scope || '').trim().toLowerCase();
   const risk = String(parsed.risk || '').trim().toLowerCase();
 
-  if (
-    !VALID_ARBITER_INTENTS.has(intent) &&
-    !VALID_ARBITER_DEPTHS.has(depth) &&
-    !VALID_ARBITER_SCOPES.has(scope)
-  ) {
-    return null;
-  }
-
   if (intent === 'question' || intent === 'read_only') {
     return { cls: 'read_only', confidence: 0.84 };
   }
-  if (depth === 'deep' && (scope === 'wide' || risk === 'high' && scope === 'wide')) {
+  if (intent && !VALID_ARBITER_INTENTS.has(intent)) {
+    return null;
+  }
+  if (!VALID_ARBITER_DEPTHS.has(depth)) {
+    return null;
+  }
+
+  if (depth === 'deep' && scope === 'wide') {
     return { cls: 'arch_critical_xl', confidence: 0.86 };
   }
   if (depth === 'deep') {
     return { cls: 'narrow_deep', confidence: 0.84 };
   }
-  if (scope === 'wide' && depth === 'routine') {
-    return { cls: 'wide_routine', confidence: 0.8 };
-  }
   if (scope === 'wide') {
-    return { cls: 'arch_critical_xl', confidence: 0.78 };
+    if (depth === 'tiny' || depth === 'small' || depth === 'routine') {
+      return { cls: 'wide_routine', confidence: 0.8 };
+    }
+    if (depth === 'integrated' && risk === 'high') {
+      return { cls: 'arch_critical_xl', confidence: 0.78 };
+    }
+    return { cls: 'wide_routine', confidence: 0.76 };
   }
   if (depth === 'tiny' || depth === 'small') {
     return { cls: 'small_s', confidence: 0.78 };
@@ -664,20 +665,52 @@ export async function classifyGreyZoneWithLocalLlm(
  * @param {string} promptText
  * @param {object} [opts={}]
  */
+const WARMUP_LOCK_FILE_NAME = 'semantic-triage-warm.lock';
+const WARMUP_LOCK_STALE_MS = 60_000;
+
+function releaseWarmupLock(lockFile) {
+  if (!lockFile) return;
+  try {
+    unlinkSync(lockFile);
+  } catch {}
+}
+
+function acquireWarmupLock(lockFile, staleMs = WARMUP_LOCK_STALE_MS) {
+  const tryExclusiveCreate = () => {
+    try {
+      writeFileSync(lockFile, `${process.pid}:${Date.now()}`, { encoding: 'utf8', flag: 'wx' });
+      return 'acquired';
+    } catch (err) {
+      if (err && err.code === 'EEXIST') return 'exists';
+      return 'error';
+    }
+  };
+
+  const first = tryExclusiveCreate();
+  if (first === 'acquired') return true;
+  if (first !== 'exists') return false;
+
+  try {
+    const ageMs = Date.now() - Number(statSync(lockFile).mtimeMs || 0);
+    if (ageMs > -5000 && ageMs < staleMs) return false;
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') return false;
+    return tryExclusiveCreate() === 'acquired';
+  }
+
+  releaseWarmupLock(lockFile);
+  return tryExclusiveCreate() === 'acquired';
+}
+
 function spawnDetachedPrototypeWarmup({ cacheDir = '', spawnFn = null } = {}) {
+  let lockFile = '';
+  let lockAcquired = false;
   try {
     const targetCacheDir = cacheDir || getGpuCacheDir();
     mkdirSync(targetCacheDir, { recursive: true });
-    const lockFile = join(targetCacheDir, 'semantic-triage-warm.lock');
-    if (existsSync(lockFile)) {
-      try {
-        const ageMs = Date.now() - Number(statSync(lockFile).mtimeMs || 0);
-        if (ageMs >= 0 && ageMs < 60_000) return false;
-      } catch {}
-    }
-    try {
-      writeFileSync(lockFile, String(process.pid), 'utf8');
-    } catch {}
+    lockFile = join(targetCacheDir, WARMUP_LOCK_FILE_NAME);
+    lockAcquired = acquireWarmupLock(lockFile);
+    if (!lockAcquired) return false;
     const scriptPath = fileURLToPath(import.meta.url);
     const args = [scriptPath, '--warm', ...(cacheDir ? ['--cache-dir', cacheDir] : [])];
     const sp = typeof spawnFn === 'function' ? spawnFn : spawn;
@@ -690,9 +723,17 @@ function spawnDetachedPrototypeWarmup({ cacheDir = '', spawnFn = null } = {}) {
         ...(cacheDir ? { TUNNEL_CACHE_DIR: cacheDir } : {}),
       },
     });
+    if (child && typeof child.on === 'function') {
+      child.on('error', () => {
+        releaseWarmupLock(lockFile);
+      });
+    }
     child?.unref?.();
     return true;
   } catch {
+    if (lockAcquired) {
+      releaseWarmupLock(lockFile);
+    }
     return false;
   }
 }
@@ -926,7 +967,15 @@ const isMainEntry = (() => {
 if (isMainEntry && process.argv.includes('--warm')) {
   const cdIdx = process.argv.indexOf('--cache-dir');
   const cliCacheDir = cdIdx >= 0 ? String(process.argv[cdIdx + 1] || '').trim() : '';
+  const targetCacheDir = cliCacheDir || getGpuCacheDir();
+  const lockFile = join(targetCacheDir, WARMUP_LOCK_FILE_NAME);
+  let exitCode = 0;
   warmSemanticTriagePrototypes({ cacheDir: cliCacheDir })
-    .then(() => process.exit(0))
-    .catch(() => process.exit(1));
+    .catch(() => {
+      exitCode = 1;
+    })
+    .finally(() => {
+      releaseWarmupLock(lockFile);
+      process.exit(exitCode);
+    });
 }

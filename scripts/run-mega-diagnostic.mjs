@@ -246,8 +246,9 @@ export function killBrowserProc(proc) {
   } catch {}
 }
 
-export async function launchBrowserCdp(browserExe, userDataDir) {
-  const proc = spawn(
+export async function launchBrowserCdp(browserExe, userDataDir, opts = {}) {
+  const spawnFn = typeof opts?.spawnFn === 'function' ? opts.spawnFn : spawn;
+  const proc = spawnFn(
     browserExe,
     [
       '--headless=new',
@@ -271,6 +272,9 @@ export async function launchBrowserCdp(browserExe, userDataDir) {
         clearTimeout(timer);
         proc.stderr?.off('data', onData);
         proc.stdout?.off('data', onData);
+        // Keep draining both pipes after port discovery so Chromium never deadlocks on full OS buffers.
+        proc.stderr?.resume?.();
+        proc.stdout?.resume?.();
         proc.off('error', onError);
         proc.off('exit', onExit);
       };
@@ -487,26 +491,31 @@ export async function launchBrowserCdp(browserExe, userDataDir) {
   }
 }
 
-async function runContour5LiveGpu() {
+export async function runContour5LiveGpu(deps = {}) {
   const t0 = Date.now();
-  const [
-    {
+  let gpuName = '';
+  let shutdownCpuPool = null;
+  let destroyOllamaKeepAliveAgents = null;
+
+  try {
+    const [gpuMod, cpuMod] = await Promise.all([
+      deps?.gpuMod ? Promise.resolve(deps.gpuMod) : import('../core/local-gpu-engine.mjs'),
+      deps?.cpuMod ? Promise.resolve(deps.cpuMod) : import('../core/cpu-worker-pool.mjs'),
+    ]);
+    const {
       getGpuStatusSnapshot,
       embedTexts,
       peekWarmSemanticSkills,
       distillText,
-      destroyOllamaKeepAliveAgents,
-    },
-    { runCpuBatch, shutdownCpuPool },
-  ] = await Promise.all([
-    import('../core/local-gpu-engine.mjs'),
-    import('../core/cpu-worker-pool.mjs'),
-  ]);
+      destroyOllamaKeepAliveAgents: destroyOllama,
+    } = gpuMod;
+    const { runCpuBatch, shutdownCpuPool: shutdownPool } = cpuMod;
+    destroyOllamaKeepAliveAgents = destroyOllama;
+    shutdownCpuPool = shutdownPool;
 
-  try {
     const status = await getGpuStatusSnapshot({ force: true });
     const ollamaRunning = Boolean(status?.ollama?.running);
-    const gpuName = status?.hardware?.name || 'unknown';
+    gpuName = status?.hardware?.name || 'unknown';
     if (!ollamaRunning) {
       return {
         ok: false,
@@ -578,17 +587,32 @@ async function runContour5LiveGpu() {
       distillChars: `${sampleTrace.length}->${distillRes.summary.length}`,
       cpuBatchItems: cpuOut.length,
     };
+  } catch (err) {
+    return {
+      ok: false,
+      elapsedMs: Date.now() - t0,
+      error: err?.message || String(err),
+      ...(gpuName ? { gpuName } : {}),
+    };
   } finally {
-    try { await shutdownCpuPool(); } catch {}
-    try { destroyOllamaKeepAliveAgents(); } catch {}
+    try { await shutdownCpuPool?.(); } catch {}
+    try { destroyOllamaKeepAliveAgents?.(); } catch {}
   }
 }
 
-async function runContour6LiveCdp(screenshotsDir = '') {
+export async function runContour6LiveCdp(screenshotsDir = '', deps = {}) {
   const t0 = Date.now();
-  const browserExe = findBrowserExecutable();
+  const findBrowserFn = typeof deps?.findBrowserExecutable === 'function' ? deps.findBrowserExecutable : findBrowserExecutable;
+  const browserExe = findBrowserFn();
   if (!browserExe) {
-    return { ok: false, elapsedMs: Date.now() - t0, error: 'No Chromium/Edge binary found for CDP walkthrough' };
+    return {
+      ok: false,
+      elapsedMs: Date.now() - t0,
+      error: 'No Chromium/Edge binary found for CDP walkthrough',
+      runtimeErrors: [],
+      httpErrors: [],
+      screenshots: [],
+    };
   }
 
   const prevEnv = {
@@ -598,7 +622,7 @@ async function runContour6LiveCdp(screenshotsDir = '') {
     SIDECAR_TOKEN: process.env.SIDECAR_TOKEN,
     ANTIGRAVITY_SIDECAR_UI_TOKEN: process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN,
   };
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-mega-cdp-'));
+  let tmpDir = '';
   let app = null;
   let cdp = null;
   let shutdownCpuPool = null;
@@ -606,6 +630,7 @@ async function runContour6LiveCdp(screenshotsDir = '') {
   const capturedScreenshots = [];
 
   try {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-mega-cdp-'));
     const isoStatePath = path.join(tmpDir, 'router-state.json');
     const isoCacheDir = path.join(tmpDir, 'cache');
     fs.mkdirSync(isoCacheDir, { recursive: true });
@@ -623,14 +648,21 @@ async function runContour6LiveCdp(screenshotsDir = '') {
     delete process.env.SIDECAR_TOKEN;
     delete process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN;
 
-    const { startSidecarPanel } = await import('../sidecars/panel/server.mjs');
-    ({ destroyOllamaKeepAliveAgents } = await import('../core/gpu/gpu-shared-state.mjs'));
-    ({ shutdownCpuPool } = await import('../core/cpu-worker-pool.mjs'));
+    const startSidecarPanel = typeof deps?.startSidecarPanel === 'function'
+      ? deps.startSidecarPanel
+      : (await import('../sidecars/panel/server.mjs')).startSidecarPanel;
+    const launchCdpFn = typeof deps?.launchBrowserCdp === 'function' ? deps.launchBrowserCdp : launchBrowserCdp;
+    ({ destroyOllamaKeepAliveAgents } = deps?.gpuSharedMod || await import('../core/gpu/gpu-shared-state.mjs'));
+    ({ shutdownCpuPool } = deps?.cpuMod || await import('../core/cpu-worker-pool.mjs'));
 
     const SidecarAppCls = createIsolatedSidecarAppClass();
     app = await startSidecarPanel({ port: 0, SidecarAppClass: SidecarAppCls, expectedToken: '' });
-    const originUrl = `http://127.0.0.1:${app.port}`;
-    cdp = await launchBrowserCdp(browserExe, path.join(tmpDir, 'browser-profile'));
+    const appPort = Number(app?.port);
+    if (!app || !Number.isInteger(appPort) || appPort <= 0 || appPort > 65535) {
+      throw new Error('Sidecar panel failed to start on a valid loopback port');
+    }
+    const originUrl = `http://127.0.0.1:${appPort}`;
+    cdp = await launchCdpFn(browserExe, path.join(tmpDir, 'browser-profile'));
 
     await cdp.send('Page.enable');
     await cdp.send('Runtime.enable');
@@ -754,6 +786,15 @@ async function runContour6LiveCdp(screenshotsDir = '') {
       graph: graphRes,
       screenshots: capturedScreenshots,
     };
+  } catch (err) {
+    return {
+      ok: false,
+      elapsedMs: Date.now() - t0,
+      error: err?.message || String(err),
+      runtimeErrors: Array.isArray(cdp?.runtimeErrors) ? [...cdp.runtimeErrors] : [],
+      httpErrors: Array.isArray(cdp?.httpErrors) ? [...cdp.httpErrors] : [],
+      screenshots: [...capturedScreenshots],
+    };
   } finally {
     try { cdp?.close?.(); } catch {}
     try { await app?.close?.(); } catch {}
@@ -763,17 +804,22 @@ async function runContour6LiveCdp(screenshotsDir = '') {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }
-    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 }); } catch {}
+    if (tmpDir) {
+      try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 }); } catch {}
+    }
   }
 }
 
 export async function runMegaDiagnostic(rawOpts = {}) {
   const opts = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
+  const stepRunner = typeof opts.runNodeStep === 'function' ? opts.runNodeStep : runNodeStep;
   const tStart = Date.now();
   const contours = [];
 
   // Contour 1: Hygiene, Manifests & UI/A11y Gate
-  const { buildPanelUi } = await import('../core/panel-ui-builder.mjs');
+  const buildPanelUi = typeof opts.buildPanelUi === 'function'
+    ? opts.buildPanelUi
+    : (await import('../core/panel-ui-builder.mjs')).buildPanelUi;
   let c1Ui = { ok: false };
   let c1UiError = '';
   try {
@@ -782,16 +828,16 @@ export async function runMegaDiagnostic(rawOpts = {}) {
     c1Ui = { ok: false };
     c1UiError = err?.message || String(err);
   }
-  const c1Ver = await runNodeStep('version:check', ['scripts/bump-version.mjs', '--check']);
-  const c1Skills = await runNodeStep('lint:skills', ['skills/skill-architect/scripts/audit-skill.mjs', '--all', '--strict']);
-  const c1Gh = await runNodeStep('audit:github', ['skills/github-publish-guard/scripts/audit-github-publish.mjs']);
-  const c1UiCraft = await runNodeStep('audit-ui', [
+  const c1Ver = await stepRunner('version:check', ['scripts/bump-version.mjs', '--check']);
+  const c1Skills = await stepRunner('lint:skills', ['skills/skill-architect/scripts/audit-skill.mjs', '--all', '--strict']);
+  const c1Gh = await stepRunner('audit:github', ['skills/github-publish-guard/scripts/audit-github-publish.mjs']);
+  const c1UiCraft = await stepRunner('audit-ui', [
     'skills/ui-ux-design-system/scripts/audit-ui.mjs',
     'sidecars/panel/ui.html',
     '--json',
     ...(opts.liveCdp ? ['--viewports'] : []),
   ]);
-  const c1Dogfood = await runNodeStep('webapp-dogfood', [
+  const c1Dogfood = await stepRunner('webapp-dogfood', [
     'skills/deep-stress-auditor/scripts/run-webapp-dogfood.mjs',
     'sidecars/panel/ui.html',
     '--json',
@@ -831,7 +877,7 @@ export async function runMegaDiagnostic(rawOpts = {}) {
   });
 
   // Contour 2: Static, Security, Contracts & Sandboxed Fuzzing
-  const c2Audit = await runNodeStep('deep-stress-auditor', ['skills/deep-stress-auditor/scripts/run-stress-audit.mjs', '.', '--fuzz', '--json'], { timeoutMs: 90000 });
+  const c2Audit = await stepRunner('deep-stress-auditor', ['skills/deep-stress-auditor/scripts/run-stress-audit.mjs', '.', '--fuzz', '--json'], { timeoutMs: 90000 });
   let auditParsed = null;
   try {
     auditParsed = JSON.parse(c2Audit.stdout);
@@ -853,7 +899,7 @@ export async function runMegaDiagnostic(rawOpts = {}) {
   });
 
   // Contour 3: 8 Practical Cross-System Missions
-  const c3Missions = await runNodeStep('mega-cross-system-e2e', ['--test', 'tests/mega-cross-system-e2e.test.mjs'], {
+  const c3Missions = await stepRunner('mega-cross-system-e2e', ['--test', 'tests/mega-cross-system-e2e.test.mjs'], {
     envExtra: { TUNNEL_TEST_ISOLATE_INSTALLED: '1' },
     timeoutMs: 90000,
   });
@@ -872,7 +918,7 @@ export async function runMegaDiagnostic(rawOpts = {}) {
       .filter((f) => f.endsWith('.test.mjs'))
       .sort()
       .map((f) => path.join('tests', f));
-    const c4All = await runNodeStep('full-test-suite', ['--test', '--test-concurrency=6', ...testFiles], {
+    const c4All = await stepRunner('full-test-suite', ['--test', '--test-concurrency=6', ...testFiles], {
       envExtra: { TUNNEL_TEST_ISOLATE_INSTALLED: '1' },
       timeoutMs: 240000,
     });
@@ -893,7 +939,21 @@ export async function runMegaDiagnostic(rawOpts = {}) {
 
   // Contour 5: Live RTX GPU + Ollama + CPU Pool
   if (opts.liveGpu) {
-    const c5 = await runContour5LiveGpu();
+    const c5Start = Date.now();
+    const runC5 = typeof opts.runContour5 === 'function' ? opts.runContour5 : runContour5LiveGpu;
+    let c5;
+    try {
+      c5 = await runC5();
+    } catch (err) {
+      c5 = {
+        ok: false,
+        elapsedMs: Date.now() - c5Start,
+        error: err?.message || String(err),
+      };
+    }
+    if (!c5 || typeof c5 !== 'object') {
+      c5 = { ok: false, elapsedMs: Date.now() - c5Start, error: 'Contour 5 returned invalid result' };
+    }
     contours.push({
       id: 'contour_5_live_gpu',
       name: 'Live RTX GPU + Ollama + CPU Worker Pool',
@@ -903,7 +963,31 @@ export async function runMegaDiagnostic(rawOpts = {}) {
 
   // Contour 6: Live Headless Chromium/Edge CDP
   if (opts.liveCdp) {
-    const c6 = await runContour6LiveCdp(opts.screenshotsDir || '');
+    const c6Start = Date.now();
+    const runC6 = typeof opts.runContour6 === 'function' ? opts.runContour6 : runContour6LiveCdp;
+    let c6;
+    try {
+      c6 = await runC6(opts.screenshotsDir || '');
+    } catch (err) {
+      c6 = {
+        ok: false,
+        elapsedMs: Date.now() - c6Start,
+        error: err?.message || String(err),
+        runtimeErrors: [],
+        httpErrors: [],
+        screenshots: [],
+      };
+    }
+    if (!c6 || typeof c6 !== 'object') {
+      c6 = {
+        ok: false,
+        elapsedMs: Date.now() - c6Start,
+        error: 'Contour 6 returned invalid result',
+        runtimeErrors: [],
+        httpErrors: [],
+        screenshots: [],
+      };
+    }
     contours.push({
       id: 'contour_6_live_cdp',
       name: 'Live Headless Browser CDP UI & Project Graph Walkthrough',

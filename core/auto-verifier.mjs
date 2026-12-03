@@ -191,6 +191,7 @@ function stripJsxForSyntaxCheck(source = '', isTsx = false) {
     const isArrow = lastSigChar === '>' && prevSigChar === '=';
     if (isArrow) return true;
     if (lastSigChar === '>' || lastSigChar === ')') return false;
+    if ((lastSigChar === '+' || lastSigChar === '-') && prevSigChar === lastSigChar) return false;
     if (lastSigChar === '' || '(=?:,[!&|{};+-\n'.includes(lastSigChar)) return true;
     return EXPR_START_KW.has(lastWord);
   };
@@ -219,8 +220,58 @@ function stripJsxForSyntaxCheck(source = '', isTsx = false) {
     return p;
   };
 
+  const isTsxGenericNotJsx = (tagName, afterTag) => {
+    if (/^\s*,\s*(?:>|[A-Za-z_$])/.test(afterTag) || /^\s+extends\b/.test(afterTag) || /^\s*=/.test(afterTag)) {
+      return true;
+    }
+    const parenMatch = /^\s*>\s*\(/.exec(afterTag);
+    if (parenMatch) {
+      let p = parenMatch[0].length - 1;
+      let depth = 0;
+      const n = afterTag.length;
+      while (p < n) {
+        const c = afterTag[p];
+        if (c === '(') {
+          depth++;
+          p++;
+        } else if (c === ')') {
+          depth--;
+          p++;
+          if (depth === 0) break;
+        } else if (c === "'" || c === '"' || c === '`') {
+          const q = c;
+          p++;
+          while (p < n && afterTag[p] !== q) {
+            if (afterTag[p] === '\\') p++;
+            p++;
+          }
+          p++;
+        } else if (c === '/' && afterTag[p + 1] === '/') {
+          const nl = afterTag.indexOf('\n', p + 2);
+          p = nl === -1 ? n : nl + 1;
+        } else if (c === '/' && afterTag[p + 1] === '*') {
+          const end = afterTag.indexOf('*/', p + 2);
+          p = end === -1 ? n : end + 2;
+        } else {
+          p++;
+        }
+      }
+      if (depth === 0) {
+        const afterParenIdx = skipLeadingWsAndComments(afterTag, p);
+        if (afterTag.startsWith('=>', afterParenIdx)) return true;
+        if (afterTag[afterParenIdx] === ':') {
+          const escapedTag = tagName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const closeRe = new RegExp(`</\\s*${escapedTag}\\s*>`);
+          if (!closeRe.test(afterTag.slice(afterParenIdx + 1))) return true;
+        }
+      }
+    }
+    return false;
+  };
+
   const isJsxTagAfterprev = (sigCh, prevSig, word, p) => {
     const isArrow = sigCh === '>' && prevSig === '=';
+    if ((sigCh === '+' || sigCh === '-') && prevSig === sigCh) return false;
     const okPrev =
       isArrow ||
       sigCh === '' ||
@@ -232,7 +283,7 @@ function stripJsxForSyntaxCheck(source = '', isTsx = false) {
     if (!m) return false;
     if (!isTsx) return true;
     const afterTag = src.slice(p + 1 + m[1].length);
-    if (/^\s*,\s*(?:>|[A-Za-z_$])/.test(afterTag) || /^\s+extends\b/.test(afterTag) || /^\s*=/.test(afterTag)) {
+    if (isTsxGenericNotJsx(m[1], afterTag)) {
       return false;
     }
     return true;
@@ -425,10 +476,17 @@ function stripJsxForSyntaxCheck(source = '', isTsx = false) {
     return { ok: true, pos: res.pos, rawInner };
   }
 
+  const countNewlinesInRange = (from, to) => {
+    let count = 0;
+    for (let k = from; k < to; k++) if (src[k] === '\n') count++;
+    return count;
+  };
+
   function scanJsxElement(pos, emit = true) {
     if (src[pos] !== '<') return { ok: false, error: 'Expected < for JSX' };
     pos++;
     const exprParts = [];
+    let pendingNewlines = 0;
     let tagName = '';
     if (src[pos] === '>') {
       tagName = '';
@@ -450,6 +508,9 @@ function stripJsxForSyntaxCheck(source = '', isTsx = false) {
             gDepth--;
             p++;
             if (gDepth === 0) break;
+          } else if (src[p] === '/' && src[p + 1] === '/') {
+            const end = src.indexOf('\n', p + 2);
+            p = end === -1 ? len : end;
           } else if (src[p] === '/' && src[p + 1] === '*') {
             const end = src.indexOf('*/', p + 2);
             if (end === -1) return { ok: false, error: 'Unterminated comment in TSX type arguments' };
@@ -467,19 +528,22 @@ function stripJsxForSyntaxCheck(source = '', isTsx = false) {
           }
         }
         if (gDepth !== 0) return { ok: false, error: `Unterminated TSX type arguments on <${tagName}>` };
+        pendingNewlines += countNewlinesInRange(pos, p);
         pos = p;
       }
 
       while (pos < len) {
-        const ws = skipSpacesAndComments(pos, emit);
+        const ws = skipSpacesAndComments(pos, false);
         if (ws.unclosed) return { ok: false, error: 'Unterminated comment in JSX tag' };
+        pendingNewlines += countNewlinesInRange(pos, ws.pos);
         pos = ws.pos;
         if (pos >= len) return { ok: false, error: `Unterminated JSX opening tag <${tagName}>` };
         if (src[pos] === '/' && src[pos + 1] === '>') {
           if (emit) {
             out += exprParts.length > 0 ? `[${exprParts.join(',')}]` : 'null';
+            if (pendingNewlines > 0) out += '\n'.repeat(pendingNewlines);
           }
-          return { ok: true, pos: pos + 2, exprParts };
+          return { ok: true, pos: pos + 2, exprParts, pendingNewlines };
         }
         if (src[pos] === '>') {
           pos++;
@@ -504,19 +568,20 @@ function stripJsxForSyntaxCheck(source = '', isTsx = false) {
         const attrMatch = src.slice(pos).match(/^[A-Za-z_$][A-Za-z0-9_.:-]*/);
         if (!attrMatch) return { ok: false, error: `Unexpected token in JSX tag <${tagName}>` };
         pos += attrMatch[0].length;
-        const afterAttrWs = skipSpacesAndComments(pos, emit);
+        const afterAttrWs = skipSpacesAndComments(pos, false);
         if (afterAttrWs.unclosed) return { ok: false, error: 'Unterminated comment in JSX tag' };
+        pendingNewlines += countNewlinesInRange(pos, afterAttrWs.pos);
         pos = afterAttrWs.pos;
         if (src[pos] === '=') {
           pos++;
-          const afterEqWs = skipSpacesAndComments(pos, emit);
+          const afterEqWs = skipSpacesAndComments(pos, false);
           if (afterEqWs.unclosed) return { ok: false, error: 'Unterminated comment in JSX tag' };
+          pendingNewlines += countNewlinesInRange(pos, afterEqWs.pos);
           pos = afterEqWs.pos;
           if (src[pos] === '"' || src[pos] === "'") {
             const q = src[pos++];
             while (pos < len && src[pos] !== q) {
-              if (emit && src[pos] === '\n') out += '\n';
-              if (src[pos] === '\\') pos++;
+              if (src[pos] === '\n') pendingNewlines++;
               pos++;
             }
             if (pos >= len) return { ok: false, error: `Unterminated string attribute in <${tagName}>` };
@@ -535,6 +600,7 @@ function stripJsxForSyntaxCheck(source = '', isTsx = false) {
             const nested = scanJsxElement(pos, false);
             if (!nested.ok) return nested;
             if (nested.exprParts?.length) exprParts.push(...nested.exprParts);
+            pendingNewlines += nested.pendingNewlines || 0;
             pos = nested.pos;
           } else {
             return { ok: false, error: `Invalid attribute value in <${tagName}>` };
@@ -562,14 +628,17 @@ function stripJsxForSyntaxCheck(source = '', isTsx = false) {
           if (closeName !== tagName) {
             return { ok: false, error: `Mismatched JSX closing tag </${closeName}> for <${tagName}>` };
           }
+          pendingNewlines += countNewlinesInRange(pos, p);
           if (emit) {
             out += exprParts.length > 0 ? `[${exprParts.join(',')}]` : 'null';
+            if (pendingNewlines > 0) out += '\n'.repeat(pendingNewlines);
           }
-          return { ok: true, pos: p, exprParts };
+          return { ok: true, pos: p, exprParts, pendingNewlines };
         }
         const childRes = scanJsxElement(pos, false);
         if (!childRes.ok) return childRes;
         if (childRes.exprParts?.length) exprParts.push(...childRes.exprParts);
+        pendingNewlines += childRes.pendingNewlines || 0;
         pos = childRes.pos;
         continue;
       }
@@ -579,10 +648,8 @@ function stripJsxForSyntaxCheck(source = '', isTsx = false) {
         const rawInner = exprRes.rawInner;
         const firstIdx = skipLeadingWsAndComments(rawInner, 0);
         if (firstIdx >= rawInner.length) {
-          if (emit) {
-            for (let k = 0; k < rawInner.length; k++) {
-              if (rawInner[k] === '\n') out += '\n';
-            }
+          for (let k = 0; k < rawInner.length; k++) {
+            if (rawInner[k] === '\n') pendingNewlines++;
           }
         } else if (rawInner.startsWith('...', firstIdx)) {
           const spreadExpr = rawInner.slice(firstIdx + 3);
@@ -596,7 +663,7 @@ function stripJsxForSyntaxCheck(source = '', isTsx = false) {
         pos = exprRes.pos;
         continue;
       }
-      if (emit && ch === '\n') out += '\n';
+      if (ch === '\n') pendingNewlines++;
       pos++;
     }
     return { ok: false, error: `Unclosed JSX tag <${tagName || ''}>` };
@@ -684,7 +751,7 @@ function stripJsxForSyntaxCheck(source = '', isTsx = false) {
             isJsx = true;
           } else {
             const afterTag = src.slice(i + 1 + tagM[1].length);
-            isJsx = !(/^\s*,\s*(?:>|[A-Za-z_$])/.test(afterTag) || /^\s+extends\b/.test(afterTag) || /^\s*=/.test(afterTag));
+            isJsx = !isTsxGenericNotJsx(tagM[1], afterTag);
           }
         }
       }
@@ -985,8 +1052,9 @@ export function verifyFileSyntax(filePath) {
     }
   }
 
-  // Python (.py)
+  // Python (.py) — validate in-memory via python ast.parse (zero __pycache__ writes, works in read-only dirs)
   if (ext === '.py') {
+    let rawContent = '';
     try {
       const st = statSync(absPath);
       if (!st.isFile()) {
@@ -995,35 +1063,20 @@ export function verifyFileSyntax(filePath) {
       if (st.size > 4 * 1024 * 1024) {
         return { valid: true, checked: false, checker: 'skip (>4MB)', error: null };
       }
-      const rawBuf = readFileSync(absPath);
-      if (rawBuf.length >= 3 && rawBuf[0] === 0xef && rawBuf[1] === 0xbb && rawBuf[2] === 0xbf) {
-        const rawContent = rawBuf.toString('utf-8');
-        const sha1 = computeSyntaxSha1(ext, rawContent);
-        if (hasVerifiedSyntaxHash(sha1)) {
-          return { valid: true, checked: true, checker: 'sha1-cache (pre-verified)', error: null };
-        }
-        return verifyContentSyntax(rawContent, absPath);
-      }
-      execFileSync('python', ['-m', 'py_compile', absPath], {
-        timeout: 4000,
-        windowsHide: true,
-        stdio: 'pipe',
-        env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1', PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
-      });
-      return { valid: true, checked: true, checker: 'python -m py_compile', error: null };
+      rawContent = readFileSync(absPath, 'utf-8');
     } catch (err) {
-      const errMsg = (err.stderr?.toString() || err.stdout?.toString() || err.message || '').trim();
-      const isRealSyntaxErr = /(?:SyntaxError|IndentationError|TabError|Traceback|ValueError|File\s+")/i.test(errMsg);
-      if (err.code === 'ENOENT' || err.code === 'EACCES' || err.status === 9009 || err.status === 49 || !isRealSyntaxErr) {
-        return { valid: true, checked: false, checker: 'python -m py_compile (missing)', error: null };
-      }
       return {
         valid: false,
         checked: true,
-        checker: 'python -m py_compile',
-        error: errMsg || 'Python syntax error',
+        checker: 'fs',
+        error: String(err?.message || err),
       };
     }
+    const sha1 = computeSyntaxSha1(ext, rawContent);
+    if (hasVerifiedSyntaxHash(sha1)) {
+      return { valid: true, checked: true, checker: 'sha1-cache (pre-verified)', error: null };
+    }
+    return verifyContentSyntax(rawContent, absPath);
   }
 
   // Для остальных расширений (.css, .md, .txt и др.)

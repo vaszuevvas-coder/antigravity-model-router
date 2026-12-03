@@ -384,6 +384,9 @@ export function formatUiAuditReport(report = {}) {
 }
 
 export function sendCdpCommand(ws, id, method, params = {}, cmdTimeoutMs = 5000) {
+  if (!ws || ws.readyState !== 1) {
+    return Promise.reject(new Error(`CDP socket closed: ${method}`));
+  }
   const effectiveTimeout = Math.max(250, Number(cmdTimeoutMs) || 5000);
   return new Promise((resolvePromise, rejectPromise) => {
     let settled = false;
@@ -413,8 +416,8 @@ export function sendCdpCommand(ws, id, method, params = {}, cmdTimeoutMs = 5000)
     }
     function onMsg(ev) {
       let msg;
-      try { msg = JSON.parse(String(ev.data || '')); } catch { return; }
-      if (msg.id === id) {
+      try { msg = JSON.parse(String(ev?.data ?? '')); } catch { return; }
+      if (msg && typeof msg === 'object' && !Array.isArray(msg) && msg.id === id) {
         if (settled) return;
         settled = true;
         cleanup();
@@ -435,6 +438,109 @@ export function sendCdpCommand(ws, id, method, params = {}, cmdTimeoutMs = 5000)
       }
     }
   });
+}
+
+function isBlockedMetadataIpv4(host) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!m) return false;
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  const c = Number(m[3]);
+  const d = Number(m[4]);
+  if (a > 255 || b > 255 || c > 255 || d > 255) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 100 && b === 100 && c === 100 && d === 200) return true;
+  return false;
+}
+
+function parseIpv6Hextets(rawHost = '') {
+  const clean = String(rawHost || '').trim().toLowerCase().replace(/^\[|\]$/g, '').split('%')[0];
+  if (!clean.includes(':')) return null;
+  const dblParts = clean.split('::');
+  if (dblParts.length > 2) return null;
+  const parsePart = (part) => {
+    if (!part) return [];
+    const tokens = part.split(':');
+    const out = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (!tok) return null;
+      if (tok.includes('.')) {
+        if (i !== tokens.length - 1) return null;
+        const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(tok);
+        if (!m) return null;
+        const octs = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
+        if (octs.some((o) => o > 255)) return null;
+        out.push((octs[0] << 8) | octs[1], (octs[2] << 8) | octs[3]);
+      } else if (/^[0-9a-f]{1,4}$/.test(tok)) {
+        out.push(parseInt(tok, 16));
+      } else {
+        return null;
+      }
+    }
+    return out;
+  };
+  const head = parsePart(dblParts[0]);
+  if (!head) return null;
+  if (dblParts.length === 1) {
+    return head.length === 8 ? head : null;
+  }
+  const tail = parsePart(dblParts[1]);
+  if (!tail) return null;
+  const missing = 8 - (head.length + tail.length);
+  if (missing < 1) return null;
+  return [...head, ...new Array(missing).fill(0), ...tail];
+}
+
+function hextetsToIpv4(hi, lo) {
+  return `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+}
+
+function isBlockedMetadataHost(rawHostname = '') {
+  const host = String(rawHostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (!host) return true;
+  if (
+    host === 'metadata.google.internal' ||
+    host.endsWith('.metadata.google.internal') ||
+    host === 'metadata.goog' ||
+    host.endsWith('.metadata.goog') ||
+    host === 'metadata' ||
+    host === 'instance-data' ||
+    host === 'metadata.azure.com' ||
+    host === 'metadata.tencentyun.com' ||
+    host === 'fd00:ec2::254'
+  ) {
+    return true;
+  }
+  if (isBlockedMetadataIpv4(host)) return true;
+  const h = parseIpv6Hextets(host);
+  if (h) {
+    // Link-local fe80::/10
+    if ((h[0] & 0xffc0) === 0xfe80) return true;
+    // AWS IPv6 IMDS fd00:ec2::254 in any expanded form
+    if (
+      h[0] === 0xfd00 && h[1] === 0x0ec2 &&
+      h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0 && h[6] === 0 && h[7] === 0x0254
+    ) {
+      return true;
+    }
+    // IPv4-compatible ::/96 (excluding :: and ::1), IPv4-mapped ::ffff:0:0/96, IPv4-translated ::ffff:0:0:0/96
+    const p4 = h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0;
+    const isV4Compat = p4 && h[4] === 0 && h[5] === 0 && !(h[6] === 0 && h[7] <= 1);
+    const isV4Mapped = p4 && h[4] === 0 && h[5] === 0xffff;
+    const isV4Translated = p4 && h[4] === 0xffff && h[5] === 0;
+    // NAT64 well-known 64:ff9b::/96 & local-use 64:ff9b:1::/48 (RFC 8215)
+    const isNat64WellKnown = h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0;
+    const isNat64Local = h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0x0001;
+    if (isV4Compat || isV4Mapped || isV4Translated || isNat64WellKnown || isNat64Local) {
+      if (isBlockedMetadataIpv4(hextetsToIpv4(h[6], h[7]))) return true;
+    }
+    // 6to4 2002::/16 embedding IPv4 in h[1], h[2]
+    if (h[0] === 0x2002 && isBlockedMetadataIpv4(hextetsToIpv4(h[1], h[2]))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -462,31 +568,43 @@ export async function auditUiViewports(targetUrlOrHtmlPath = '', rawOpts = {}) {
   const cdpCmdTimeoutMs = Math.min(5000, safeTimeoutMs);
 
   let targetUrl = raw;
-  if (/^https?:\/\//i.test(raw) || /^file:\/\//i.test(raw)) {
+  let localPathToValidate = '';
+  let fileUrlSuffix = '';
+  if (/^https?:\/\//i.test(raw)) {
     let parsed;
     try {
       parsed = new URL(raw);
     } catch {
       return { ok: false, skipped: false, error: 'invalid_url', target: raw, results: [] };
     }
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-      const isBlockedMetadataHost =
-        host === '169.254.169.254' ||
-        host === 'metadata.google.internal' ||
-        host === 'metadata' ||
-        host === 'fd00:ec2::254' ||
-        host === '100.100.100.200' ||
-        host === '169.254.170.2' ||
-        /^::ffff:169\.254\.169\.254$/i.test(host) ||
-        /^::ffff:a9fe:a9fe$/i.test(host);
-      if (!host || isBlockedMetadataHost) {
-        return { ok: false, skipped: false, error: 'blocked_metadata_url', target: raw, results: [] };
-      }
+    if (isBlockedMetadataHost(parsed.hostname)) {
+      return { ok: false, skipped: false, error: 'blocked_metadata_url', target: raw, results: [] };
     }
     targetUrl = parsed.href;
+  } else if (/^file:\/\//i.test(raw)) {
+    let parsed;
+    try {
+      parsed = new URL(raw);
+      if (parsed.hostname && parsed.hostname.toLowerCase() !== 'localhost') {
+        return { ok: false, skipped: false, error: 'invalid_url', target: raw, results: [] };
+      }
+      if (parsed.hostname.toLowerCase() === 'localhost') {
+        const localParsed = new URL(parsed.href);
+        localParsed.hostname = '';
+        localPathToValidate = fileURLToPath(localParsed);
+      } else {
+        localPathToValidate = fileURLToPath(parsed);
+      }
+      fileUrlSuffix = `${parsed.search || ''}${parsed.hash || ''}`;
+    } catch {
+      return { ok: false, skipped: false, error: 'invalid_url', target: raw, results: [] };
+    }
   } else {
-    const abs = path.resolve(raw);
+    localPathToValidate = raw;
+  }
+
+  if (localPathToValidate) {
+    const abs = path.resolve(localPathToValidate);
     if (!fs.existsSync(abs)) {
       return { ok: false, skipped: false, error: 'target_not_found', target: abs, results: [] };
     }
@@ -498,7 +616,10 @@ export async function auditUiViewports(targetUrlOrHtmlPath = '', rawOpts = {}) {
     }
     if (st.isDirectory()) {
       const indexCand = path.join(abs, 'index.html');
-      let htmlEntry = fs.existsSync(indexCand) ? indexCand : '';
+      let htmlEntry = '';
+      try {
+        if (fs.statSync(indexCand).isFile()) htmlEntry = indexCand;
+      } catch {}
       if (!htmlEntry) {
         const htmlFiles = collectFilesByExt(abs, /\.html?$/i, IGNORE_DIRS);
         if (htmlFiles[0]) htmlEntry = htmlFiles[0];
@@ -506,11 +627,11 @@ export async function auditUiViewports(targetUrlOrHtmlPath = '', rawOpts = {}) {
       if (!htmlEntry) {
         return { ok: true, skipped: true, reason: 'non_html_target', target: abs, results: [] };
       }
-      targetUrl = pathToFileURL(htmlEntry).href;
+      targetUrl = `${pathToFileURL(htmlEntry).href}${fileUrlSuffix}`;
     } else if (!/\.html?$/i.test(abs)) {
       return { ok: true, skipped: true, reason: 'non_html_target', target: abs, results: [] };
     } else {
-      targetUrl = pathToFileURL(abs).href;
+      targetUrl = `${pathToFileURL(abs).href}${fileUrlSuffix}`;
     }
   }
 
@@ -590,7 +711,8 @@ export async function auditUiViewports(targetUrlOrHtmlPath = '', rawOpts = {}) {
       try {
         const targetsRes = await fetch(`${httpBase}/json/list`, { signal: AbortSignal.timeout(1500) });
         const targets = await targetsRes.json();
-        pageTarget = (Array.isArray(targets) ? targets : []).find((t) => t.type === 'page' && t.webSocketDebuggerUrl) || null;
+        const pageTargets = (Array.isArray(targets) ? targets : []).filter((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+        pageTarget = pageTargets.find((t) => t.url && t.url !== 'about:blank') || pageTargets[0] || null;
         if (pageTarget) break;
       } catch {}
       if (proc.exitCode !== null || proc.signalCode !== null) break;
@@ -611,23 +733,58 @@ export async function auditUiViewports(targetUrlOrHtmlPath = '', rawOpts = {}) {
     let seq = 1;
     await sendCdpCommand(ws, seq++, 'Page.enable', {}, cdpCmdTimeoutMs);
     await sendCdpCommand(ws, seq++, 'Runtime.enable', {}, cdpCmdTimeoutMs);
-    const loadDeadline = Date.now() + Math.min(2500, safeTimeoutMs);
+    const isTargetAboutBlank = /^about:blank(?:[?#].*)?$/i.test(targetUrl);
+    const isErrorPageUrl = (u) => /^chrome-error:\/\//i.test(String(u || ''));
+    const loadDeadline = Date.now() + Math.min(5000, safeTimeoutMs);
+    let committedTarget = false;
     while (Date.now() <= loadDeadline) {
       if (ws.readyState !== 1 || proc.exitCode !== null || proc.signalCode !== null) {
         throw new Error('cdp_connection_lost');
       }
+      let navFailed = false;
+      let pageReady = false;
       try {
-        const readyRes = await sendCdpCommand(ws, seq++, 'Runtime.evaluate', {
-          returnByValue: true,
-          expression: `(() => document.readyState === 'complete' && Array.from(document.images).every((im) => im.complete))()`,
-        }, cdpCmdTimeoutMs);
-        if (readyRes?.result?.value === true) break;
+        const frameTreeRes = await sendCdpCommand(ws, seq++, 'Page.getFrameTree', {}, cdpCmdTimeoutMs);
+        const frame = frameTreeRes?.frameTree?.frame || null;
+        const frameUrl = String(frame?.url || '');
+        if (frame?.unreachableUrl || isErrorPageUrl(frameUrl)) {
+          navFailed = true;
+        } else {
+          const readyRes = await sendCdpCommand(ws, seq++, 'Runtime.evaluate', {
+            returnByValue: true,
+            expression: `(() => ({
+              href: String(window.location?.href || ''),
+              docUrl: String(document.URL || ''),
+              ready: document.readyState === 'complete' && Array.from(document.images).every((im) => im.complete),
+            }))()`,
+          }, cdpCmdTimeoutMs);
+          const probe = readyRes?.result?.value;
+          const href = String(probe?.href || '');
+          const docUrl = String(probe?.docUrl || '');
+          if (isErrorPageUrl(href) || isErrorPageUrl(docUrl)) {
+            navFailed = true;
+          } else {
+            const effectiveUrl = href || docUrl || frameUrl;
+            const stillBlank = !isTargetAboutBlank && (!effectiveUrl || effectiveUrl === 'about:blank' || frameUrl === 'about:blank');
+            if (!stillBlank) {
+              committedTarget = true;
+              if (probe?.ready === true) {
+                pageReady = true;
+              }
+            }
+          }
+        }
       } catch (pollErr) {
         if (ws.readyState !== 1 || proc.exitCode !== null || proc.signalCode !== null) {
           throw pollErr;
         }
       }
+      if (navFailed) throw new Error('navigation_failed');
+      if (pageReady) break;
       await new Promise((r) => setTimeout(r, 100));
+    }
+    if (!committedTarget) {
+      throw new Error('navigation_failed');
     }
 
     const results = [];
@@ -647,7 +804,14 @@ export async function auditUiViewports(targetUrlOrHtmlPath = '', rawOpts = {}) {
           const imgs = Array.from(document.querySelectorAll('img'));
           const brokenImages = imgs.filter((im) => !im.complete || im.naturalWidth === 0).length;
           const emptySections = Array.from(document.querySelectorAll('section, main')).filter((el) => el.getBoundingClientRect().height < 4 && el.children.length === 0).length;
-          return { width: window.innerWidth, overflowPx, brokenImages, emptySections };
+          return {
+            href: String(window.location?.href || ''),
+            docUrl: String(document.URL || ''),
+            width: window.innerWidth,
+            overflowPx,
+            brokenImages,
+            emptySections,
+          };
         })()`,
       }, cdpCmdTimeoutMs);
       if (evalRes?.exceptionDetails || !evalRes?.result?.value || typeof evalRes.result.value !== 'object') {
@@ -666,7 +830,14 @@ export async function auditUiViewports(targetUrlOrHtmlPath = '', rawOpts = {}) {
         });
         continue;
       }
-      const metrics = evalRes.result.value;
+      const { href: evalHref, docUrl: evalDocUrl, ...metrics } = evalRes.result.value;
+      if (
+        isErrorPageUrl(evalHref) ||
+        isErrorPageUrl(evalDocUrl) ||
+        (!isTargetAboutBlank && (evalHref === 'about:blank' || evalDocUrl === 'about:blank'))
+      ) {
+        throw new Error('navigation_failed');
+      }
       const overflowPx = Number(metrics.overflowPx ?? 0);
       const brokenImages = Number(metrics.brokenImages ?? 0);
       const emptySections = Number(metrics.emptySections ?? 0);

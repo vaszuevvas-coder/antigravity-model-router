@@ -431,7 +431,6 @@ function clearGpuLiveLeaseTimer() {
 
 function recordGpuLiveSample(candidate, now = Date.now()) {
   if (!candidate || !candidate.available) return;
-  gpuRuntime.nvidiaProbeCache = { ts: now, data: candidate };
   const point = {
     ts: now,
     utilPct: Math.max(0, Math.min(100, Math.round(Number(candidate.utilPct) || 0))),
@@ -456,9 +455,11 @@ function recordGpuLiveSample(candidate, now = Date.now()) {
       }
       gpuLiveStreamState.latest = point;
       gpuLiveStreamState.latestDeviceName = candidate.name;
+      gpuRuntime.nvidiaProbeCache = { ts: now, data: candidate };
     }
     return;
   }
+  gpuRuntime.nvidiaProbeCache = { ts: now, data: candidate };
   gpuLiveStreamState.history.push(point);
   if (gpuLiveStreamState.history.length > GPU_LIVE_HISTORY_MAX) {
     gpuLiveStreamState.history.splice(0, gpuLiveStreamState.history.length - GPU_LIVE_HISTORY_MAX);
@@ -493,8 +494,13 @@ export function stopGpuLiveStream() {
   gpuLiveStreamState.child = null;
   if (child) {
     try {
-      child.stdout?.removeAllListeners();
-      child.removeAllListeners();
+      if (child.stdout) {
+        child.stdout.removeAllListeners?.();
+        child.stdout.on?.('error', () => {});
+      }
+      child.removeAllListeners?.();
+      // Keep a no-op error listener so deferred async spawn ENOENT cannot crash the process
+      child.on?.('error', () => {});
     } catch {}
     try {
       child.kill();
@@ -564,7 +570,10 @@ export function touchGpuLiveStream(leaseMs = GPU_LIVE_DEFAULT_LEASE_MS, interval
   }
 
   if (!child || !child.stdout) {
-    try { child?.kill?.(); } catch {}
+    try {
+      child?.on?.('error', () => {});
+      child?.kill?.();
+    } catch {}
     gpuLiveStreamState.cooldownUntilTs = now + GPU_LIVE_FAIL_COOLDOWN_MS;
     const cached = runProbe(false);
     return getGpuLiveStreamSnapshot(cached);
@@ -597,6 +606,7 @@ export function touchGpuLiveStream(leaseMs = GPU_LIVE_DEFAULT_LEASE_MS, interval
     }
   };
 
+  child.stdout.on?.('error', () => {});
   child.stdout.on('data', (chunk) => {
     if (gpuLiveStreamState.child !== child) return;
     gpuLiveStreamState.stdoutBuf += String(chunk || '');

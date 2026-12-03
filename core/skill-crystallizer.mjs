@@ -92,19 +92,14 @@ function createInitialState() {
   };
 }
 
-/**
- * Normalizes skill identifier into a safe kebab-case slug.
- * @param {string} raw
- * @returns {string}
- */
-export function sanitizeSlug(raw = '') {
+function tryNormalizeSlug(raw = '') {
   const str = typeof raw === 'string' ? raw : String(raw || '');
   const trimmed = str.trim().toLowerCase();
-  if (UNSAFE_KEYS.has(trimmed)) {
-    return 'custom-skill';
+  if (!trimmed || UNSAFE_KEYS.has(trimmed)) {
+    return '';
   }
 
-  let slug = trimmed
+  const slug = trimmed
     .replace(/[^a-z0-9-]+/g, '-')
     .replace(/-+/g, '-')
     .replace(/^-+|-+$/g, '')
@@ -112,9 +107,46 @@ export function sanitizeSlug(raw = '') {
     .replace(/^-+|-+$/g, '');
 
   if (!slug || UNSAFE_KEYS.has(slug) || slug === 'proto') {
-    return 'custom-skill';
+    return '';
   }
   return slug;
+}
+
+/**
+ * Normalizes skill identifier into a safe kebab-case slug.
+ * @param {string} raw
+ * @returns {string}
+ */
+export function sanitizeSlug(raw = '') {
+  return tryNormalizeSlug(raw) || 'custom-skill';
+}
+
+const OVERLAP_STOPWORDS = new Set([
+  // EN stopwords (length >= 3)
+  'the', 'and', 'for', 'with', 'from', 'into', 'that', 'this', 'these', 'those',
+  'are', 'was', 'were', 'been', 'being', 'have', 'has', 'had', 'not', 'but',
+  'can', 'could', 'should', 'would', 'will', 'may', 'might', 'must', 'use',
+  'using', 'used', 'when', 'where', 'what', 'which', 'who', 'how', 'why',
+  'all', 'any', 'each', 'more', 'most', 'other', 'some', 'such', 'only',
+  'own', 'same', 'than', 'too', 'very', 'just', 'also', 'always', 'never',
+  'before', 'after', 'over', 'under', 'about', 'between', 'through', 'during',
+  'without', 'within', 'per', 'via', 'out', 'off', 'now', 'new', 'one', 'two',
+  'your', 'our', 'their', 'its', 'you', 'they', 'them',
+  // RU stopwords (length >= 3)
+  'для', 'при', 'или', 'как', 'что', 'где', 'когда', 'если', 'это', 'этот',
+  'эта', 'эти', 'этого', 'этом', 'без', 'над', 'под', 'про', 'через', 'после',
+  'перед', 'между', 'все', 'всё', 'всех', 'всегда', 'никогда', 'только', 'уже',
+  'еще', 'ещё', 'так', 'там', 'тут', 'здесь', 'был', 'была', 'были', 'быть',
+  'есть', 'нет', 'можно', 'нужно', 'надо', 'чтобы', 'также', 'либо', 'более',
+  'менее', 'очень', 'просто', 'наш', 'наша', 'наши', 'ваш', 'ваша', 'ваши',
+  'его', 'её', 'их',
+]);
+
+function tokenizeForOverlap(text = '') {
+  return String(text || '')
+    .toLowerCase()
+    .split(/[^a-zA-Zа-яА-ЯёЁ0-9]+/)
+    .filter((w) => w.length >= 3 && !OVERLAP_STOPWORDS.has(w));
 }
 
 function parseFrontmatter(content) {
@@ -614,25 +646,47 @@ export function listCrystallizedSkills(customRoot = '', options = {}) {
  */
 export function findMatchingExistingSkill(slug, triggers = [], customRoot = '', options = {}) {
   const skills = listCrystallizedSkills(customRoot, options);
-  const targetSlug = sanitizeSlug(slug);
+  const rawSlug = String(slug || '').trim();
+  const rawSlugLower = rawSlug.toLowerCase();
+  const normSlug = tryNormalizeSlug(rawSlug);
+  const hasSemanticHints = Boolean(
+    String(options?.semanticSlug || '').trim() ||
+    (Array.isArray(options?.semanticSkills) &&
+      options.semanticSkills.some((s) => s?.slug && s.confident !== false && (s.score ?? 1) >= 0.46))
+  );
+  const isAiDiscovery = Boolean(options?.aiDiscovery);
+
   const matchesSlug = (skillObj, candSlug) => {
     const rawCand = String(candSlug || '').trim().toLowerCase();
     if (!rawCand) return false;
-    const normCand = sanitizeSlug(candSlug);
-    const sSlugLower = String(skillObj.slug || '').toLowerCase();
-    const sNameLower = String(skillObj.name || '').toLowerCase();
+    const sSlugLower = String(skillObj.slug || '').trim().toLowerCase();
+    const sNameLower = String(skillObj.name || '').trim().toLowerCase();
+    if (sSlugLower === rawCand || sNameLower === rawCand) {
+      return true;
+    }
+    // Only compare normalized ASCII slugs when neither side fell back to default 'custom-skill'
+    const normCand = tryNormalizeSlug(candSlug);
+    if (!normCand) return false;
+    const normSkillSlug = tryNormalizeSlug(skillObj.slug);
+    const normSkillName = tryNormalizeSlug(skillObj.name);
     return (
-      sSlugLower === rawCand ||
-      sNameLower === rawCand ||
-      sanitizeSlug(skillObj.slug) === normCand ||
-      sanitizeSlug(skillObj.name) === normCand
+      (Boolean(normSkillSlug) && normSkillSlug === normCand) ||
+      (Boolean(normSkillName) && normSkillName === normCand)
     );
   };
 
-  // 1. Exact slug match
-  const exact = skills.find((s) => matchesSlug(s, targetSlug));
-  if (exact) {
-    return { matchType: 'exact', skill: exact };
+  // 1. Exact slug match (skip empty/unsafe slugs, and defer 'custom-skill' when semantic hints or AI discovery are requested)
+  const skipExactMatch =
+    !rawSlug ||
+    UNSAFE_KEYS.has(rawSlugLower) ||
+    rawSlugLower === 'proto' ||
+    (normSlug === 'custom-skill' && (hasSemanticHints || isAiDiscovery));
+
+  if (!skipExactMatch) {
+    const exact = skills.find((s) => matchesSlug(s, rawSlug));
+    if (exact) {
+      return { matchType: 'exact', skill: exact };
+    }
   }
 
   // 2. Semantic match passed from qwen3-embedding:0.6b / gemma4:12b judge
@@ -661,20 +715,36 @@ export function findMatchingExistingSkill(slug, triggers = [], customRoot = '', 
     .filter(t => t.length > 0);
 
   if (normTriggers.length >= 2) {
+    const triggerTokenLists = normTriggers.map((t) => Array.from(new Set(tokenizeForOverlap(t))));
     let bestOverlapSkill = null;
     let bestOverlapRatio = 0;
+    let bestTokenHits = 0;
 
     for (const skill of skills) {
-      const searchTarget = `${skill.slug} ${skill.description}`.toLowerCase();
-      const matchCount = normTriggers.filter(t => {
-        if (searchTarget.includes(t)) return true;
-        const words = t.split(/[^a-zA-Zа-яА-ЯёЁ0-9_-]+/).filter(w => w.length >= 2);
-        return words.length > 0 && words.some(w => searchTarget.includes(w));
-      }).length;
+      const targetTokens = new Set(tokenizeForOverlap(`${skill.slug} ${skill.name || ''} ${skill.description}`));
+      if (targetTokens.size === 0) continue;
+
+      let matchCount = 0;
+      let totalMatchedTokens = 0;
+      for (const words of triggerTokenLists) {
+        if (words.length === 0) continue;
+        let matchedWords = 0;
+        for (const w of words) {
+          if (targetTokens.has(w)) matchedWords++;
+        }
+        if (matchedWords / words.length >= 0.5) {
+          matchCount++;
+          totalMatchedTokens += matchedWords;
+        }
+      }
 
       const ratio = matchCount / normTriggers.length;
-      if (ratio >= 0.5 && ratio > bestOverlapRatio) {
+      if (
+        ratio >= 0.5 &&
+        (ratio > bestOverlapRatio || (ratio === bestOverlapRatio && totalMatchedTokens > bestTokenHits))
+      ) {
         bestOverlapRatio = ratio;
+        bestTokenHits = totalMatchedTokens;
         bestOverlapSkill = skill;
       }
     }
@@ -695,12 +765,26 @@ export function findMatchingExistingSkill(slug, triggers = [], customRoot = '', 
  * @param {object} [options={}]
  */
 export async function findMatchingExistingSkillAi(slug, triggers = [], customRoot = '', options = {}) {
-  const direct = findMatchingExistingSkill(slug, triggers, customRoot, options);
+  const discoveryOptions = { ...options, aiDiscovery: true };
+  const direct = findMatchingExistingSkill(slug, triggers, customRoot, discoveryOptions);
   if (direct && (direct.matchType === 'exact' || direct.matchType === 'semantic')) {
     return direct;
   }
+  const rawSlug = String(slug || '').trim();
+  const normSlug = tryNormalizeSlug(rawSlug);
   const triggerList = (Array.isArray(triggers) ? triggers : []).map(t => String(t || '').trim()).filter(Boolean);
-  const queryText = `${String(slug || '').trim()}${triggerList.length ? `: ${triggerList.join(', ')}` : ''}`.trim();
+  const aiQuery = String(options?.aiQuery || '').trim();
+  const queryParts = [];
+  if (rawSlug && normSlug !== 'custom-skill') {
+    queryParts.push(rawSlug);
+  }
+  if (triggerList.length > 0) {
+    queryParts.push(triggerList.join(', '));
+  }
+  if (aiQuery && !triggerList.includes(aiQuery)) {
+    queryParts.push(aiQuery);
+  }
+  const queryText = queryParts.join(': ').trim() || rawSlug;
   if (!queryText) return direct;
 
   try {
@@ -713,7 +797,7 @@ export async function findMatchingExistingSkillAi(slug, triggers = [], customRoo
     });
     if (aiRes?.bestSlug) {
       const semMatch = findMatchingExistingSkill(slug, triggers, customRoot, {
-        ...options,
+        ...discoveryOptions,
         semanticSlug: aiRes.bestSlug,
       });
       if (semMatch) return semMatch;
@@ -746,7 +830,7 @@ export function crystallizeSkill({
 } = {}) {
   const sanitizedSlug = sanitizeSlug(slug);
   const isIsolatedTarget = Boolean(targetDir && String(targetDir).trim());
-  const match = findMatchingExistingSkill(sanitizedSlug, triggers, targetDir, { semanticSlug, semanticSkills, workspaceRoot });
+  const match = findMatchingExistingSkill(slug, triggers, targetDir, { semanticSlug, semanticSkills, workspaceRoot });
 
   const rawEffectiveSlug = match ? match.skill.slug : sanitizedSlug;
   const effectiveSlug = UNSAFE_KEYS.has(String(rawEffectiveSlug || '').trim().toLowerCase())
@@ -1040,11 +1124,17 @@ export async function appendLearnedPatternAi({
   aiOptions = {}
 } = {}) {
   const wsAbsRoot = aiOptions?.wsAbsRoot || workspaceRoot || '';
+  const cleanPattern = String(pattern || '').trim();
   const match = await findMatchingExistingSkillAi(
     slug,
-    [...triggers, pattern].filter(Boolean),
+    triggers,
     targetDir,
-    { ...aiOptions, ...(workspaceRoot ? { workspaceRoot } : {}), ...(wsAbsRoot ? { wsAbsRoot } : {}) }
+    {
+      ...aiOptions,
+      ...(cleanPattern ? { aiQuery: cleanPattern } : {}),
+      ...(workspaceRoot ? { workspaceRoot } : {}),
+      ...(wsAbsRoot ? { wsAbsRoot } : {}),
+    }
   );
   return appendLearnedPattern({
     slug,
@@ -1396,6 +1486,7 @@ export function promoteInstinctToSkill({
     return {
       ok: false,
       error: markRes?.error || 'mark_promoted_failed',
+      ...(markRes?.transient ? { transient: true } : {}),
       instinctId: instinct.id,
       skillSlug: res.slug || targetSlug,
     };
@@ -1412,7 +1503,7 @@ export function promoteInstinctToSkill({
 /**
  * Evolves all unpromoted project instincts meeting confidence & evidence thresholds into skills.
  * @param {object} [options={}]
- * @returns {{ ok: boolean, dryRun: boolean, candidatesCount: number, promoted: Array<object> }}
+ * @returns {{ ok: boolean, error?: string, transient?: boolean, dryRun: boolean, candidatesCount: number, promoted: Array<object>, failed: Array<object> }}
  */
 export function evolveReadyInstincts({
   workspaceRoot = '',
@@ -1424,7 +1515,7 @@ export function evolveReadyInstincts({
   hub = knowledgeHub,
 } = {}) {
   if (!hub || typeof hub.listInstincts !== 'function') {
-    return { ok: false, dryRun: Boolean(dryRun), candidatesCount: 0, promoted: [] };
+    return { ok: false, error: 'hub_unavailable', dryRun: Boolean(dryRun), candidatesCount: 0, promoted: [], failed: [] };
   }
   const listed = hub.listInstincts({
     workspaceRoot,
@@ -1432,7 +1523,18 @@ export function evolveReadyInstincts({
     includePromoted: false,
     limit: 50,
   });
-  const candidates = (listed?.items || []).filter(
+  if (!listed || listed.ok === false) {
+    return {
+      ok: false,
+      error: listed?.error || 'list_instincts_failed',
+      transient: Boolean(listed?.transient),
+      dryRun: Boolean(dryRun),
+      candidatesCount: 0,
+      promoted: [],
+      failed: [],
+    };
+  }
+  const candidates = (listed.items || []).filter(
     (it) => !it.promotedSkill && Number(it.effectiveConfidence || 0) >= minConfidence && Number(it.evidenceCount || 0) >= minEvidence
   );
 
@@ -1448,10 +1550,12 @@ export function evolveReadyInstincts({
         evidenceCount: c.evidenceCount,
         action: 'preview',
       })),
+      failed: [],
     };
   }
 
   const promoted = [];
+  const failed = [];
   for (const c of candidates) {
     const pRes = promoteInstinctToSkill({
       instinctId: c.id,
@@ -1460,15 +1564,27 @@ export function evolveReadyInstincts({
       targetDir,
       hub,
     });
-    if (pRes.ok) {
+    if (pRes?.ok) {
       promoted.push(pRes);
+    } else {
+      failed.push({
+        instinctId: c.id,
+        pattern: c.pattern,
+        error: pRes?.error || 'promote_instinct_failed',
+        ...(pRes?.skillSlug ? { skillSlug: pRes.skillSlug } : {}),
+        ...(pRes?.transient ? { transient: true } : {}),
+      });
     }
   }
+  const ok = failed.length === 0;
   return {
-    ok: true,
+    ok,
+    ...(ok ? {} : { error: failed[0]?.error || 'promote_instinct_failed' }),
+    ...(failed.some((f) => f.transient) ? { transient: true } : {}),
     dryRun: false,
     candidatesCount: candidates.length,
     promoted,
+    failed,
   };
 }
 

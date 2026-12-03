@@ -5,15 +5,24 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { resolveTunnelTempDir } from './cache-dir.mjs';
 
 const BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.cache', 'dist', 'build', '.next', 'coverage', '.venv', 'venv', 'target', 'scratch']);
 const MUTABLE_EXTS = new Set(['.mjs', '.js', '.cjs']);
+const TEST_FILE_EXTS = new Set(['.mjs', '.js', '.cjs', '.mts', '.cts', '.ts']);
 const BINARY_SKIP_EXTS = new Set(['.exe', '.dll', '.so', '.dylib', '.node', '.wasm', '.zip', '.tar', '.gz', '.7z', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.ico', '.mp4', '.mp3', '.wav', '.pdf', '.db', '.sqlite', '.sqlite3', '.bin', '.pack']);
 const MAX_SUPPORT_FILE_BYTES = 2 * 1024 * 1024;
+const STALE_SANDBOX_MAX_AGE_MS = 10 * 60 * 1000;
+const MAX_STALE_SANDBOX_SWEEP_PER_RUN = 4;
+const MAX_STALE_SANDBOX_SWEEP_MS = 150;
+const TEST_ISOLATION_NONE_FLAG = process.allowedNodeEnvironmentFlags?.has?.('--test-isolation')
+  ? '--test-isolation=none'
+  : process.allowedNodeEnvironmentFlags?.has?.('--experimental-test-isolation')
+    ? '--experimental-test-isolation=none'
+    : '';
 
 const MUTATION_RULES = [
   { rx: /(?<![<>])>=(?!=)/, original: '>=', mutated: '>' },
@@ -139,7 +148,7 @@ export function generateBoundaryMutants(sourceCode = '', maxMutants = 4) {
         ch === '/' &&
         next !== '/' &&
         next !== '*' &&
-        (prevSig === '' || '=(,:!&|?+~^;{}['.includes(prevSig) || regexPrefixKw.has(prevWord))
+        (prevSig === '' || '=(,:!&|?+~^;{}[><-*%'.includes(prevSig) || regexPrefixKw.has(prevWord))
       ) {
         let k = j + 1;
         let inClass = false;
@@ -239,8 +248,10 @@ function copyWorkspaceSubsetToTemp(wsRoot, tempRoot, priorityRelPaths = []) {
   const maxCopyFiles = 1500;
   const maxWalkEntries = 20000;
   const copiedRelSet = new Set();
+  const hasGitPathSegment = (relPath) =>
+    String(relPath || '').split(/[\\/]/).some((seg) => seg.toLowerCase() === '.git');
   const copyOneRel = (src, rel) => {
-    if (!rel || copiedRelSet.has(rel) || copiedCount >= maxCopyFiles) return false;
+    if (!rel || hasGitPathSegment(rel) || copiedRelSet.has(rel) || copiedCount >= maxCopyFiles) return false;
     const dst = join(tempRoot, rel);
     try {
       mkdirSync(dirname(dst), { recursive: true });
@@ -277,8 +288,10 @@ function copyWorkspaceSubsetToTemp(wsRoot, tempRoot, priorityRelPaths = []) {
       if (walked >= maxWalkEntries) break;
       walked += 1;
       if (ent.isDirectory()) {
-        if (!SKIP_DIRS.has(ent.name)) queue.push(join(dir, ent.name));
+        if (!SKIP_DIRS.has(ent.name) && !SKIP_DIRS.has(ent.name.toLowerCase())) queue.push(join(dir, ent.name));
       } else if (ent.isFile()) {
+        // Never copy Git worktree/submodule `.git` pointer files into temp sandbox
+        if (ent.name.toLowerCase() === '.git') continue;
         const ext = extname(ent.name).toLowerCase();
         if (BINARY_SKIP_EXTS.has(ext)) continue;
         const src = join(dir, ent.name);
@@ -351,12 +364,14 @@ function resolveMatchingTestRelPath(wsRoot, relSource, explicitTestPath = '', re
   if (explicitTestPath) {
     const absT = isAbsolute(explicitTestPath) ? resolve(explicitTestPath) : resolve(wsRoot, explicitTestPath);
     const relT = relative(wsRoot, absT);
+    const extT = extname(absT).toLowerCase();
     if (
       relT &&
       relT !== '..' &&
       !relT.startsWith('../') &&
       !relT.startsWith('..\\') &&
       !isAbsolute(relT) &&
+      TEST_FILE_EXTS.has(extT) &&
       isRegularFileSync(absT) &&
       isContainedInRealRoot(effectiveRealWs, absT)
     ) {
@@ -375,6 +390,35 @@ function resolveMatchingTestRelPath(wsRoot, relSource, explicitTestPath = '', re
     }
   }
   return '';
+}
+
+function sweepStaleMutationSandboxes(baseDir, maxAgeMs = STALE_SANDBOX_MAX_AGE_MS) {
+  if (!baseDir) return 0;
+  const startedSweepAt = Date.now();
+  const cutoff = startedSweepAt - Math.max(0, Number(maxAgeMs) || 0);
+  let entries = [];
+  try {
+    entries = readdirSync(baseDir, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  let removed = 0;
+  for (const ent of entries) {
+    if (removed >= MAX_STALE_SANDBOX_SWEEP_PER_RUN) break;
+    if (Date.now() - startedSweepAt >= MAX_STALE_SANDBOX_SWEEP_MS) break;
+    if (!ent.name.startsWith('amr-mut-')) continue;
+    if (!ent.isDirectory() || ent.isSymbolicLink()) continue;
+    const fullPath = join(baseDir, ent.name);
+    try {
+      const st = lstatSync(fullPath);
+      if (!st.isDirectory() || st.isSymbolicLink()) continue;
+      if (st.mtimeMs <= cutoff) {
+        rmSync(fullPath, { recursive: true, force: true, maxRetries: 2, retryDelay: 25 });
+        removed += 1;
+      }
+    } catch {}
+  }
+  return removed;
 }
 
 /**
@@ -453,19 +497,32 @@ export function runSemanticMutationGuard(opts = {}) {
   }
 
   const startedAt = Date.now();
+  const tunnelTempDir = resolveTunnelTempDir();
+  sweepStaleMutationSandboxes(tunnelTempDir);
+
   const parsedTimeoutMs = parseOptionalFiniteNum(safeOpts.timeoutMs);
   const timeoutMs = parsedTimeoutMs !== null
     ? Math.max(1000, Math.min(30_000, Math.round(parsedTimeoutMs)))
     : 15000;
   const parsedTotalBudgetMs = parseOptionalFiniteNum(safeOpts.totalBudgetMs);
+  const parsedOverallTimeoutMs = parsedTotalBudgetMs === null
+    ? parseOptionalFiniteNum(safeOpts.overallTimeoutMs)
+    : null;
   const totalBudgetMs = parsedTotalBudgetMs !== null
     ? Math.max(1200, Math.min(120_000, Math.round(parsedTotalBudgetMs)))
-    : Math.min(120_000, Math.max(timeoutMs * 2, timeoutMs * (mutants.length + 1)));
+    : (parsedOverallTimeoutMs !== null && parsedOverallTimeoutMs > 0)
+      ? Math.max(1200, Math.min(120_000, Math.round(parsedOverallTimeoutMs) - 1500))
+      : Math.min(120_000, Math.max(timeoutMs * 2, timeoutMs * (mutants.length + 1)));
   const deadlineAt = startedAt + totalBudgetMs;
   const cleanEnv = { ...process.env, AMR_MUTATION_SANDBOX: '1' };
   delete cleanEnv.NODE_TEST_CONTEXT;
 
-  const sandboxParent = mkdtempSync(join(resolveTunnelTempDir(), 'amr-mut-'));
+  const relTestArg = relTest.startsWith('./') ? relTest : `./${relTest}`;
+  const testRunArgs = TEST_ISOLATION_NONE_FLAG
+    ? ['--test', TEST_ISOLATION_NONE_FLAG, '--', relTestArg]
+    : ['--test', '--', relTestArg];
+
+  const sandboxParent = mkdtempSync(join(tunnelTempDir, 'amr-mut-'));
   const tempRoot = join(sandboxParent, basename(wsRoot) || 'repo');
   mkdirSync(tempRoot, { recursive: true });
   try {
@@ -487,19 +544,16 @@ export function runSemanticMutationGuard(opts = {}) {
 
     // Ensure baseline test passes before testing mutants
     const budgetCappedBase = (baseRem - 200) <= timeoutMs;
-    const baseRun = spawnSync(process.execPath, ['--test', relTest], {
+    const baseRun = spawnSync(process.execPath, testRunArgs, {
       cwd: tempRoot,
       env: cleanEnv,
-      encoding: 'utf8',
+      stdio: 'ignore',
       timeout: Math.min(timeoutMs, Math.max(400, baseRem - 200)),
       windowsHide: true,
       shell: false,
     });
     if (baseRun.status !== 0) {
-      const baseTimedOut =
-        baseRun.error?.code === 'ETIMEDOUT' ||
-        baseRun.signal === 'SIGTERM' ||
-        baseRun.signal === 'SIGKILL';
+      const baseTimedOut = baseRun.error?.code === 'ETIMEDOUT';
       if (baseTimedOut && (budgetCappedBase || Date.now() >= deadlineAt - 250)) {
         return {
           ok: false,
@@ -508,6 +562,15 @@ export function runSemanticMutationGuard(opts = {}) {
           error: isEn
             ? 'Mutation guard wall-clock budget exceeded during baseline test'
             : 'Исчерпан общий лимит времени мутационной проверки во время базового теста',
+        };
+      }
+      if (baseRun.error && !baseTimedOut) {
+        return {
+          ok: false,
+          elapsedMs: Date.now() - startedAt,
+          error: isEn
+            ? `Failed to execute baseline test (${relTest}): ${baseRun.error.code || baseRun.error.message}`
+            : `Не удалось запустить базовый тест (${relTest}): ${baseRun.error.code || baseRun.error.message}`,
         };
       }
       return {
@@ -533,19 +596,16 @@ export function runSemanticMutationGuard(opts = {}) {
       }
       writeFileSync(tempTarget, m.mutatedCode, 'utf8');
       const budgetCappedMutant = (remMs - 300) <= timeoutMs;
-      const run = spawnSync(process.execPath, ['--test', relTest], {
+      const run = spawnSync(process.execPath, testRunArgs, {
         cwd: tempRoot,
         env: cleanEnv,
-        encoding: 'utf8',
+        stdio: 'ignore',
         timeout: Math.min(timeoutMs, Math.max(400, remMs - 300)),
         windowsHide: true,
         shell: false,
       });
       writeFileSync(tempTarget, origCode, 'utf8');
-      const mutantTimedOut =
-        run.error?.code === 'ETIMEDOUT' ||
-        run.signal === 'SIGTERM' ||
-        run.signal === 'SIGKILL';
+      const mutantTimedOut = run.error?.code === 'ETIMEDOUT';
       if (run.status === 0) {
         survived += 1;
         survivors.push({ line: m.line, operator: m.operator, original: m.original, mutated: m.mutated });
@@ -553,6 +613,14 @@ export function runSemanticMutationGuard(opts = {}) {
         budgetExceeded = true;
         skippedMutants = mutants.length - i;
         break;
+      } else if (run.error && !mutantTimedOut) {
+        return {
+          ok: false,
+          elapsedMs: Date.now() - startedAt,
+          error: isEn
+            ? `Failed to execute mutant test (${relTest}): ${run.error.code || run.error.message}`
+            : `Не удалось запустить тест мутанта (${relTest}): ${run.error.code || run.error.message}`,
+        };
       } else {
         killed += 1;
       }

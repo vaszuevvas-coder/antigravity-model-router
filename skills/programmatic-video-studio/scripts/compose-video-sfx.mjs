@@ -680,7 +680,13 @@ export function findSfxPackSample(sfxPackDir = '', kind = 'click', variantIndex 
 export function auditVoiceoverAudio(voWavPath = '', { expectedAtempo = 1.0 } = {}) {
   const absVo = voWavPath ? path.resolve(String(voWavPath)) : '';
   const issues = [];
-  if (!absVo || !fs.existsSync(absVo)) {
+  let st = null;
+  try {
+    st = absVo ? fs.statSync(absVo) : null;
+  } catch {
+    st = null;
+  }
+  if (!st || !st.isFile()) {
     return { ok: false, filePath: absVo, expectedAtempo, metrics: null, issues: ['missing_voiceover_file'] };
   }
   const atempo = Number(expectedAtempo);
@@ -689,22 +695,32 @@ export function auditVoiceoverAudio(voWavPath = '', { expectedAtempo = 1.0 } = {
   }
   let metrics = null;
   if (/\.wav$/i.test(absVo)) {
-    const buf = fs.readFileSync(absVo);
-    metrics = analyzeWavBufferAcousticMetrics(buf);
-    if (!metrics.ok) {
-      for (const iss of metrics.issues || []) {
-        if (!issues.includes(iss)) issues.push(iss);
-      }
-    }
-    if (metrics.clippingSamples > 0 && !issues.includes('vo_clipping')) issues.push('vo_clipping');
-    if (metrics.peakDb > -0.3 && !issues.includes('vo_peak_too_hot')) issues.push('vo_peak_too_hot');
-  } else {
+    let buf = null;
     try {
-      const st = fs.statSync(absVo);
-      if (st.size <= 0) issues.push('empty_voiceover_file');
+      buf = fs.readFileSync(absVo);
     } catch {
       issues.push('missing_voiceover_file');
     }
+    if (buf !== null) {
+      metrics = analyzeWavBufferAcousticMetrics(buf);
+      if (!metrics || metrics.error) {
+        const errCode = metrics?.error || 'invalid_wav_buffer';
+        if (!issues.includes(errCode)) issues.push(errCode);
+      } else {
+        if (!metrics.ok) {
+          const metricIssues = Array.isArray(metrics.issues) && metrics.issues.length > 0
+            ? metrics.issues
+            : ['invalid_wav_buffer'];
+          for (const iss of metricIssues) {
+            if (!issues.includes(iss)) issues.push(iss);
+          }
+        }
+        if (metrics.clippingSamples > 0 && !issues.includes('vo_clipping')) issues.push('vo_clipping');
+        if (metrics.peakDb > -0.3 && !issues.includes('vo_peak_too_hot')) issues.push('vo_peak_too_hot');
+      }
+    }
+  } else if (st.size <= 0) {
+    issues.push('empty_voiceover_file');
   }
   return { ok: issues.length === 0, filePath: absVo, expectedAtempo: Number.isFinite(atempo) ? atempo : 1.0, metrics, issues };
 }
@@ -846,12 +862,13 @@ export function resolveCueAudioAsset(
     } catch {}
   }
 
+  // Synthesize procedural cues at unity gain so buildFfmpegMixArgs applies cue.gain once uniformly
   const wavBuf = synthesizeProceduralWavBuffer(kind, {
     seed,
     stereo: effStereo,
     variantIndex: effVariant,
     pan: effPan,
-    gain: effGain,
+    gain: 1.0,
   });
   fs.writeFileSync(outWav, wavBuf);
   const metrics = analyzeWavBufferAcousticMetrics(wavBuf);
@@ -928,12 +945,13 @@ export function resolveTimelineCuesRoundRobin(cues = [], options = {}) {
           targetDir,
           `cue-${String((Number(options.seed) || 1) + idx).padStart(2, '0')}-${kind}-v${altVariant}.wav`
         );
+        // Synthesize fallback cue at unity gain so buildFfmpegMixArgs applies cue.gain once uniformly
         const wavBuf = synthesizeProceduralWavBuffer(kind, {
           seed: (Number(options.seed) || 1) + idx + 101,
           stereo: typeof c.stereo === 'boolean' ? c.stereo : true,
           variantIndex: altVariant,
           pan,
-          gain: Number.isFinite(Number(c.gain)) ? Number(c.gain) : 1.0,
+          gain: 1.0,
         });
         fs.writeFileSync(fallbackWav, wavBuf);
         resolved = {
@@ -1047,6 +1065,8 @@ export function buildFfmpegMixArgs(opts = {}) {
     if (hasVo) {
       if (hasMusic) {
         filterChains.push(`[${voIdx}:a]aformat=sample_rates=48000:channel_layouts=stereo,asplit=2[vo_mix][vo_sc]`);
+        // Pad sidechain branch so music does not truncate at voiceover EOF
+        filterChains.push('[vo_sc]apad[vo_sc_pad]');
       } else {
         filterChains.push(`[${voIdx}:a]aformat=sample_rates=48000:channel_layouts=stereo[vo_mix]`);
       }
@@ -1064,7 +1084,7 @@ export function buildFfmpegMixArgs(opts = {}) {
       const bedGain = Math.pow(10, (hasVo ? duckDb : -8) / 20).toFixed(3);
       if (hasVo) {
         filterChains.push(`[${musIdx}:a]aformat=sample_rates=48000:channel_layouts=stereo${fadeStr},volume=0.85[mus_pre]`);
-        filterChains.push(`[mus_pre][vo_sc]sidechaincompress=threshold=0.04:ratio=6:attack=15:release=240:makeup=1:level_sc=${Math.min(1, Number(bedGain) * 3).toFixed(3)}[mus_duck]`);
+        filterChains.push(`[mus_pre][vo_sc_pad]sidechaincompress=threshold=0.04:ratio=6:attack=15:release=240:makeup=1:level_sc=${Math.min(1, Number(bedGain) * 3).toFixed(3)}[mus_duck]`);
       } else {
         filterChains.push(`[${musIdx}:a]aformat=sample_rates=48000:channel_layouts=stereo${fadeStr},volume=${bedGain}[mus_duck]`);
       }
@@ -1116,10 +1136,20 @@ export function auditMasteredAudioTrack(
     buf = wavInput;
   } else {
     const absPath = wavInput ? path.resolve(String(wavInput)) : '';
-    if (!absPath || !fs.existsSync(absPath)) {
+    let isFile = false;
+    try {
+      isFile = Boolean(absPath && fs.statSync(absPath).isFile());
+    } catch {
+      isFile = false;
+    }
+    if (!isFile) {
       return { ok: false, durationDeltaSec: 0, issues: ['missing_master_audio_file'], metrics: null };
     }
-    buf = fs.readFileSync(absPath);
+    try {
+      buf = fs.readFileSync(absPath);
+    } catch {
+      return { ok: false, durationDeltaSec: 0, issues: ['missing_master_audio_file'], metrics: null };
+    }
   }
   const metrics = analyzeWavBufferAcousticMetrics(buf);
   if (!metrics || metrics.error) {

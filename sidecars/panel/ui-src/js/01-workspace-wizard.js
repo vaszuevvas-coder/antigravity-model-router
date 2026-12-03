@@ -36,6 +36,36 @@
       return _workspaceSwitchSeq;
     }
 
+    function scheduleAutoWorkspaceRefresh() {
+      if (_sidecarWsRefreshTimer) {
+        clearTimeout(_sidecarWsRefreshTimer);
+        _sidecarWsRefreshTimer = null;
+      }
+      _sidecarWsRefreshTimer = setTimeout(function () {
+        _sidecarWsRefreshTimer = null;
+        if (_selectedWorkspaceMode !== '__auto__') return;
+        const switchSeq = bumpPanelWorkspaceEpoch();
+        if (typeof resetWorkspaceScopedClientState === 'function') {
+          resetWorkspaceScopedClientState();
+        }
+        if (typeof refreshAll === 'function') {
+          Promise.resolve(refreshAll({ silent: true })).then(function () {
+            if (switchSeq !== getPanelWorkspaceEpoch()) return;
+            if (typeof loadSmartComposerContext === 'function') loadSmartComposerContext();
+            const activeFullTab = (typeof document !== 'undefined' && document && document.body)
+              ? (document.body.getAttribute('data-full-tab') || 'cockpit')
+              : 'cockpit';
+            if (activeFullTab === 'memory' && typeof loadProjectInstincts === 'function') {
+              loadProjectInstincts({ silent: true });
+            }
+            if (activeFullTab === 'bugs' && typeof refreshGatesStatus === 'function') {
+              refreshGatesStatus({ silent: true });
+            }
+          });
+        }
+      }, 25);
+    }
+
     function ensureSidecarWorkspaceSubscription() {
       if (_sidecarWsSubscribed) return;
       if (window.sidecar && typeof window.sidecar.onWorkspaceChange === 'function') {
@@ -48,20 +78,7 @@
             _cachedSidecarOpenWorkspaces = nextList;
             _lastOpenWorkspacesPollAt = Date.now();
             if (prevSig !== nextSig && _selectedWorkspaceMode === '__auto__' && typeof lastPayloadCache !== 'undefined' && lastPayloadCache) {
-              if (_sidecarWsRefreshTimer) clearTimeout(_sidecarWsRefreshTimer);
-              _sidecarWsRefreshTimer = setTimeout(function () {
-                _sidecarWsRefreshTimer = null;
-                const switchSeq = bumpPanelWorkspaceEpoch();
-                if (typeof resetWorkspaceScopedClientState === 'function') {
-                  resetWorkspaceScopedClientState();
-                }
-                if (typeof refreshAll === 'function') {
-                  Promise.resolve(refreshAll({ silent: true })).then(function () {
-                    if (switchSeq !== getPanelWorkspaceEpoch()) return;
-                    if (typeof loadSmartComposerContext === 'function') loadSmartComposerContext();
-                  });
-                }
-              }, 25);
+              scheduleAutoWorkspaceRefresh();
             }
           });
           _sidecarWsSubscribed = true;
@@ -113,13 +130,7 @@
                 _cachedSidecarOpenWorkspaces = nextList;
                 _lastOpenWorkspacesPollAt = Date.now();
                 if (prevSig !== nextSig && _selectedWorkspaceMode === '__auto__' && typeof lastPayloadCache !== 'undefined' && lastPayloadCache) {
-                  if (_sidecarWsRefreshTimer) clearTimeout(_sidecarWsRefreshTimer);
-                  _sidecarWsRefreshTimer = setTimeout(function () {
-                    _sidecarWsRefreshTimer = null;
-                    if (typeof refreshAll === 'function') {
-                      void refreshAll({ silent: true });
-                    }
-                  }, 25);
+                  scheduleAutoWorkspaceRefresh();
                 }
               });
             }
@@ -335,6 +346,10 @@
     }
 
     async function selectPanelWorkspace(nextVal) {
+      if (_sidecarWsRefreshTimer) {
+        clearTimeout(_sidecarWsRefreshTimer);
+        _sidecarWsRefreshTimer = null;
+      }
       const switchSeq = bumpPanelWorkspaceEpoch();
       const clean = String(nextVal || '').trim() || '__auto__';
       _selectedWorkspaceMode = clean;
@@ -366,17 +381,39 @@
       if (typeof _inFlightPanelSections !== 'undefined' && _inFlightPanelSections) {
         _inFlightPanelSections.clear();
       }
+      if (typeof _pendingBlockRenders !== 'undefined' && _pendingBlockRenders && typeof _pendingBlockRenders === 'object') {
+        const pendingIds = Object.keys(_pendingBlockRenders);
+        for (let i = 0; i < pendingIds.length; i++) {
+          delete _pendingBlockRenders[pendingIds[i]];
+        }
+      }
       if (typeof lastPayloadCache !== 'undefined' && lastPayloadCache && typeof lastPayloadCache === 'object') {
         const wsScopedKeys = [
           'pitfalls', 'victoryRecipes', 'federatedPeers', 'knowledgeStats',
           'checkpoints', 'turnCheckpoints', 'shadowWorktrees', 'sentinel',
-          'wiretapFaults', 'guardPulse', 'bayesian', 'circuitBreaker', 'compaction'
+          'wiretapFaults', 'guardPulse', 'bayesian', 'circuitBreaker', 'compaction',
+          'skills', 'projectDetection'
         ];
         for (let i = 0; i < wsScopedKeys.length; i++) {
           delete lastPayloadCache[wsScopedKeys[i]];
         }
       }
+      if (typeof discoveredSkills !== 'undefined') discoveredSkills = [];
+      if (typeof detectedProjectInfo !== 'undefined') detectedProjectInfo = null;
+      if (typeof _lastSkillsDomSig !== 'undefined') _lastSkillsDomSig = '';
       telemetryLastSig = '';
+      const skillsContainerEl = document.getElementById('skillsContainer');
+      if (skillsContainerEl) {
+        skillsContainerEl.innerHTML = '';
+      }
+      const skillsSummaryEl = document.getElementById('skillsSummaryLabel');
+      if (skillsSummaryEl) {
+        skillsSummaryEl.textContent = '';
+      }
+      const topSkillsCntEl = document.getElementById('settingsTopCountSkills');
+      if (topSkillsCntEl) {
+        topSkillsCntEl.textContent = '';
+      }
       if (typeof resetWorkspaceTelemetryCaches === 'function') resetWorkspaceTelemetryCaches();
       if (typeof resetSentinelTransientState === 'function') resetSentinelTransientState();
       if (typeof resetGuardDockTransientState === 'function') resetGuardDockTransientState();
@@ -446,6 +483,29 @@
     }
 
     const nativeFetch = window.fetch.bind(window);
+    const SIDECAR_TOKEN_SESSION_KEY = 'ag_tunnel_sidecar_token_v1';
+    function readSessionSidecarToken() {
+      try {
+        const st = (typeof window !== 'undefined' && window && window.sessionStorage)
+          || (typeof sessionStorage !== 'undefined' ? sessionStorage : null);
+        if (!st || typeof st.getItem !== 'function') return '';
+        const saved = st.getItem(SIDECAR_TOKEN_SESSION_KEY);
+        return typeof saved === 'string' ? saved.trim() : '';
+      } catch {
+        return '';
+      }
+    }
+    function persistSessionSidecarToken(tok) {
+      const clean = typeof tok === 'string' ? tok.trim() : '';
+      if (!clean) return;
+      try {
+        const st = (typeof window !== 'undefined' && window && window.sessionStorage)
+          || (typeof sessionStorage !== 'undefined' ? sessionStorage : null);
+        if (st && typeof st.setItem === 'function') {
+          st.setItem(SIDECAR_TOKEN_SESSION_KEY, clean);
+        }
+      } catch {}
+    }
     let _exchangedSidecarToken = '';
     let _initialQueryToken = '';
     const _initialAuthCode = (function () {
@@ -453,6 +513,9 @@
         const sp = new URLSearchParams(window.location.search);
         const code = (sp.get('authCode') || '').trim();
         _initialQueryToken = (sp.get('token') || sp.get('sidecarToken') || '').trim();
+        if (_initialQueryToken) {
+          persistSessionSidecarToken(_initialQueryToken);
+        }
         const hasSensitiveQueryParam = Boolean(code || sp.has('token') || sp.has('sidecarToken'));
         if (hasSensitiveQueryParam && window.history && typeof window.history.replaceState === 'function') {
           sp.delete('authCode');
@@ -475,9 +538,14 @@
           || _initialQueryToken
           || sp.get('token')
           || sp.get('sidecarToken')
+          || readSessionSidecarToken()
           || '';
       } catch {
-        return (window.sidecar && window.sidecar.token) || _exchangedSidecarToken || _initialQueryToken || '';
+        return (window.sidecar && window.sidecar.token)
+          || _exchangedSidecarToken
+          || _initialQueryToken
+          || readSessionSidecarToken()
+          || '';
       }
     }
     let _authCodeExchangePromise = null;
@@ -493,6 +561,7 @@
           .then(function (d) {
             if (d && d.ok && typeof d.token === 'string' && d.token) {
               _exchangedSidecarToken = d.token;
+              persistSessionSidecarToken(d.token);
             }
             return _exchangedSidecarToken;
           })

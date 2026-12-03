@@ -167,6 +167,11 @@ export async function fetchSentinelPanelStatus(wsRoot, currentState = {}, { forc
     return sentinelPanelCache.value;
   }
 
+  if (force) {
+    sentinelPanelCache.epoch = (Number(sentinelPanelCache.epoch) || 0) + 1;
+    inFlightSentinelFetches.clear();
+  }
+
   const startEpoch = Number(sentinelPanelCache.epoch) || 0;
   const startTs = Number(sentinelPanelCache.ts) || 0;
   const inflightKey = `${wsKey}|${enabled}|${shadowTests}|${startEpoch}`;
@@ -217,13 +222,11 @@ export async function fetchSentinelPanelStatus(wsRoot, currentState = {}, { forc
     return fallback;
   })();
 
-  if (!force) {
-    inFlightSentinelFetches.set(inflightKey, task);
-  }
+  inFlightSentinelFetches.set(inflightKey, task);
   try {
     return await task;
   } finally {
-    if (!force && inFlightSentinelFetches.get(inflightKey) === task) {
+    if (inFlightSentinelFetches.get(inflightKey) === task) {
       inFlightSentinelFetches.delete(inflightKey);
     }
   }

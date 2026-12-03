@@ -130,7 +130,11 @@ function peekSwarmSignalsFromTranscript(transcriptPath = '') {
     hasSwarmAdminCall: false,
     hasBoardWorkerTools: false,
     hasWorkerSystemTag: false,
+    hasStrictWorkerTag: false,
+    hasBoardNotificationTag: false,
+    hasMainUserTurn: false,
     inferredWorkerKind: '',
+    swarmEnded: false,
   };
   if (!transcriptPath || typeof transcriptPath !== 'string' || !existsSync(transcriptPath)) {
     return empty;
@@ -162,26 +166,36 @@ function peekSwarmSignalsFromTranscript(transcriptPath = '') {
       sample += '\n' + tailStr;
     }
 
-    let hasWorkerSystemTag = false;
+    let hasStrictWorkerTag = false;
+    let hasBoardNotificationTag = false;
+    let hasMainUserTurn = false;
     let hasSwarmAdminCall = false;
     let hasBoardWorkerTools = false;
     let hasNarratorRole = false;
     let hasMonitorRole = false;
     let hasVerifierRole = false;
 
-    let addedWorkers = 0;
-    let killedWorkers = 0;
+    const liveWorkers = new Set();
+    let totalSpawnedWorkers = 0;
+    let anonWorkerSeq = 0;
     let lastAdminAction = '';
     for (const rawLine of sample.split('\n')) {
       const trimmed = rawLine.trim();
       if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) continue;
       try {
         const obj = JSON.parse(trimmed);
+        if (obj.source === 'USER_EXPLICIT') {
+          hasMainUserTurn = true;
+        }
         if ((obj.type === 'USER_INPUT' || obj.type === 'SYSTEM' || obj.type === 'SYSTEM_MESSAGE') && typeof obj.content === 'string') {
+          const isUserRequestMsg = obj.type === 'USER_INPUT' && /<USER_REQUEST\b/i.test(obj.content);
+          if (isUserRequestMsg) {
+            hasMainUserTurn = true;
+          }
           const isWorkerCandidateMsg =
             obj.source !== 'USER_EXPLICIT' &&
             obj.source !== 'SYSTEM_SDK' &&
-            !/<USER_REQUEST\b/i.test(obj.content);
+            !isUserRequestMsg;
           if (isWorkerCandidateMsg) {
             if (/^You are this swarm's narrator/m.test(obj.content)) {
               hasNarratorRole = true;
@@ -190,30 +204,53 @@ function peekSwarmSignalsFromTranscript(transcriptPath = '') {
             } else if (VERIFIER_ROLE_ASSIGN_RE.test(obj.content) || /\bfor\s+@verifier\b/i.test(obj.content)) {
               hasVerifierRole = true;
             }
-          }
-          if (
-            obj.source !== 'USER_EXPLICIT' &&
-            obj.source !== 'SYSTEM_SDK' &&
-            (/<swarm_worker\b/.test(obj.content) ||
+            if (
+              /<swarm_worker\b/.test(obj.content) ||
               /(?:^|\n)You are this swarm's (?:narrator|stall monitor)/m.test(obj.content) ||
-              /Your assignment\s*\(recorded on the board as #\d+\s+for\s+@[a-zA-Z0-9_-]{1,48}\)/i.test(obj.content) ||
-              /\bcontent=\[swarm\]\s+new board message\s+#\d+/i.test(obj.content))
-          ) {
-            hasWorkerSystemTag = true;
+              /Your assignment\s*\(recorded on the board as #\d+\s+for\s+@[a-zA-Z0-9_-]{1,48}\)/i.test(obj.content)
+            ) {
+              hasStrictWorkerTag = true;
+            }
+            if (/\bcontent=\[swarm\]\s+new board message\s+#\d+/i.test(obj.content)) {
+              hasBoardNotificationTag = true;
+            }
           }
         }
         if (Array.isArray(obj.tool_calls)) {
           for (const tc of obj.tool_calls) {
             if (tc.name === 'swarm') {
-              const act = unwrapTranscriptStringArg(tc.args?.action).toLowerCase();
+              const args = tc.args || {};
+              const act = unwrapTranscriptStringArg(args.action).toLowerCase();
               if (act === 'add' || act === 'title' || act === 'kill') {
                 hasSwarmAdminCall = true;
                 lastAdminAction = act;
                 if (act === 'add') {
-                  const nRaw = Number(tc.args?.n || (Array.isArray(tc.args?.tasks) ? tc.args.tasks.length : 1));
-                  addedWorkers += Number.isFinite(nRaw) && nRaw > 0 ? nRaw : 1;
+                  const nameArg = unwrapTranscriptStringArg(args.name).toLowerCase();
+                  const baseName = nameArg || `__anon_${++anonWorkerSeq}`;
+                  const tasksLen = Array.isArray(args.tasks) ? args.tasks.length : 0;
+                  const nRaw = typeof args.n === 'string' ? Number(unwrapTranscriptStringArg(args.n)) : Number(args.n);
+                  const copies = tasksLen > 0
+                    ? Math.min(64, tasksLen)
+                    : Math.min(64, Math.max(1, Number.isFinite(nRaw) ? Math.floor(nRaw) : 1));
+                  totalSpawnedWorkers += copies;
+                  if (copies > 1) {
+                    for (let i = 1; i <= copies; i++) {
+                      liveWorkers.add(`${baseName}-${i}`);
+                    }
+                  } else {
+                    liveWorkers.add(baseName);
+                  }
                 } else if (act === 'kill') {
-                  killedWorkers += 1;
+                  const target = unwrapTranscriptStringArg(args.name).toLowerCase();
+                  if (target) {
+                    const escapedTarget = target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                    const killTargetRe = new RegExp(`^${escapedTarget}(?:-\\d+)?$`);
+                    for (const member of Array.from(liveWorkers)) {
+                      if (killTargetRe.test(member)) {
+                        liveWorkers.delete(member);
+                      }
+                    }
+                  }
                 }
               }
             } else if (tc.name === 'post_message' || tc.name === 'read_board' || tc.name === 'swarm_wait') {
@@ -223,6 +260,9 @@ function peekSwarmSignalsFromTranscript(transcriptPath = '') {
         }
       } catch {}
     }
+
+    const hasWorkerSystemTag =
+      hasStrictWorkerTag || (hasBoardNotificationTag && !hasSwarmAdminCall && !hasMainUserTurn);
 
     let inferredWorkerKind = '';
     if (hasNarratorRole) {
@@ -237,8 +277,11 @@ function peekSwarmSignalsFromTranscript(transcriptPath = '') {
       hasSwarmAdminCall,
       hasBoardWorkerTools,
       hasWorkerSystemTag,
+      hasStrictWorkerTag,
+      hasBoardNotificationTag,
+      hasMainUserTurn,
       inferredWorkerKind,
-      swarmEnded: addedWorkers > 0 && killedWorkers >= addedWorkers && lastAdminAction === 'kill',
+      swarmEnded: totalSpawnedWorkers > 0 && liveWorkers.size === 0 && lastAdminAction === 'kill',
     };
   } catch {
     return empty;
@@ -282,13 +325,23 @@ export function detectSwarmExecutionRole(rawPayload = {}) {
   const txSignals = peekSwarmSignalsFromTranscript(payload.transcriptPath || '');
   const pinnedRole = readPinnedSwarmRole(isolationKey);
 
+  const isSwarmCallNow = toolName === 'swarm';
+  const isKnownCoordinatorContext =
+    pinnedRole?.role === 'coordinator' ||
+    txSignals.hasSwarmAdminCall ||
+    txSignals.hasMainUserTurn ||
+    isSwarmCallNow;
+  const hasTxWorkerTag = Boolean(
+    txSignals.hasStrictWorkerTag ||
+    (txSignals.hasBoardNotificationTag && !isKnownCoordinatorContext)
+  );
+
   // Прямые признаки фонового воркера Роя (подтверждённые системным тегом, транскриптом или закреплённой ролью нельзя переопределить вызовом swarm)
   const hasAuthoritativeWorkerSignal =
     pinnedRole?.role === 'swarm_worker' ||
-    txSignals.hasWorkerSystemTag ||
+    hasTxWorkerTag ||
     SWARM_WORKER_TAG_RE.test(systemText);
   const isDirectWorkerTag = hasAuthoritativeWorkerSignal;
-  const isSwarmCallNow = toolName === 'swarm';
   const swarmEndedInTranscript = Boolean(txSignals.swarmEnded && !isSwarmCallNow && !explicitSwarmRequest);
   if (swarmEndedInTranscript && pinnedRole?.role === 'coordinator') {
     unpinSwarmRole(isolationKey);
@@ -299,6 +352,8 @@ export function detectSwarmExecutionRole(rawPayload = {}) {
     (pinnedRole?.role === 'coordinator' || txSignals.hasSwarmAdminCall || isSwarmCallNow);
   const isWorkerByTools =
     !isCoordinatorPinned &&
+    !txSignals.hasSwarmAdminCall &&
+    !swarmEndedInTranscript &&
     (txSignals.hasBoardWorkerTools || toolName === 'swarm_wait' || toolName === 'post_message' || toolName === 'read_board') &&
     !explicitSwarmRequest;
 
@@ -412,7 +467,25 @@ export function evaluateSwarmRoutingDirective(rawOpts = {}) {
     carbon_auto: 'gemini-4-carbon-high',
     inherit: modelProfile?.rawName || 'gemini-4-hydrogen-medium',
   };
-  const gpuEnabled = Boolean(state?.gpuEnabled);
+  const resolveSwarmCloudFailover = () => {
+    const comboPick = resolveComboFailoverTarget({
+      combo: 'swarm_worker',
+      localGpuAvailable: false,
+      cacheDir,
+      subscriptionTier: failoverSubTier,
+    });
+    const firstCloud = (Array.isArray(comboPick?.chain) ? comboPick.chain : []).find(
+      (m) => typeof m === 'string' && m.trim() && m.trim().toLowerCase() !== 'local_ollama'
+    );
+    const rawSelected = typeof comboPick?.selected === 'string' ? comboPick.selected.trim() : '';
+    const nextTarget = (rawSelected && rawSelected.toLowerCase() !== 'local_ollama')
+      ? rawSelected
+      : (firstCloud || 'gemini-4-neon-medium');
+    const allCloudCoolingNote = comboPick?.allExhausted
+      ? ' (all cloud buckets in swarm_worker chain are cooling down — check swarm{action:"models"} for earliest reset)'
+      : '';
+    return { nextTarget, allCloudCoolingNote };
+  };
 
   const directives = [];
 
@@ -435,10 +508,9 @@ export function evaluateSwarmRoutingDirective(rawOpts = {}) {
       try {
         recordComboProviderCooldown({ modelOrTier: stalledModel, reason: 'quota_429', cacheDir });
       } catch {}
-      const comboPick = resolveComboFailoverTarget({ combo: 'swarm_worker', localGpuAvailable: gpuEnabled, cacheDir, subscriptionTier: failoverSubTier });
-      const nextTarget = comboPick?.selected || 'gemini-4-neon-medium';
+      const { nextTarget, allCloudCoolingNote } = resolveSwarmCloudFailover();
       directives.push(
-        `🛟 [Quota Recovery] Low/exhausted quota detected: call swarm{action:"models"} to check available Gemini 4 buckets; switch your own model via swarm{action:"model", model:"${nextTarget}"} to continue without losing context. Active combo target: "${nextTarget}".`
+        `🛟 [Quota Recovery] Low/exhausted quota detected: call swarm{action:"models"} to check available Gemini 4 buckets; switch your own model via swarm{action:"model", model:"${nextTarget}"} to continue without losing context. Active combo target: "${nextTarget}"${allCloudCoolingNote}.`
       );
     }
     return {
@@ -489,10 +561,9 @@ export function evaluateSwarmRoutingDirective(rawOpts = {}) {
     try {
       recordComboProviderCooldown({ modelOrTier: stalledModel, reason: 'quota_429', cacheDir });
     } catch {}
-    const comboPick = resolveComboFailoverTarget({ combo: 'swarm_worker', localGpuAvailable: gpuEnabled, cacheDir, subscriptionTier: failoverSubTier });
-    const nextTarget = comboPick?.selected || 'gemini-4-neon-medium';
+    const { nextTarget, allCloudCoolingNote } = resolveSwarmCloudFailover();
     directives.push(
-      `🛟 [Swarm Quota Failover Active] Quota alert detected: call swarm{action:"models"} to check live quota_remaining/quota_resets across available Gemini 4 buckets, then hot-swap any stalled waiting worker via swarm{action:"model", name:"<worker>", model:"${nextTarget}"}. NEVER kill+add on quota exhaustion so worker memory is preserved. Combo chain next: "${nextTarget}".`
+      `🛟 [Swarm Quota Failover Active] Quota alert detected: call swarm{action:"models"} to check live quota_remaining/quota_resets across available Gemini 4 buckets, then hot-swap any stalled waiting worker via swarm{action:"model", name:"<worker>", model:"${nextTarget}"}. NEVER kill+add on quota exhaustion so worker memory is preserved. Combo chain next: "${nextTarget}"${allCloudCoolingNote}.`
     );
   }
 

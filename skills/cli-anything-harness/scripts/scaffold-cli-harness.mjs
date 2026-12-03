@@ -4,7 +4,6 @@
  * @description Zero-dependency prober and contract validator for agent-native CLI harnesses (CLI-Anything protocol).
  */
 
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -197,7 +196,7 @@ export function validateCliHarness(harnessDir = process.cwd()) {
   };
 }
 
-export const MEDIA_RENDER_HARNESS_PROFILES = Object.freeze({
+export const MEDIA_RENDER_HARNESS_PROFILES = Object.freeze(Object.assign(Object.create(null), {
   blender: Object.freeze({
     id: 'blender',
     binary: 'blender',
@@ -228,7 +227,7 @@ export const MEDIA_RENDER_HARNESS_PROFILES = Object.freeze({
     windowsNotes: '16 GB VRAM hosts MUST unload Ollama (preemptBackgroundGpuWork + keep_alive: 0) before LTX-2.x/Wan 2.1 FP8; LTX frames MUST satisfy (N * 8) + 1.',
     jsonContractCommands: Object.freeze(['preflight --vram 16 --frames 49 --json', 'queue --workflow <workflow.json> --preempt-ollama --json']),
   }),
-});
+}));
 
 /**
  * Builds shell-free FFmpeg arguments to merge RGB + luminance Matte into Windows Chromium-compatible WebM VP9 Alpha.
@@ -313,33 +312,59 @@ export function buildFfmpegXfadeNormalizeArgs({
   return args;
 }
 
+function parseStrictFiniteNumber(val) {
+  if (typeof val === 'boolean' || val === null) return NaN;
+  if (typeof val === 'string' && val.trim() === '') return NaN;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : NaN;
+}
+
 /**
  * Validates ComfyUI LTX-2.x / Wan 2.1 video diffusion plans against 16 GB VRAM limits,
  * (N * 8) + 1 frame rules, and optional Ollama VRAM preemption via core/gpu/gpu-shared-state.mjs.
  */
-export function validateComfyUiVramPlan({
-  vramGb = 16,
-  frames = 49,
-  width = 1280,
-  height = 720,
-  ollamaActive = false,
-  preemptOllama = false,
-} = {}) {
-  const safeVram = Math.max(0, Number(vramGb) || 0);
-  const safeFrames = Math.max(1, Math.round(Number(frames) || 49));
-  const safeWidth = Math.max(64, Math.round(Number(width) || 1280));
-  const safeHeight = Math.max(64, Math.round(Number(height) || 720));
+export function validateComfyUiVramPlan(rawOptions = {}) {
+  const {
+    vramGb = 16,
+    frames = 49,
+    width = 1280,
+    height = 720,
+    ollamaActive = false,
+    preemptOllama = false,
+  } = rawOptions && typeof rawOptions === 'object' && !Array.isArray(rawOptions) ? rawOptions : {};
+
+  const rawVram = parseStrictFiniteNumber(vramGb);
+  const safeVram = Number.isFinite(rawVram) && rawVram >= 0 ? rawVram : 0;
+  const rawFrames = parseStrictFiniteNumber(frames);
+  const hasFiniteFrames = Number.isFinite(rawFrames);
+  const safeFrames = hasFiniteFrames ? rawFrames : null;
+  const rawWidth = parseStrictFiniteNumber(width);
+  const rawHeight = parseStrictFiniteNumber(height);
+  const hasValidResolution = Number.isFinite(rawWidth) && rawWidth >= 64 && Number.isFinite(rawHeight) && rawHeight >= 64;
+  const safeWidth = Number.isFinite(rawWidth) ? Math.round(rawWidth) : null;
+  const safeHeight = Number.isFinite(rawHeight) ? Math.round(rawHeight) : null;
 
   const errors = [];
   const warnings = [];
-  const validLtxModulus = safeFrames >= 9 && (safeFrames - 1) % 8 === 0;
-  const nearestValidFrames = safeFrames < 9 ? 9 : Math.max(9, Math.round((safeFrames - 1) / 8) * 8 + 1);
+  const validLtxModulus = hasFiniteFrames && Number.isInteger(rawFrames) && rawFrames >= 9 && (rawFrames - 1) % 8 === 0;
+  const nearestValidFrames = !hasFiniteFrames || rawFrames < 9
+    ? 9
+    : Math.max(9, Math.round((rawFrames - 1) / 8) * 8 + 1);
   if (!validLtxModulus) {
     errors.push({
       code: 'ltx_invalid_frame_modulus',
       frames: safeFrames,
       nearestValidFrames,
-      message: `LTX-2.x frame count ${safeFrames} must satisfy (N * 8) + 1 (nearest valid: ${nearestValidFrames}).`,
+      message: `LTX-2.x frame count ${hasFiniteFrames ? safeFrames : String(frames)} must satisfy (N * 8) + 1 (nearest valid: ${nearestValidFrames}).`,
+    });
+  }
+
+  if (!hasValidResolution) {
+    errors.push({
+      code: 'invalid_resolution',
+      width: safeWidth,
+      height: safeHeight,
+      message: `ComfyUI resolution ${String(width)}x${String(height)} must be finite numbers >= 64x64.`,
     });
   }
 
@@ -349,7 +374,7 @@ export function validateComfyUiVramPlan({
       vramGb: safeVram,
       message: `ComfyUI FP8 video diffusion requires >= 12 GB VRAM (detected ${safeVram} GB); fall back to Tier 1.`,
     });
-  } else if (safeVram <= 16 && (safeHeight > 720 || safeWidth > 1280)) {
+  } else if (safeVram <= 16 && hasValidResolution && (safeHeight > 720 || safeWidth > 1280)) {
     warnings.push({
       code: 'resolution_oom_risk_16gb',
       width: safeWidth,
@@ -391,23 +416,53 @@ export function validateComfyUiVramPlan({
  * Softly probes local media binaries (blender, manim, ffmpeg, latex) without shell: true or throwing when absent.
  */
 export function probeMediaRenderTools({ envPath } = {}) {
-  const finder = process.platform === 'win32' ? 'where' : 'which';
-  const execOpts = {
-    encoding: 'utf8',
-    windowsHide: true,
-    timeout: 2500,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    ...(envPath ? { env: { ...process.env, PATH: String(envPath) } } : {}),
+  const rawPath = envPath !== undefined && envPath !== null
+    ? String(envPath)
+    : (process.env.PATH ?? process.env.Path ?? '');
+  const dirs = rawPath
+    .split(path.delimiter)
+    .map((entry) => entry.trim().replace(/^"+|"+$/g, ''))
+    .filter(Boolean);
+  const isWin = process.platform === 'win32';
+  const winExts = isWin
+    ? Array.from(new Set(
+        String(process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD')
+          .split(';')
+          .map((ext) => ext.trim().toLowerCase())
+          .filter(Boolean)
+          .map((ext) => (ext.startsWith('.') ? ext : `.${ext}`))
+      ))
+    : [];
+
+  const resolveBin = (binName) => {
+    if (dirs.length === 0) return null;
+    const hasWinExt = isWin && winExts.includes(path.extname(binName).toLowerCase());
+    for (const dir of dirs) {
+      if (isWin) {
+        const candidates = hasWinExt
+          ? [path.join(dir, binName)]
+          : winExts.map((ext) => path.join(dir, `${binName}${ext}`));
+        for (const cand of candidates) {
+          try {
+            if (fs.statSync(cand).isFile()) return cand;
+          } catch {}
+        }
+      } else {
+        const cand = path.join(dir, binName);
+        try {
+          if (fs.statSync(cand).isFile()) {
+            fs.accessSync(cand, fs.constants.X_OK);
+            return cand;
+          }
+        } catch {}
+      }
+    }
+    return null;
   };
 
   const checkBin = (binName, fallbackTier1) => {
-    try {
-      const raw = execFileSync(finder, [binName], execOpts);
-      const firstLine = String(raw || '').split(/\r?\n/).map((s) => s.trim()).find(Boolean) || '';
-      return { binary: binName, installed: Boolean(firstLine), executablePath: firstLine || null, fallbackTier1 };
-    } catch {
-      return { binary: binName, installed: false, executablePath: null, fallbackTier1 };
-    }
+    const resolved = resolveBin(binName);
+    return { binary: binName, installed: Boolean(resolved), executablePath: resolved, fallbackTier1 };
   };
 
   const blender = checkBin('blender', MEDIA_RENDER_HARNESS_PROFILES.blender.fallbackTier1);
@@ -444,7 +499,9 @@ export function buildMediaRenderHarnessSpec(profileId = 'blender', opts = {}) {
     };
   }
 
-  const profile = MEDIA_RENDER_HARNESS_PROFILES[key];
+  const profile = Object.hasOwn(MEDIA_RENDER_HARNESS_PROFILES, key)
+    ? MEDIA_RENDER_HARNESS_PROFILES[key]
+    : null;
   if (!profile) {
     return {
       ok: false,

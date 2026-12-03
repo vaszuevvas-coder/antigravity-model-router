@@ -148,7 +148,11 @@ export function recordQuotaTurnSample(opts = {}) {
 
   let count = 0;
   withFileLockSync(quotaFile, () => {
-    const doc = safeReadJsonSync(quotaFile, () => ({ schemaVersion: QUOTA_PACER_SCHEMA_VERSION, samples: [] }), { selfHeal: false });
+    const doc = safeReadJsonSync(
+      quotaFile,
+      () => ({ schemaVersion: QUOTA_PACER_SCHEMA_VERSION, samples: [] }),
+      { selfHeal: false, throwOnIoError: true }
+    );
     // Discard pre-v2 samples inflated by per-tool-step counting inside hook-runner
     const prev = doc?.schemaVersion === QUOTA_PACER_SCHEMA_VERSION && Array.isArray(doc?.samples) ? doc.samples : [];
     const cutoff = nowMs - QUOTA_WINDOW_MS;
@@ -193,13 +197,14 @@ export function computeQuotaBurnForecast(eventsOrSamples = null, state = {}) {
         samples = [];
         try {
           withFileLockSync(qFile, () => {
-            const latest = safeReadJsonSync(qFile, () => null, { selfHeal: false });
+            if (!existsSync(qFile)) return;
+            const latest = safeReadJsonSync(qFile, () => null, { selfHeal: false, throwOnIoError: true });
             if (latest?.schemaVersion === QUOTA_PACER_SCHEMA_VERSION && Array.isArray(latest?.samples)) {
               samples = latest.samples;
               return;
             }
             atomicWriteJsonSync(qFile, { schemaVersion: QUOTA_PACER_SCHEMA_VERSION, samples: [] });
-          });
+          }, { createDir: false });
         } catch {}
       }
     }
@@ -393,7 +398,7 @@ export function auditPrefixStability(opts = {}) {
 
   const prefixNowMs = parseValidTimestamp(safeOpts.nowMs, Date.now());
   withFileLockSync(prefixFile, () => {
-    const doc = safeReadJsonSync(prefixFile, () => ({ convos: {} }), { selfHeal: false });
+    const doc = safeReadJsonSync(prefixFile, () => ({ convos: {} }), { selfHeal: false, throwOnIoError: true });
     const rawConvos = doc?.convos && typeof doc.convos === 'object' ? doc.convos : {};
     const convos = pruneObjectMapByTimestamp(rawConvos, {
       maxEntries: 64,
@@ -459,7 +464,7 @@ export function recordComboProviderCooldown(opts = {}) {
   const { comboFile } = resolveCachePaths(cacheDir);
 
   withFileLockSync(comboFile, () => {
-    const doc = safeReadJsonSync(comboFile, () => ({ cooldowns: {} }), { selfHeal: false });
+    const doc = safeReadJsonSync(comboFile, () => ({ cooldowns: {} }), { selfHeal: false, throwOnIoError: true });
     const next = {};
     for (const [k, v] of Object.entries(doc?.cooldowns && typeof doc.cooldowns === 'object' ? doc.cooldowns : {})) {
       const entryUntil = Number(v?.until);
@@ -486,7 +491,10 @@ export function clearExpiredComboCooldowns({ cacheDir = '', nowMs = Date.now(), 
   let clearedCount = 0;
   let activeCooldowns = [];
   withFileLockSync(comboFile, () => {
-    const doc = safeReadJsonSync(comboFile, () => ({ cooldowns: {} }), { selfHeal: false });
+    if (!existsSync(comboFile)) {
+      return;
+    }
+    const doc = safeReadJsonSync(comboFile, () => ({ cooldowns: {} }), { selfHeal: false, throwOnIoError: true });
     const prev = doc?.cooldowns && typeof doc.cooldowns === 'object' ? doc.cooldowns : {};
     const next = {};
     for (const [k, v] of Object.entries(prev)) {
@@ -499,8 +507,10 @@ export function clearExpiredComboCooldowns({ cacheDir = '', nowMs = Date.now(), 
       }
     }
     activeCooldowns = Object.values(next);
-    atomicWriteJsonSync(comboFile, { cooldowns: next });
-  });
+    if (clearedCount > 0) {
+      atomicWriteJsonSync(comboFile, { cooldowns: next });
+    }
+  }, { createDir: false });
 
   return { ok: true, activeCooldowns, clearedCount };
 }

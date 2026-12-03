@@ -170,6 +170,12 @@ export function isAnomalyRow(obj) {
   return false;
 }
 
+function isPlainObject(val) {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
+  const proto = Object.getPrototypeOf(val);
+  return proto === null || proto === Object.prototype;
+}
+
 /**
  * Compresses a homogeneous JSON array (or JSON string) into a TOON table,
  * retaining `sampleKeep` normal rows plus up to `maxAnomalies` error/anomaly rows.
@@ -211,7 +217,7 @@ export function crushJsonArrayToToon(input, options = {}) {
     try { originalChars = JSON.stringify(arr).length; } catch { originalChars = 0; }
   }
 
-  const objRows = arr.filter((x) => x && typeof x === 'object' && !Array.isArray(x));
+  const objRows = arr.filter(isPlainObject);
   if (objRows.length !== arr.length) {
     const rawFallback = typeof input === 'string' ? input : safeJsonStr(arr);
     return { ok: false, wasCrushed: false, toon: rawFallback, originalChars, toonChars: rawFallback.length, savedChars: 0, savedTokensEstimate: 0, anomaliesKept: 0 };
@@ -224,6 +230,10 @@ export function crushJsonArrayToToon(input, options = {}) {
     }
   }
   const columns = Array.from(keyFreq.keys());
+  if (columns.length === 0) {
+    const rawFallback = typeof input === 'string' ? input : safeJsonStr(arr);
+    return { ok: false, wasCrushed: false, toon: rawFallback, originalChars, toonChars: rawFallback.length, savedChars: 0, savedTokensEstimate: 0, anomaliesKept: 0 };
+  }
   if (arr.length < 4) {
     const tbl = encodeToonTable(tableName, objRows, columns);
     const wasCrushed = originalChars > 0 ? tbl.toonChars < originalChars : true;
@@ -251,6 +261,16 @@ export function crushJsonArrayToToon(input, options = {}) {
       savedTokensEstimate: Math.round(savedChars / 3.8),
       anomaliesKept: objRows.filter(isAnomalyRow).length,
     };
+  }
+
+  const minKeyCount = objRows.length * 0.6;
+  let sharedKeys = 0;
+  for (const cnt of keyFreq.values()) {
+    if (cnt >= minKeyCount) sharedKeys += 1;
+  }
+  if (sharedKeys / columns.length < 0.6) {
+    const rawFallback = typeof input === 'string' ? input : safeJsonStr(arr);
+    return { ok: false, wasCrushed: false, toon: rawFallback, originalChars, toonChars: rawFallback.length, savedChars: 0, savedTokensEstimate: 0, anomaliesKept: 0 };
   }
 
   const normals = [];

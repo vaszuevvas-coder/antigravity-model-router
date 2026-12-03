@@ -1538,9 +1538,10 @@ export async function runLocalProjectChat(rawOpts = {}) {
         };
         let fallbackRes = await callHttp('POST', '/api/chat', noThinkBody, remForNoThink, cfg.gpuEndpoint, reqOpts);
         if (!fallbackRes?.ok && /think/i.test(String(fallbackRes?.error || ''))) {
+          thinkUnsupported = true;
+          delete body.think;
           const remNested = remainingMs();
           if (remNested >= 1000 && !signal?.aborted) {
-            thinkUnsupported = true;
             delete noThinkBody.think;
             fallbackRes = await callHttp('POST', '/api/chat', noThinkBody, remNested, cfg.gpuEndpoint, reqOpts);
           }
@@ -1612,7 +1613,8 @@ export async function runLocalProjectChat(rawOpts = {}) {
           const sLine = Math.max(1, Number(sl.startLine) || 1);
           const eLine = Math.max(sLine, Number(sl.endLine) || sLine);
           const symTag = sl.symbol ? ` (\`${sl.symbol}\`)` : '';
-          extraBlocks.push(`### \`${sl.file}\` [L${sLine}-L${eLine}]${symTag}\n\`\`\`\n${sl.snippetText}\n\`\`\``);
+          const safeSnippet = redactSecretsInText(String(sl.snippetText));
+          extraBlocks.push(`### \`${sl.file}\` [L${sLine}-L${eLine}]${symTag}\n\`\`\`\n${safeSnippet}\n\`\`\``);
           if (!effectiveRagSources.some((s) => s.file === sl.file && s.startLine === sLine && s.endLine === eLine)) {
             effectiveRagSources.push({ file: sl.file, startLine: sLine, endLine: eLine, score: 0.99 });
           }
@@ -1628,8 +1630,9 @@ export async function runLocalProjectChat(rawOpts = {}) {
           );
           const hopTurnContent = buildUserTurn(expandedCappedRag);
           const hopCtx = numCtxUsed;
+          const { think: _hopOmittedThink, ...hopBaseBody } = body;
           const hopBody = {
-            ...body,
+            ...hopBaseBody,
             ...(isReasoningModel && !thinkUnsupported ? { think: false } : {}),
             messages: [
               { role: 'system', content: frozenSystemContent },
@@ -1649,9 +1652,10 @@ export async function runLocalProjectChat(rawOpts = {}) {
             try {
               let hopRes = await callHttp('POST', '/api/chat', hopBody, Math.min(20000, remHopMs), cfg.gpuEndpoint, reqOpts);
               if (!hopRes?.ok && Object.hasOwn(hopBody, 'think') && /think/i.test(String(hopRes?.error || ''))) {
+                thinkUnsupported = true;
+                delete body.think;
                 const remHopRetry = remainingMs();
                 if (remHopRetry >= 1000 && !signal?.aborted) {
-                  thinkUnsupported = true;
                   delete hopBody.think;
                   hopRes = await callHttp('POST', '/api/chat', hopBody, Math.min(20000, remHopRetry), cfg.gpuEndpoint, reqOpts);
                 }
@@ -1762,8 +1766,9 @@ export async function runLocalProjectChat(rawOpts = {}) {
       );
       const retryTurnContent = `${buildUserTurn(packedRetryRag)}\n\n${correctionBlock}`;
       const retryCtx = numCtxUsed;
+      const { think: _correctiveOmittedThink, ...correctiveBaseBody } = body;
       const correctiveBody = {
-        ...body,
+        ...correctiveBaseBody,
         ...(isReasoningModel && !thinkUnsupported ? { think: false } : {}),
         messages: [
           { role: 'system', content: frozenSystemContent },
@@ -1790,9 +1795,10 @@ export async function runLocalProjectChat(rawOpts = {}) {
           reqOpts
         );
         if (!retryRes?.ok && Object.hasOwn(correctiveBody, 'think') && /think/i.test(String(retryRes?.error || ''))) {
+          thinkUnsupported = true;
+          delete body.think;
           const remCorrectiveRetry = remainingMs();
           if (remCorrectiveRetry >= 1000 && !signal?.aborted) {
-            thinkUnsupported = true;
             delete correctiveBody.think;
             retryRes = await callHttp(
               'POST',

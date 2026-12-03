@@ -61,6 +61,39 @@ function normConvoKey(conversationId = '') {
   return s;
 }
 
+function makeScopedSessionKey(cid, wsKey = '') {
+  return wsKey ? `${cid}@@${wsKey}` : cid;
+}
+
+function resolveSessionWriteSlot(mapObj, cid, wsKey = '') {
+  const scopedKey = wsKey ? makeScopedSessionKey(cid, wsKey) : cid;
+  if (wsKey) {
+    if (Object.hasOwn(mapObj, scopedKey)) {
+      return { key: scopedKey, prev: mapObj[scopedKey] };
+    }
+    const direct = Object.hasOwn(mapObj, cid) ? mapObj[cid] : null;
+    if (cid === 'default') {
+      if (direct && direct.wsKey === wsKey) {
+        return { key: cid, prev: direct };
+      }
+      return { key: scopedKey, prev: null };
+    }
+    if (!direct || !direct.wsKey || direct.wsKey === wsKey) {
+      return { key: cid, prev: direct };
+    }
+    return { key: scopedKey, prev: null };
+  }
+  const direct = Object.hasOwn(mapObj, cid) ? mapObj[cid] : null;
+  if (cid === 'default' && direct && direct.wsKey) {
+    const migratedKey = makeScopedSessionKey('default', direct.wsKey);
+    if (!Object.hasOwn(mapObj, migratedKey)) {
+      mapObj[migratedKey] = direct;
+    }
+    return { key: cid, prev: null };
+  }
+  return { key: cid, prev: direct };
+}
+
 function pruneMapByTs(obj, nowMs = Date.now()) {
   const out = {};
   const entries = Object.entries(obj && typeof obj === 'object' ? obj : {})
@@ -467,7 +500,8 @@ export function recordSessionFileStubs(opts = {}) {
 
   updateJsonAtomicSync(targetPath, defaultState, (cur) => {
     const convos = pruneMapByTs(cur?.conversations, nowMs);
-    const existing = Object.hasOwn(convos, cid) ? convos[cid] : { wsKey, files: {}, updatedAt: nowMs };
+    const slot = resolveSessionWriteSlot(convos, cid, wsKey);
+    const existing = slot.prev || { wsKey, files: {}, updatedAt: nowMs };
     const files = existing.files && typeof existing.files === 'object' && !Array.isArray(existing.files)
       ? { ...existing.files }
       : {};
@@ -481,7 +515,7 @@ export function recordSessionFileStubs(opts = {}) {
     } else {
       delete files[targetKey];
     }
-    convos[cid] = { wsKey: wsKey || existing.wsKey || '', files, updatedAt: nowMs };
+    convos[slot.key] = { wsKey: wsKey || existing.wsKey || '', files, updatedAt: nowMs };
     return {
       conversations: convos,
       stopBlocks: pruneMapByTs(cur?.stopBlocks, nowMs),
@@ -493,11 +527,358 @@ export function recordSessionFileStubs(opts = {}) {
   return { ok: true, count: list.length };
 }
 
-const TEST_CMD_RE = /\b(?:npm\s+(?:run\s+)?test|pnpm\s+(?:run\s+)?test|yarn\s+test|bun\s+test|npx\s+(?:jest|vitest)|jest|vitest|pytest|python3?\s+-m\s+pytest|go\s+test|cargo\s+test|mvn\s+test|gradle\s+test|rspec|phpunit|dotnet\s+test|node\s+(?:[^\n;&|]*\s+)?--test|deno\s+test|make\s+test)\b/i;
+const DIRECT_TEST_RUNNERS = new Set(['jest', 'vitest', 'pytest', 'rspec', 'phpunit']);
+const SUBCMD_TEST_RUNNERS = new Set(['go', 'cargo', 'mvn', 'mvnw', 'gradle', 'gradlew', 'dotnet', 'deno', 'make']);
+const PKG_TEST_RUNNERS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
+const NPX_LIKE_RUNNERS = new Set(['npx', 'pnpx', 'bunx']);
+const NODE_VALUE_FLAGS = new Set([
+  '-r', '--require', '--import', '--loader', '--experimental-loader',
+  '--env-file', '--env-file-if-exists', '-C', '--conditions',
+  '--test-name-pattern', '--test-reporter', '--test-reporter-destination',
+  '--test-shard', '--test-concurrency', '--input-type', '--title',
+  '--redirect-warnings', '--diagnostic-dir',
+]);
+const PKG_VALUE_FLAGS = new Set(['--prefix', '-C', '--cwd', '--dir', '--filter', '-w', '--workspace', '--workspaces', '--config']);
+const SUBCMD_VALUE_FLAGS = new Set(['-C', '-f', '--file', '--manifest-path', '--package', '-p', '--target', '--configuration', '-c']);
+
+function splitShellCommandSegments(commandLine = '') {
+  const s = String(commandLine || '');
+  const segments = [];
+  let cur = '';
+  let inSingle = false;
+  let inDouble = false;
+
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (inSingle) {
+      cur += ch;
+      if (ch === "'") inSingle = false;
+      continue;
+    }
+    if (inDouble) {
+      if (ch === '\\' && i + 1 < s.length && (s[i + 1] === '"' || s[i + 1] === '\\')) {
+        cur += ch + s[i + 1];
+        i++;
+        continue;
+      }
+      cur += ch;
+      if (ch === '"') inDouble = false;
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      cur += ch;
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+      cur += ch;
+      continue;
+    }
+    if (ch === '\r' || ch === '\n' || ch === ';') {
+      if (cur.trim()) segments.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    if (ch === '&' || ch === '|') {
+      const prev = i > 0 ? s[i - 1] : '';
+      const next = i + 1 < s.length ? s[i + 1] : '';
+      // Keep redirections like 2>&1 or >&2 intact
+      if (ch === '&' && prev === '>') {
+        cur += ch;
+        continue;
+      }
+      if (cur.trim()) segments.push(cur.trim());
+      cur = '';
+      if (next === ch) i++;
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) segments.push(cur.trim());
+  return segments;
+}
+
+function tokenizeShellSegment(segment = '') {
+  const tokens = [];
+  let cur = '';
+  let quoted = false;
+  let hasToken = false;
+  let inSingle = false;
+  let inDouble = false;
+
+  const flush = () => {
+    if (hasToken) {
+      tokens.push({ text: cur, quoted });
+      cur = '';
+      quoted = false;
+      hasToken = false;
+    }
+  };
+
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i];
+    if (inSingle) {
+      if (ch === "'") {
+        inSingle = false;
+      } else {
+        cur += ch;
+      }
+      continue;
+    }
+    if (inDouble) {
+      if (ch === '\\' && i + 1 < segment.length && (segment[i + 1] === '"' || segment[i + 1] === '\\')) {
+        cur += segment[i + 1];
+        i++;
+      } else if (ch === '"') {
+        inDouble = false;
+      } else {
+        cur += ch;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      quoted = true;
+      hasToken = true;
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+      quoted = true;
+      hasToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      flush();
+      continue;
+    }
+    cur += ch;
+    hasToken = true;
+  }
+  flush();
+  return tokens;
+}
+
+function normalizeExecBasename(raw = '') {
+  const cleaned = String(raw || '').trim().replace(/\\/g, '/');
+  if (!cleaned) return '';
+  const base = cleaned.split('/').pop() || '';
+  return base.toLowerCase().replace(/\.(?:exe|cmd|bat|ps1)$/, '');
+}
+
+function isSegmentVerificationTestCommand(segment = '') {
+  const rawTokens = tokenizeShellSegment(segment);
+  if (rawTokens.length === 0) return false;
+
+  // Strip leading shell grouping/negation tokens outside quotes: (, {, !
+  const tokens = rawTokens.map((t) => ({ ...t }));
+  while (tokens.length > 0 && !tokens[0].quoted) {
+    const stripped = tokens[0].text.replace(/^[({!]+/, '');
+    if (!stripped) {
+      tokens.shift();
+    } else {
+      tokens[0].text = stripped;
+      break;
+    }
+  }
+  while (tokens.length > 0 && !tokens[tokens.length - 1].quoted) {
+    const stripped = tokens[tokens.length - 1].text.replace(/[)}]+$/, '');
+    if (!stripped) {
+      tokens.pop();
+    } else {
+      tokens[tokens.length - 1].text = stripped;
+      break;
+    }
+  }
+  if (tokens.length === 0) return false;
+
+  let idx = 0;
+  // Skip leading POSIX KEY=VAL environment assignments
+  while (idx < tokens.length && !tokens[idx].quoted && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx].text)) {
+    idx++;
+  }
+
+  // Strip common command wrappers in a bounded loop
+  for (let hop = 0; hop < 4 && idx < tokens.length; hop++) {
+    const head = normalizeExecBasename(tokens[idx].text);
+    if (head === 'env' || head === 'cross-env') {
+      idx++;
+      while (idx < tokens.length) {
+        const t = tokens[idx];
+        if (!t.quoted && (t.text === '-u' || t.text === '--unset')) {
+          idx += 2;
+          continue;
+        }
+        if (!t.quoted && (t.text.startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(t.text))) {
+          idx++;
+          continue;
+        }
+        break;
+      }
+      continue;
+    }
+    if (head === 'command' || head === 'exec' || head === 'nohup' || head === 'time' || head === 'sudo') {
+      idx++;
+      while (idx < tokens.length && !tokens[idx].quoted && tokens[idx].text.startsWith('-')) {
+        idx++;
+      }
+      continue;
+    }
+    if (head === 'timeout') {
+      idx++;
+      while (idx < tokens.length && !tokens[idx].quoted && tokens[idx].text.startsWith('-')) {
+        if (tokens[idx].text === '-k' || tokens[idx].text === '-s' || tokens[idx].text === '--signal' || tokens[idx].text === '--kill-after') {
+          idx += 2;
+        } else {
+          idx++;
+        }
+      }
+      if (idx < tokens.length && /^\d+(?:\.\d+)?[smhd]?$/i.test(tokens[idx].text)) {
+        idx++;
+      }
+      continue;
+    }
+    if (
+      (head === 'bundle' && tokens[idx + 1]?.text.toLowerCase() === 'exec') ||
+      (['poetry', 'uv', 'pipenv', 'pdm', 'hatch'].includes(head) && tokens[idx + 1]?.text.toLowerCase() === 'run')
+    ) {
+      idx += 2;
+      continue;
+    }
+    if (head === 'dotenv' || head === 'dotenvx') {
+      const dashIdx = tokens.findIndex((t, i) => i > idx && !t.quoted && t.text === '--');
+      if (dashIdx >= 0 && dashIdx + 1 < tokens.length) {
+        idx = dashIdx + 1;
+        continue;
+      }
+    }
+    break;
+  }
+
+  if (idx >= tokens.length) return false;
+  const cmd = normalizeExecBasename(tokens[idx].text);
+  const rest = tokens.slice(idx + 1);
+
+  if (DIRECT_TEST_RUNNERS.has(cmd)) {
+    return true;
+  }
+
+  if (NPX_LIKE_RUNNERS.has(cmd)) {
+    for (let i = 0; i < rest.length; i++) {
+      const t = rest[i];
+      if (!t.quoted && (t.text === '-p' || t.text === '--package')) {
+        i++;
+        continue;
+      }
+      if (!t.quoted && t.text.startsWith('-')) continue;
+      return DIRECT_TEST_RUNNERS.has(normalizeExecBasename(t.text));
+    }
+    return false;
+  }
+
+  if (PKG_TEST_RUNNERS.has(cmd)) {
+    for (let i = 0; i < rest.length; i++) {
+      const t = rest[i];
+      if (!t.quoted && t.text === '--') return false;
+      if (!t.quoted && PKG_VALUE_FLAGS.has(t.text)) {
+        i++;
+        continue;
+      }
+      if (!t.quoted && t.text.startsWith('-')) continue;
+      const sub = t.text.toLowerCase();
+      if (sub === 'test') return true;
+      if (sub === 'run') {
+        const scriptName = rest[i + 1]?.text || '';
+        return /^test(?:[:._-]|$)/i.test(scriptName);
+      }
+      if (sub === 'exec' && (cmd === 'pnpm' || cmd === 'yarn' || cmd === 'bun')) {
+        const nextExec = rest[i + 1]?.text || '';
+        return DIRECT_TEST_RUNNERS.has(normalizeExecBasename(nextExec));
+      }
+      if ((cmd === 'pnpm' || cmd === 'yarn') && DIRECT_TEST_RUNNERS.has(normalizeExecBasename(sub))) {
+        return true;
+      }
+      return false;
+    }
+    return false;
+  }
+
+  if (/^(?:python(?:\d+(?:\.\d+)*)?|py)$/.test(cmd)) {
+    for (let i = 0; i < rest.length; i++) {
+      const t = rest[i];
+      if (!t.quoted && (t.text === '-c' || t.text === '--')) return false;
+      if (!t.quoted && t.text === '-m') {
+        const modName = String(rest[i + 1]?.text || '').toLowerCase();
+        return modName === 'pytest';
+      }
+      if (!t.quoted && t.text.toLowerCase() === '-mpytest') {
+        return true;
+      }
+      if (!t.quoted && (t.text === '-W' || t.text === '-X' || t.text === '-Q')) {
+        i++;
+        continue;
+      }
+      if (!t.quoted && t.text.startsWith('-')) continue;
+      return false;
+    }
+    return false;
+  }
+
+  if (SUBCMD_TEST_RUNNERS.has(cmd)) {
+    for (let i = 0; i < rest.length; i++) {
+      const t = rest[i];
+      if (!t.quoted && t.text === '--') return false;
+      if (cmd === 'cargo' && !t.quoted && t.text.startsWith('+')) continue;
+      if (!t.quoted && SUBCMD_VALUE_FLAGS.has(t.text)) {
+        i++;
+        continue;
+      }
+      if (!t.quoted && t.text.startsWith('-')) continue;
+      return t.text.toLowerCase() === 'test';
+    }
+    return false;
+  }
+
+  if (cmd === 'node') {
+    for (let i = 0; i < rest.length; i++) {
+      const t = rest[i];
+      if (!t.quoted && (t.text === '--' || t.text === '-e' || t.text === '--eval' || t.text === '-p' || t.text === '--print' || t.text === '-c' || t.text === '--check')) {
+        return false;
+      }
+      if (!t.quoted && t.text === '--test') {
+        return true;
+      }
+      if (!t.quoted && NODE_VALUE_FLAGS.has(t.text)) {
+        i++;
+        continue;
+      }
+      if (!t.quoted && t.text.startsWith('-')) continue;
+      return false;
+    }
+    return false;
+  }
+
+  return false;
+}
 
 export function isVerificationTestCommand(commandLine = '') {
-  return TEST_CMD_RE.test(String(commandLine || ''));
+  const segments = splitShellCommandSegments(commandLine);
+  return segments.some((seg) => isSegmentVerificationTestCommand(seg));
 }
+
+const RUNNER_SUMMARY_LINE_RE = new RegExp(
+  [
+    '^\\s*(?:Tests?|Test\\s+(?:Suites?|Files?))(?:\\s*:\\s*|\\s{2,})\\d+\\s+(?:passed|failed|skipped|todo|pending|total)\\b',
+    '^\\s*={3,}\\s+\\d+\\s+(?:passed|failed|skipped|xfailed|xpassed|error|errors|warning|warnings)\\b.*={3,}\\s*$',
+    '^\\s*\\d+\\s+(?:passed|failed)(?:\\s*,\\s*\\d+\\s+(?:passed|failed|skipped|xfailed|xpassed|warnings?|errors?))*\\s+in\\s+\\d+(?:\\.\\d+)?s\\b',
+    '^\\s*test\\s+result:\\s*(?:ok|FAILED)\\.',
+    '^\\s*\\d+\\s+passing\\s*\\([^)]+\\)\\s*$',
+    '^\\s*\\d+\\s+failing\\s*$',
+    '^\\s*(?:ok|FAILED)\\s*\\|\\s*\\d+\\s+(?:passed|failed)\\b',
+  ].join('|'),
+  'i'
+);
 
 export function parseTestPassFailCounts(output = '') {
   const str = String(output || '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '');
@@ -513,18 +894,24 @@ export function parseTestPassFailCounts(output = '') {
   // Priority 1: line-anchored runner summary lines (Node --test / TAP)
   const summaryPassed = lastMatchNum(str, /(?:^|\r?\n)\s*(?:ℹ|#)\s*pass\s+(\d+)\b/i);
   const summaryFailed = lastMatchNum(str, /(?:^|\r?\n)\s*(?:ℹ|#)\s*fail\s+(\d+)\b/i);
+  if (summaryPassed !== undefined || summaryFailed !== undefined) {
+    return {
+      passed: summaryPassed,
+      failed: summaryFailed,
+    };
+  }
 
-  // Priority 2: Jest/Vitest/Pytest/Cargo/Mocha summaries (skip individual test-case bullet/TAP lines)
+  // Priority 2: strictly recognized Jest/Vitest/Pytest/Cargo/Mocha/Deno summary lines
   const summaryOnlyText = str
     .split(/\r?\n/)
-    .filter((ln) => !/^\s*(?:[✔✓✖✗×·•]|ok\s+\d+\b|not ok\s+\d+\b)/.test(ln))
+    .filter((ln) => RUNNER_SUMMARY_LINE_RE.test(ln))
     .join('\n');
   const fallbackPassed = lastMatchNum(summaryOnlyText, /\b(\d+)\s+(?:passed|passing)\b/i);
   const fallbackFailed = lastMatchNum(summaryOnlyText, /\b(\d+)\s+(?:failed|failing)\b/i);
 
   return {
-    passed: summaryPassed ?? fallbackPassed,
-    failed: summaryFailed ?? fallbackFailed,
+    passed: fallbackPassed,
+    failed: fallbackFailed,
   };
 }
 
@@ -546,8 +933,9 @@ export function recordSessionCodeEdit(opts = {}) {
 
   updateJsonAtomicSync(targetPath, defaultState, (cur) => {
     const verMap = pruneMapByTs(cur?.verification, nowMs);
-    const prev = Object.hasOwn(verMap, cid) ? verMap[cid] : {};
-    verMap[cid] = {
+    const slot = resolveSessionWriteSlot(verMap, cid, wsKey);
+    const prev = slot.prev || {};
+    verMap[slot.key] = {
       ...prev,
       wsKey: wsKey || prev.wsKey || '',
       lastCodeEditAt: nowMs,
@@ -585,8 +973,9 @@ export function recordSessionTestExecution(opts = {}) {
 
   updateJsonAtomicSync(targetPath, defaultState, (cur) => {
     const verMap = pruneMapByTs(cur?.verification, nowMs);
-    const prev = Object.hasOwn(verMap, cid) ? verMap[cid] : {};
-    verMap[cid] = {
+    const slot = resolveSessionWriteSlot(verMap, cid, wsKey);
+    const prev = slot.prev || {};
+    verMap[slot.key] = {
       ...prev,
       wsKey: wsKey || prev.wsKey || '',
       lastTestRunAt: nowMs,
@@ -609,17 +998,24 @@ export function recordSessionTestExecution(opts = {}) {
 
 function pickSessionEntry(mapObj, cid, wsKey = '', nowMs = Date.now()) {
   const obj = mapObj && typeof mapObj === 'object' ? mapObj : {};
+  const isFresh = (entry) => Boolean(entry && typeof entry === 'object' && (nowMs - Number(entry.updatedAt || 0)) < STUB_STATE_TTL_MS);
+  if (wsKey) {
+    const scopedKey = makeScopedSessionKey(cid, wsKey);
+    const scoped = Object.hasOwn(obj, scopedKey) ? obj[scopedKey] : null;
+    if (isFresh(scoped)) {
+      return scoped;
+    }
+  }
   const direct = Object.hasOwn(obj, cid) ? obj[cid] : null;
   if (
-    direct &&
-    (nowMs - Number(direct.updatedAt || 0)) < STUB_STATE_TTL_MS &&
+    isFresh(direct) &&
     (!wsKey || direct.wsKey === wsKey || (cid !== 'default' && !direct.wsKey))
   ) {
     return direct;
   }
   if (cid !== 'default') return null;
   const fresh = Object.values(obj)
-    .filter((v) => v && typeof v === 'object' && (nowMs - Number(v.updatedAt || 0)) < STUB_STATE_TTL_MS)
+    .filter((v) => isFresh(v))
     .sort((a, b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0));
   if (fresh.length === 0) return null;
   if (wsKey) {
@@ -829,13 +1225,17 @@ export function evaluateStopCompletionGates(opts = {}) {
   }
 
   const cid = normConvoKey(conversationId);
+  const wsKey = normWsKey(workspaceRoot);
   const targetPath = getStateFilePath(stateFile);
 
   if (warnings.length === 0) {
     try {
       updateJsonAtomicSync(targetPath, defaultState, (cur) => {
         const stopBlocks = pruneMapByTs(cur?.stopBlocks, nowMs);
-        delete stopBlocks[cid];
+        const slot = resolveSessionWriteSlot(stopBlocks, cid, wsKey);
+        if (slot.prev) {
+          delete stopBlocks[slot.key];
+        }
         return {
           conversations: pruneMapByTs(cur?.conversations, nowMs),
           stopBlocks,
@@ -852,9 +1252,10 @@ export function evaluateStopCompletionGates(opts = {}) {
   try {
     updateJsonAtomicSync(targetPath, defaultState, (cur) => {
       const stopBlocks = pruneMapByTs(cur?.stopBlocks, nowMs);
-      const prev = Object.hasOwn(stopBlocks, cid) ? stopBlocks[cid] : { count: 0, updatedAt: nowMs };
+      const slot = resolveSessionWriteSlot(stopBlocks, cid, wsKey);
+      const prev = slot.prev || { count: 0, updatedAt: nowMs };
       currentCount = Number(prev.count || 0) + 1;
-      stopBlocks[cid] = { count: Math.min(currentCount, safeMax + 1), updatedAt: nowMs };
+      stopBlocks[slot.key] = { wsKey: wsKey || prev.wsKey || '', count: Math.min(currentCount, safeMax + 1), updatedAt: nowMs };
       return {
         conversations: pruneMapByTs(cur?.conversations, nowMs),
         stopBlocks,
@@ -1083,13 +1484,14 @@ export function recordSessionReuseMetrics(opts = {}) {
 
   updateJsonAtomicSync(targetPath, defaultState, (cur) => {
     const reuseMap = pruneMapByTs(cur?.reuse, nowMs);
-    const prev = Object.hasOwn(reuseMap, cid) ? reuseMap[cid] : { reused: [], created: [] };
+    const slot = resolveSessionWriteSlot(reuseMap, cid, wsKey);
+    const prev = slot.prev || { reused: [], created: [] };
     const reused = Array.from(new Set([...(Array.isArray(prev.reused) ? prev.reused : []), ...reusedSymbols])).slice(0, 120);
     const created = Array.from(new Set([...(Array.isArray(prev.created) ? prev.created : []), ...newSymbols])).slice(0, 120);
     const denom = reused.length + created.length;
     const reusePct = denom > 0 ? Math.round((reused.length / denom) * 100) : null;
     snapshot = { wsKey: wsKey || prev.wsKey || '', reused, created, reusedCount: reused.length, newCount: created.length, reusePct, updatedAt: nowMs };
-    reuseMap[cid] = snapshot;
+    reuseMap[slot.key] = snapshot;
     return {
       conversations: pruneMapByTs(cur?.conversations, nowMs),
       stopBlocks: pruneMapByTs(cur?.stopBlocks, nowMs),

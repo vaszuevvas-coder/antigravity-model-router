@@ -224,11 +224,11 @@ export function validateRequestOrigin(req, options = {}) {
     }
     try {
       const refUrl = new URL(String(rawReferer));
-      if (isWebviewScheme(refUrl.protocol)) {
-        return isMutatingOrUnknown ? (hasValidPanelHdr || hasSidecarAuth || secFetchSite !== 'cross-site') : true;
-      }
-      if (isLoopbackHttpUrl(rawReferer) && isMatchingLoopbackPort(refUrl)) {
-        return isMutatingOrUnknown ? (hasValidPanelHdr || hasSidecarAuth || secFetchSite !== 'cross-site') : true;
+      if (isWebviewScheme(refUrl.protocol) || (isLoopbackHttpUrl(rawReferer) && isMatchingLoopbackPort(refUrl))) {
+        if (isMutatingOrUnknown) return hasValidPanelHdr || hasSidecarAuth;
+        if (secFetchSite === 'cross-site' && !hasValidPanelHdr && !hasSidecarAuth) return false;
+        if (options.enforceGetOrigin && secFetchSite === 'same-site' && !hasValidPanelHdr && !hasSidecarAuth) return false;
+        return true;
       }
       return false;
     } catch {
@@ -332,7 +332,10 @@ export function attachSidecarSecurityMiddleware(server, options = {}) {
     const bodyChunks = isJsonWrite ? [] : null;
     const origEmit = req.emit.bind(req);
     req.emit = function guardedEmit(event, ...args) {
-      if (payloadRejected) return false;
+      if (payloadRejected) {
+        if (event === 'data' || event === 'end' || event === 'readable') return false;
+        return origEmit(event, ...args);
+      }
       if (event === 'data' && args[0] !== undefined) {
         const chunkBuf = Buffer.isBuffer(args[0])
           ? args[0]
@@ -342,6 +345,7 @@ export function attachSidecarSecurityMiddleware(server, options = {}) {
         receivedBytes += chunkBuf.length;
         if (receivedBytes > routeMaxBytes) {
           payloadRejected = true;
+          if (bodyChunks) bodyChunks.length = 0;
           if (!res.headersSent) {
             res.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8', Connection: 'close' });
             res.end(JSON.stringify({ ok: false, error: 'Payload Too Large' }));
@@ -353,6 +357,7 @@ export function attachSidecarSecurityMiddleware(server, options = {}) {
       } else if (event === 'end' && bodyChunks && receivedBytes > 0) {
         try {
           const parsed = JSON.parse(Buffer.concat(bodyChunks).toString('utf8'));
+          bodyChunks.length = 0;
           if (
             !parsed ||
             typeof parsed !== 'object' ||
@@ -365,9 +370,20 @@ export function attachSidecarSecurityMiddleware(server, options = {}) {
           }
         } catch {
           payloadRejected = true;
+          bodyChunks.length = 0;
+          const destroyReq = () => {
+            try { if (!req.destroyed) req.destroy(); } catch {}
+          };
           if (!res.headersSent) {
+            res.once('finish', destroyReq);
+            res.once('close', destroyReq);
             res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
             res.end(JSON.stringify({ ok: false, error: 'Invalid JSON payload' }));
+          } else if (res.writableFinished || res.destroyed) {
+            destroyReq();
+          } else {
+            res.once('finish', destroyReq);
+            res.once('close', destroyReq);
           }
           return false;
         }

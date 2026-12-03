@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -54,6 +55,50 @@ function collectFiles(dirOrFile, extensions, acc = []) {
   return acc;
 }
 
+function atomicWriteTextWithModeSync(filePath, content, originalMode, { platform = process.platform, fsImpl = null } = {}) {
+  const isCustomFs = Boolean(fsImpl && fsImpl !== fs);
+  const io = isCustomFs ? { ...fs, ...fsImpl } : fs;
+  const preservePosixMode = platform !== 'win32' && Number.isInteger(originalMode) && originalMode >= 0;
+
+  if (!preservePosixMode && !isCustomFs) {
+    atomicWriteJsonSync(filePath, content, { raw: true });
+    return;
+  }
+
+  const targetMode = preservePosixMode ? (originalMode & 0o7777) : null;
+  const createMode = preservePosixMode ? (targetMode & 0o777) : undefined;
+  const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+
+  let existConflict = false;
+  let renamed = false;
+  try {
+    const writeOpts = createMode !== undefined
+      ? { encoding: 'utf8', mode: createMode, flag: 'wx' }
+      : { encoding: 'utf8', flag: 'wx' };
+    try {
+      io.writeFileSync(tmpPath, content, writeOpts);
+    } catch (err) {
+      if (err?.code === 'EEXIST') existConflict = true;
+      throw err;
+    }
+    if (preservePosixMode) {
+      io.chmodSync(tmpPath, targetMode);
+    }
+    io.renameSync(tmpPath, filePath);
+    renamed = true;
+  } finally {
+    if (!renamed && !existConflict) {
+      try {
+        if (io.existsSync(tmpPath)) {
+          io.unlinkSync(tmpPath);
+        }
+      } catch {
+        // Best-effort temp cleanup on failed write/chmod/rename
+      }
+    }
+  }
+}
+
 export function runCodemod(options = {}) {
   try {
     if (!options || typeof options !== 'object') {
@@ -67,7 +112,9 @@ export function runCodemod(options = {}) {
       isRegex = false,
       extensions = DEFAULT_EXTS,
       dryRun = false,
-      wordBoundary = false
+      wordBoundary = false,
+      fsImpl = null,
+      platform = process.platform
     } = options;
 
     if (!find || typeof find !== 'string' && !(find instanceof RegExp)) {
@@ -99,19 +146,26 @@ export function runCodemod(options = {}) {
       return { ok: false, error: `Regex compilation failed: ${err.message}`, scannedFiles: 0, modifiedFiles: [], syntaxVerified: 0, rolledBack: [] };
     }
 
+    const readFs = fsImpl && fsImpl !== fs ? { ...fs, ...fsImpl } : fs;
     const allFiles = collectFiles(targetDir, validExts);
     const modifiedFiles = [];
     const rolledBack = [];
     const rollbackFailed = [];
     const backupSnapshot = {};
+    const backupModes = {};
     const pendingWrites = [];
     let syntaxVerified = 0;
 
     // Pass 1: compute replacements and verify syntax in memory before touching disk
     for (const filePath of allFiles) {
       let content;
+      let originalMode = null;
       try {
-        content = fs.readFileSync(filePath, 'utf8');
+        content = readFs.readFileSync(filePath, 'utf8');
+        const stat = readFs.statSync(filePath);
+        if (Number.isInteger(stat?.mode)) {
+          originalMode = stat.mode & 0o7777;
+        }
       } catch {
         continue;
       }
@@ -139,10 +193,12 @@ export function runCodemod(options = {}) {
       }
 
       backupSnapshot[filePath] = content;
+      backupModes[filePath] = originalMode;
       pendingWrites.push({
         filePath,
         content,
         newContent,
+        mode: originalMode,
         verified: Boolean(verdict?.checked),
       });
     }
@@ -160,11 +216,12 @@ export function runCodemod(options = {}) {
     }
 
     // Pass 2: write pre-verified edits to disk atomically; roll back all written files on any write failure
+    const writeIo = { platform, fsImpl };
     let writeError = null;
     for (const entry of pendingWrites) {
-      const { filePath, content, newContent, verified } = entry;
+      const { filePath, content, newContent, mode, verified } = entry;
       try {
-        atomicWriteJsonSync(filePath, newContent, { raw: true });
+        atomicWriteTextWithModeSync(filePath, newContent, mode, writeIo);
       } catch (writeErr) {
         writeError = writeErr;
         rolledBack.push({ path: filePath, reason: `Write failure: ${writeErr.message}` });
@@ -172,7 +229,7 @@ export function runCodemod(options = {}) {
           const orig = backupSnapshot[written.path];
           if (typeof orig !== 'string') continue;
           try {
-            atomicWriteJsonSync(written.path, orig, { raw: true });
+            atomicWriteTextWithModeSync(written.path, orig, backupModes[written.path], writeIo);
             rolledBack.push({ path: written.path, reason: 'Rolled back after Pass 2 write failure' });
           } catch (rbErr) {
             rollbackFailed.push({ path: written.path, reason: `Rollback failure: ${rbErr.message}` });

@@ -68,17 +68,20 @@ function resolveReferenceImageSrc(rawRef) {
   if (/^data:image\/(?:png|jpe?g|webp|gif|svg\+xml);base64,[a-z0-9+/=\s]+$/i.test(trimmed)) {
     return trimmed;
   }
-  if (/^(?:https?:|file:)\/\//i.test(trimmed)) {
-    return trimmed;
+  if (/^https?:\/\//i.test(trimmed)) {
+    return sanitizeExternalUrl(trimmed);
   }
   if (/^data:/i.test(trimmed) || /^[a-zA-Z][a-zA-Z0-9+.-]{1,31}:/.test(trimmed)) {
     return '';
   }
-  if (/^(?:\\\\|\/\/)/.test(trimmed)) {
+  if (/^[\\/]{2}/.test(trimmed)) {
     return '';
   }
   try {
     const resolved = path.resolve(trimmed);
+    if (/^[\\/]{2}/.test(resolved)) {
+      return '';
+    }
     if (fs.existsSync(resolved)) {
       const st = fs.statSync(resolved);
       if (st.isFile() && st.size > 0 && st.size <= 8 * 1024 * 1024) {
@@ -99,6 +102,11 @@ function resolveReferenceImageSrc(rawRef) {
     }
   } catch {}
   return '';
+}
+
+function resolveSnapshotImageSrc(rawRef) {
+  const resolved = resolveReferenceImageSrc(rawRef);
+  return /^data:image\//i.test(resolved) ? resolved : '';
 }
 
 /**
@@ -1188,13 +1196,15 @@ export function collectFilesByExt(
   return acc;
 }
 
+const SNAPSHOT_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;";
+
 function sanitizeSnapshotHtml(raw = '') {
   return String(raw || '')
     .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')
     .replace(/<\/?script\b[^>]*>/gi, '')
     .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe\s*>/gi, '')
-    .replace(/<(?:iframe|object|embed)\b[^>]*\/?>/gi, '')
     .replace(/<object\b[^>]*>[\s\S]*?<\/object\s*>/gi, '')
+    .replace(/<(?:iframe|object|embed|meta|base|link)\b[^>]*\/?>/gi, '')
     .replace(/\bon[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
     .replace(/javascript\s*:/gi, 'blocked:');
 }
@@ -1207,7 +1217,7 @@ function buildSnapshotStandaloneHtml(rawVariant = {}, idx = 0, lang = '') {
   const label = escapeHtml(variant.label || `${isEnSnap ? 'Variant' : 'Вариант'} ${badge}`);
   const sub = escapeHtml(variant.subtitle || '');
   const css = String(variant.css || '').replace(/<\/style/gi, '<\\/style');
-  const refImgSrc = resolveReferenceImageSrc(variant.referenceImage);
+  const refImgSrc = resolveSnapshotImageSrc(variant.referenceImage);
   const safeUrl = sanitizeExternalUrl(variant.sourceUrl);
   const notesText = normalizeNotesText(variant.notes);
   const fallbackStageHtml = refImgSrc
@@ -1225,7 +1235,7 @@ function buildSnapshotStandaloneHtml(rawVariant = {}, idx = 0, lang = '') {
 <html lang="${isEnSnap ? 'en' : 'ru'}">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;">
+<meta http-equiv="Content-Security-Policy" content="${SNAPSHOT_CSP}">
 <style>
   *, *::before, *::after {
     box-sizing: border-box;
@@ -1276,29 +1286,273 @@ function buildSnapshotStandaloneHtml(rawVariant = {}, idx = 0, lang = '') {
 </html>`;
 }
 
+function buildSnapshotVariantIframeDoc(rawVariant = {}, isEn = true) {
+  const variant = rawVariant && typeof rawVariant === 'object' ? rawVariant : {};
+  const css = String(variant.css || '').replace(/<\/style/gi, '<\\/style');
+  const refImgSrc = resolveSnapshotImageSrc(variant.referenceImage);
+  const fallbackStageHtml = refImgSrc
+    ? `<img src="${escapeHtml(refImgSrc)}" alt="${escapeHtml(variant.label || 'Design Reference')}" style="max-width:100%;max-height:100%;object-fit:contain;border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,0.35);" />`
+    : '<div class="demo-box">Variant Preview</div>';
+  const html = sanitizeSnapshotHtml(variant.html || fallbackStageHtml);
+
+  return `<!DOCTYPE html>
+<html lang="${isEn ? 'en' : 'ru'}">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="${SNAPSHOT_CSP}">
+<style>
+  *, *::before, *::after {
+    box-sizing: border-box;
+    animation-delay: -60s !important;
+    animation-duration: 0.001s !important;
+    transition-duration: 0.001s !important;
+  }
+  html, body {
+    margin: 0; padding: 16px; width: 100%; height: 100%;
+    display: flex; align-items: center; justify-content: center;
+    background: transparent; color: #f0f4f8;
+    font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    overflow: hidden;
+    --anim-scale: 0.0001;
+  }
+  ${css}
+</style>
+</head>
+<body>
+  ${html}
+</body>
+</html>`;
+}
+
+/**
+ * Generates a static, script-free, CSP-hardened HTML document for headless overview screenshot capture.
+ */
+export function buildOverviewSnapshotHtml(spec = {}, variantsOverride = null, lang = '') {
+  const safeSpec = spec && typeof spec === 'object' ? spec : {};
+  const snapLang = normalizeLang(lang || safeSpec.lang || readActiveUiLanguage(), 'en');
+  const isEn = snapLang === 'en';
+  const title = String(safeSpec.title || (isEn ? 'Design & Motion Showroom (A / B / C)' : 'Витрина вариантов дизайна и анимации (A / B / C)'));
+  const hasExplicitVariants = Array.isArray(safeSpec.variants) && safeSpec.variants.length > 0;
+  const hasExplicitRefs = Array.isArray(safeSpec.references) && safeSpec.references.length > 0;
+  const rawList = Array.isArray(variantsOverride) && variantsOverride.length > 0
+    ? variantsOverride
+    : hasExplicitVariants
+      ? safeSpec.variants
+      : hasExplicitRefs
+        ? safeSpec.references
+        : (generateShowroomHtml(safeSpec, { lang: snapLang }).variants || []);
+  const normalizedVariants = rawList.slice(0, 6).map((rawV) => (
+    rawV && typeof rawV === 'object' && !Array.isArray(rawV) ? rawV : {}
+  ));
+
+  const cardsHtml = normalizedVariants.map((v, idx) => {
+    const theme = inferVariantVisualTheme(v, idx);
+    const badge = escapeHtml(v.id || String.fromCharCode(65 + idx));
+    const label = escapeHtml(v.label || `${isEn ? 'Variant' : 'Вариант'} ${badge}`);
+    const sub = escapeHtml(v.subtitle || '');
+    const srcdoc = escapeSrcdoc(buildSnapshotVariantIframeDoc(v, isEn));
+    const stageBgStyle = escapeHtml(theme.stageBgCss || '#111318');
+    const accentHexStyle = escapeHtml(theme.accentHex || '#3b82f6');
+    const refImgSrc = resolveSnapshotImageSrc(v.referenceImage);
+    const safeUrl = sanitizeExternalUrl(v.sourceUrl);
+    const notesText = normalizeNotesText(v.notes);
+    const showThumbInMeta = Boolean(v.html && refImgSrc);
+    const hasRefMeta = Boolean(showThumbInMeta || safeUrl || notesText);
+    const refMetaHtml = hasRefMeta
+      ? `
+        <div class="variant-ref-meta">
+          ${showThumbInMeta ? `<img class="ref-thumb" src="${escapeHtml(refImgSrc)}" alt="${isEn ? 'Reference' : 'Референс'} ${badge}">` : ''}
+          <div class="ref-meta-body">
+            ${safeUrl ? `<span class="ref-link">🔗 ${isEn ? 'Source' : 'Источник'}: ${escapeHtml(formatSourceHostLabel(safeUrl))}</span>` : ''}
+            ${notesText ? `<div class="ref-notes">${escapeHtml(notesText)}</div>` : ''}
+          </div>
+        </div>`
+      : '';
+
+    return `
+      <div class="variant-card" style="--v-accent: ${accentHexStyle};">
+        <div class="variant-head">
+          <div>
+            <span class="variant-badge" style="color:${accentHexStyle};border-color:${accentHexStyle};background:${accentHexStyle}22;">${badge}</span>
+            <strong class="variant-title">${label}</strong>
+            ${sub ? `<div class="variant-sub">${sub}</div>` : ''}
+          </div>
+        </div>
+        <div class="stage-wrap" style="background-color: ${stageBgStyle};">
+          <iframe class="stage-frame" sandbox="" srcdoc="${srcdoc}"></iframe>
+        </div>${refMetaHtml}
+      </div>`;
+  }).join('\n');
+
+  const extraRefsHtml = (hasExplicitVariants && hasExplicitRefs)
+    ? `
+  <section class="ref-strip-section">
+    <div class="ref-strip-title">🌐 ${isEn ? 'Source web references' : 'Исходные веб-референсы'}</div>
+    <div class="ref-strip-grid">
+      ${safeSpec.references.slice(0, 6).map((rawR, rIdx) => {
+        const r = rawR && typeof rawR === 'object' && !Array.isArray(rawR) ? rawR : {};
+        const rLabel = escapeHtml(r.label || `${isEn ? 'Reference' : 'Референс'} ${rIdx + 1}`);
+        const rImg = resolveSnapshotImageSrc(r.referenceImage);
+        const rUrl = sanitizeExternalUrl(r.sourceUrl);
+        const rNotes = normalizeNotesText(r.notes);
+        return `
+        <div class="ref-strip-card">
+          ${rImg ? `<img class="ref-strip-img" src="${escapeHtml(rImg)}" alt="${rLabel}">` : ''}
+          <div class="ref-meta-body">
+            <strong class="variant-title">${rLabel}</strong>
+            ${rUrl ? `<span class="ref-link">🔗 ${isEn ? 'Source' : 'Источник'}: ${escapeHtml(formatSourceHostLabel(rUrl))}</span>` : ''}
+            ${rNotes ? `<div class="ref-notes">${escapeHtml(rNotes)}</div>` : ''}
+          </div>
+        </div>`;
+      }).join('\n')}
+    </div>
+  </section>`
+    : '';
+
+  return `<!DOCTYPE html>
+<html lang="${isEn ? 'en' : 'ru'}">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="${SNAPSHOT_CSP}">
+<title>${escapeHtml(title)}</title>
+<style>
+  *, *::before, *::after {
+    box-sizing: border-box;
+    animation-delay: -60s !important;
+    animation-duration: 0.001s !important;
+    transition-duration: 0.001s !important;
+  }
+  :root {
+    --bg: #111216;
+    --panel: #181a20;
+    --border: #2a2e39;
+    --accent: #7c9cff;
+    --text: #eceef2;
+    --sub: #9499a6;
+  }
+  body {
+    margin: 0; padding: 20px; background: var(--bg); color: var(--text);
+    font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  }
+  .toolbar {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+    gap: 12px; padding: 12px 16px; background: var(--panel);
+    border: 1px solid var(--border); border-radius: 10px; margin-bottom: 18px;
+  }
+  .toolbar-title { font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 16px;
+  }
+  .variant-card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    overflow: hidden; display: flex; flex-direction: column;
+  }
+  .variant-head {
+    padding: 10px 14px; border-bottom: 1px solid var(--border);
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  }
+  .variant-badge {
+    display: inline-block; background: rgba(124,156,255,0.16); color: var(--accent);
+    border: 1px solid var(--accent); border-radius: 4px; padding: 1px 6px;
+    font-size: 11px; font-weight: 800; margin-right: 6px;
+  }
+  .variant-title { font-size: 13px; }
+  .variant-sub { font-size: 11px; color: var(--sub); margin-top: 2px; }
+  .stage-wrap {
+    height: 280px; position: relative; background: #090d14;
+  }
+  .stage-frame { width: 100%; height: 100%; border: 0; display: block; }
+  .variant-ref-meta {
+    padding: 9px 14px; border-top: 1px solid var(--border); background: rgba(12, 14, 19, 0.72);
+    display: flex; align-items: flex-start; gap: 10px;
+  }
+  .ref-thumb {
+    width: 64px; height: 44px; object-fit: cover; border-radius: 5px;
+    border: 1px solid var(--border); flex-shrink: 0; background: #0d0f14;
+  }
+  .ref-meta-body { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
+  .ref-link {
+    color: var(--accent); font-size: 11.5px; font-weight: 600;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .ref-notes { font-size: 11px; color: var(--sub); line-height: 1.38; }
+  .ref-strip-section { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); }
+  .ref-strip-title { font-size: 13.5px; font-weight: 700; margin-bottom: 12px; color: var(--text); }
+  .ref-strip-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px;
+  }
+  .ref-strip-card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 9px;
+    padding: 10px 12px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .ref-strip-img {
+    width: 100%; height: 140px; object-fit: cover; border-radius: 6px; border: 1px solid var(--border);
+  }
+</style>
+</head>
+<body>
+  <div class="toolbar">
+    <div class="toolbar-title">🎨 ${escapeHtml(title)}</div>
+  </div>
+  <div class="grid">
+    ${cardsHtml}
+  </div>${extraRefsHtml}
+</body>
+</html>`;
+}
+
 export function runHeadlessBrowserSync(browserExe, args = [], timeoutMs = 8000) {
-  const safeTimeout = Math.max(500, Number(timeoutMs) || 8000);
+  const cleanExe = typeof browserExe === 'string' ? browserExe.trim() : '';
+  if (!cleanExe) {
+    return { ok: false, status: null, error: new Error('invalid_browser_executable') };
+  }
+  const safeArgs = Array.isArray(args) ? args.map((a) => String(a)) : [];
+  const rawTimeout = Number(timeoutMs);
+  const safeTimeout = Number.isFinite(rawTimeout) && rawTimeout > 0
+    ? Math.min(120000, Math.max(500, Math.trunc(rawTimeout)))
+    : 8000;
   const runnerCode = [
     "const { spawn, execFileSync } = require('node:child_process');",
     "const [bin, msRaw, argsJson] = process.argv.slice(1);",
-    "const timeout = Math.max(500, Number(msRaw) || 8000);",
+    "const rawMs = Number(msRaw);",
+    "const timeout = Number.isFinite(rawMs) && rawMs > 0 ? Math.min(120000, Math.max(500, Math.trunc(rawMs))) : 8000;",
     "const parsedArgs = JSON.parse(argsJson);",
     "const child = spawn(bin, parsedArgs, { stdio: 'ignore', windowsHide: true, detached: process.platform !== 'win32' });",
+    "let settled = false;",
+    "let childExited = false;",
+    "let timer = null;",
     "const killTree = () => {",
     "  if (!child.pid) return;",
     "  if (process.platform === 'win32') {",
+    "    if (childExited) return;",
     "    try { execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 2500 }); } catch {}",
     "  } else {",
-    "    try { process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch {} }",
+    "    try { process.kill(-child.pid, 'SIGKILL'); } catch { if (!childExited) { try { child.kill('SIGKILL'); } catch {} } }",
     "  }",
     "};",
-    "const timer = setTimeout(() => { killTree(); process.exit(124); }, timeout);",
-    "child.once('error', () => { clearTimeout(timer); process.exit(1); });",
-    "child.once('close', (code) => { clearTimeout(timer); if (process.platform === 'win32' && child.pid) { killTree(); } process.exit(typeof code === 'number' ? code : 1); });",
+    "const finish = (code) => {",
+    "  if (settled) return;",
+    "  settled = true;",
+    "  if (timer) clearTimeout(timer);",
+    "  process.exit(code);",
+    "};",
+    "const onSignal = (sig) => { killTree(); finish(sig === 'SIGINT' ? 130 : 143); };",
+    "process.on('SIGTERM', () => onSignal('SIGTERM'));",
+    "process.on('SIGINT', () => onSignal('SIGINT'));",
+    "timer = setTimeout(() => { killTree(); finish(124); }, timeout);",
+    "child.once('exit', () => { childExited = true; });",
+    "child.once('error', () => { childExited = true; finish(1); });",
+    "child.once('close', (code) => {",
+    "  childExited = true;",
+    "  if (process.platform !== 'win32') { killTree(); }",
+    "  finish(typeof code === 'number' ? code : 1);",
+    "});",
   ].join('\n');
   const res = spawnSync(
     process.execPath,
-    ['-e', runnerCode, browserExe, String(safeTimeout), JSON.stringify(args)],
+    ['-e', runnerCode, '--', cleanExe, String(safeTimeout), JSON.stringify(safeArgs)],
     { timeout: safeTimeout + 3500, stdio: 'ignore', windowsHide: true }
   );
   return { ok: res.status === 0, status: res.status, error: res.error || null };
@@ -1391,12 +1645,7 @@ export function generateShowroomVisualPreviews(spec = {}, outputDir, options = {
     if (browserExe && tmpProfileDir) {
       try {
         try { if (fs.existsSync(overviewPath)) fs.unlinkSync(overviewPath); } catch {}
-        const overviewSnapHtml = res.html
-          .replace(/--anim-scale:\s*1;/g, '--anim-scale: 0.0001;')
-          .replace(
-            '<style>',
-            '<style>*, *::before, *::after { animation-delay: -60s !important; animation-duration: 0.001s !important; transition-duration: 0.001s !important; } .grid { grid-template-columns: repeat(3, 1fr) !important; }'
-          );
+        const overviewSnapHtml = buildOverviewSnapshotHtml(safeSpec, variants, prevLang);
         const overviewHtmlPath = path.join(tmpProfileDir, 'snap-overview.html');
         fs.writeFileSync(overviewHtmlPath, overviewSnapHtml, 'utf8');
         const fileUrl = pathToFileURL(overviewHtmlPath).href;

@@ -418,11 +418,13 @@ export function getFloatingHudStatus() {
   }));
   const pos = safeReadJsonSync(getHudPositionFile(), () => null);
   const progress = getTaskProgressSnapshot();
-  const pid = Number(rt?.pid || 0);
-  const running = pid > 0 && pid !== process.pid && isPidAlive(pid);
+  const supported = process.platform === 'win32';
+  const rawPid = Number(rt?.pid || 0);
+  const pid = Number.isInteger(rawPid) && rawPid > 0 ? rawPid : 0;
+  const running = supported && rt?.stopRequested !== true && pid > 0 && pid !== process.pid && isPidAlive(pid);
 
   return {
-    supported: process.platform === 'win32',
+    supported,
     enabled: rt?.enabled !== false,
     running,
     pid: running ? pid : 0,
@@ -436,7 +438,6 @@ export function getFloatingHudStatus() {
  */
 export function ensureFloatingHudRunning(opts = {}) {
   const {
-    forceRestart = false,
     allowInTests = false,
     state = null,
   } = opts && typeof opts === 'object' ? opts : {};
@@ -455,15 +456,6 @@ export function ensureFloatingHudRunning(opts = {}) {
     return { ok: true, supported: true, running: false, skippedInTest: true };
   }
   ensureCacheDir();
-
-  const current = getFloatingHudStatus();
-  if (current.running && !forceRestart) {
-    return { ok: true, supported: true, running: true, pid: current.pid, reused: true };
-  }
-
-  if (current.running && forceRestart) {
-    stopFloatingHud();
-  }
 
   // External PowerShell WPF window retired for security/EDR hygiene; progress renders inline in the panel.
   stopFloatingHud();
