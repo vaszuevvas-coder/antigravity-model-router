@@ -1464,10 +1464,14 @@ export async function fetchWebReferencesBatch(urls = [], rawOpts = {}) {
       });
       try {
         if (imgFetch.ok && imgFetch.res && imgFetch.status >= 200 && imgFetch.status < 300) {
-          const imgBuf = await readResponseBufferLimited(imgFetch.res, MAX_IMAGE_BYTES, {
+          const imgBuf = await readResponseBufferLimited(imgFetch.res, MAX_IMAGE_BYTES + 1, {
             timeoutMs: imgFetch.remainingTimeoutMs || timeoutMs,
             signal: imgFetch.signal,
           });
+          if (imgBuf.length === 0 || imgBuf.length > MAX_IMAGE_BYTES) {
+            await imgFetch.res?.body?.cancel?.().catch(() => {});
+            continue;
+          }
           const ext = detectImageExtensionFromBuffer(imgBuf);
           if (ext) {
             savedImgPath = path.join(artifactDir, `ref-${idx}${ext}`);
