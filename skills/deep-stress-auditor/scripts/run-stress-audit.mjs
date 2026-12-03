@@ -6,7 +6,8 @@
 
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import * as nodeModule from 'node:module';
+import { dirname, extname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { runCpuBatch, shutdownCpuPool } from '../../../core/cpu-worker-pool.mjs';
@@ -21,6 +22,90 @@ import { collectAndDetectStack } from './lib/stack-detector.mjs';
 const execFileAsync = promisify(execFile);
 
 let activeAuditPoolUsers = 0;
+let poolShutdownPromise = null;
+let pendingPoolShutdown = false;
+let pendingPoolShutdownFn = null;
+
+const TS_SUBPROC_SKIP_EXTS = new Set(['.ts', '.mts', '.cts']);
+const SUBPROC_TRANSIENT_ERROR_CODES = new Set(['ETIMEDOUT', 'ENOENT', 'EACCES', 'EPERM', 'EAGAIN', 'EMFILE', 'ENFILE', 'ENOMEM']);
+
+function isSubprocessSyntaxInfraError(err) {
+  if (!err) return false;
+  if (err.killed === true) return true;
+  if (typeof err.code === 'string' && SUBPROC_TRANSIENT_ERROR_CODES.has(err.code)) return true;
+  if (err.signal && typeof err.code !== 'number') return true;
+  return false;
+}
+
+/**
+ * Runs fallback `node --check` subprocess checks for files marked `needsSubprocessCheck`.
+ * Skips TypeScript files when `node:module.stripTypeScriptTypes` is unavailable,
+ * distinguishes timeout/spawn errors from real syntax failures, and marks `fr.syntaxOk = false`
+ * when `node --check` confirms a syntax error so downstream T6 fuzzing skips broken modules.
+ */
+export async function runSubprocessSyntaxChecks(
+  fileResults = [],
+  {
+    execFileFn = execFileAsync,
+    hasStripTypeScriptTypes = typeof nodeModule.stripTypeScriptTypes === 'function',
+    timeoutMs = 4000,
+    concurrency = 4,
+  } = {}
+) {
+  const findings = [];
+  const subprocPending = [];
+  for (const fr of Array.isArray(fileResults) ? fileResults : []) {
+    if (!fr?.needsSubprocessCheck || !fr?.file) continue;
+    const ext = String(fr.ext || extname(fr.file || fr.relPath || '')).toLowerCase();
+    if (!hasStripTypeScriptTypes && TS_SUBPROC_SKIP_EXTS.has(ext)) {
+      continue;
+    }
+    subprocPending.push(fr);
+  }
+  const chunkSize = Math.max(1, Math.floor(Number(concurrency) || 4));
+  for (let i = 0; i < subprocPending.length; i += chunkSize) {
+    const chunk = subprocPending.slice(i, i + chunkSize);
+    await Promise.all(chunk.map(async (fr) => {
+      try {
+        await execFileFn(process.execPath, ['--check', fr.file], {
+          encoding: 'utf8',
+          timeout: timeoutMs,
+          windowsHide: true,
+        });
+      } catch (err) {
+        if (isSubprocessSyntaxInfraError(err)) {
+          findings.push({
+            tier: 'T1',
+            ruleId: 'SYNTAX_CHECK_UNAVAILABLE',
+            severity: 'INFO',
+            cwe: 'CWE-1006',
+            confidence: 0.7,
+            file: fr.relPath || fr.file,
+            line: 1,
+            message: err?.killed || err?.code === 'ETIMEDOUT'
+              ? 'Node syntax check timed out; skipped'
+              : `Node syntax check could not run (${err?.code || err?.signal || 'spawn error'})`,
+            evidence: String(err?.code || err?.signal || err?.message || err).slice(0, 160),
+          });
+          return;
+        }
+        fr.syntaxOk = false;
+        findings.push({
+          tier: 'T1',
+          ruleId: 'SYNTAX_ERROR',
+          severity: 'CRITICAL',
+          cwe: 'CWE-1006',
+          confidence: 0.99,
+          file: fr.relPath,
+          line: 1,
+          message: 'Node syntax check failed',
+          evidence: String(err?.stderr || err?.message || err).slice(0, 160),
+        });
+      }
+    }));
+  }
+  return findings;
+}
 
 const VALID_FAIL_ON_VALUES = new Set(['critical', 'high', 'medium', 'none']);
 
@@ -151,7 +236,21 @@ export function evaluateComplexityRatchet(fileResults = [], baselinePath = '', {
     return { ok: true, updated: true, trackedFiles: Object.keys(currentMap).length, findings: [] };
   }
 
-  if (baselinePath && existsSync(baselinePath)) {
+  if (baselinePath) {
+    if (!existsSync(baselinePath)) {
+      findings.push({
+        tier: 'T1',
+        ruleId: 'INVALID_RATCHET_BASELINE',
+        severity: 'HIGH',
+        cwe: 'CWE-1006',
+        confidence: 0.99,
+        file: baselinePath,
+        line: 1,
+        message: 'Complexity ratchet baseline file not found; fix --ratchet path or initialize with --update-ratchet',
+        evidence: `missing baseline: ${baselinePath}`.slice(0, 140),
+      });
+      return { ok: false, trackedFiles: Object.keys(currentMap).length, findings };
+    }
     try {
       const raw = readFileSync(baselinePath, 'utf8');
       const cleanRaw = raw.charCodeAt(0) === 0xFEFF ? raw.slice(1) : raw;
@@ -279,7 +378,16 @@ export async function runStressAudit(targetDir, options = {}) {
 
   // 2. Contour A: Parallel per-file analysis via CpuWorkerPool (or local when < 20 files)
   const shouldShutdownPool = options.shutdownPool === true;
+  const runCpuBatchFn = typeof options._runCpuBatch === 'function' ? options._runCpuBatch : runCpuBatch;
+  const shutdownCpuPoolFn = typeof options._shutdownCpuPool === 'function' ? options._shutdownCpuPool : shutdownCpuPool;
+  while (poolShutdownPromise) {
+    await poolShutdownPromise;
+  }
   activeAuditPoolUsers++;
+  if (shouldShutdownPool) {
+    pendingPoolShutdown = true;
+    pendingPoolShutdownFn = shutdownCpuPoolFn;
+  }
   try {
     const batchPayload = workspace.files.map((f) => ({
       ...f,
@@ -291,37 +399,18 @@ export async function runStressAudit(targetDir, options = {}) {
         ? Math.floor(Number(options.workerTimeoutMs))
         : Math.max(25_000, Math.min(180_000, batchPayload.length * 40));
     const fileResults = batchPayload.length >= 20
-      ? await runCpuBatch('auditFileBatch', batchPayload, { minItemsForWorkers: 20, skipTelemetry: true, timeoutMs: workerTimeoutMs })
+      ? await runCpuBatchFn('auditFileBatch', batchPayload, { minItemsForWorkers: 20, skipTelemetry: true, timeoutMs: workerTimeoutMs })
       : batchPayload.map((item) => auditFileItem(item));
 
     const allFindings = [];
-    const subprocPending = [];
     for (const fr of fileResults) {
       if (Array.isArray(fr?.findings)) allFindings.push(...fr.findings);
-      if (fr?.needsSubprocessCheck && fr?.file) {
-        subprocPending.push(fr);
-      }
     }
-    for (let i = 0; i < subprocPending.length; i += 4) {
-      const chunk = subprocPending.slice(i, i + 4);
-      await Promise.all(chunk.map(async (fr) => {
-        try {
-          await execFileAsync(process.execPath, ['--check', fr.file], { encoding: 'utf8', timeout: 4000, windowsHide: true });
-        } catch (err) {
-          allFindings.push({
-            tier: 'T1',
-            ruleId: 'SYNTAX_ERROR',
-            severity: 'CRITICAL',
-            cwe: 'CWE-1006',
-            confidence: 0.99,
-            file: fr.relPath,
-            line: 1,
-            message: 'Node syntax check failed',
-            evidence: String(err?.stderr || err?.message || err).slice(0, 160),
-          });
-        }
-      }));
-    }
+    const subprocFindings = await runSubprocessSyntaxChecks(fileResults, {
+      ...(typeof options._execFileFn === 'function' ? { execFileFn: options._execFileFn } : {}),
+      ...(typeof options._hasStripTypeScriptTypes === 'boolean' ? { hasStripTypeScriptTypes: options._hasStripTypeScriptTypes } : {}),
+    });
+    allFindings.push(...subprocFindings);
 
     // 3. Cross-file graph, exports, cycles, orphans, Blast Radius, .env drift & UI-API contracts
     const crossRes = analyzeCrossFileAndContracts({
@@ -420,9 +509,29 @@ export async function runStressAudit(targetDir, options = {}) {
 
     return report;
   } finally {
+    let shutdownToAwait = null;
     activeAuditPoolUsers = Math.max(0, activeAuditPoolUsers - 1);
-    if (shouldShutdownPool && activeAuditPoolUsers === 0) {
-      await shutdownCpuPool().catch(() => {});
+    if (activeAuditPoolUsers === 0 && pendingPoolShutdown) {
+      const fn = pendingPoolShutdownFn || shutdownCpuPoolFn;
+      pendingPoolShutdown = false;
+      pendingPoolShutdownFn = null;
+      if (poolShutdownPromise) {
+        shutdownToAwait = poolShutdownPromise;
+      } else {
+        const run = Promise.resolve()
+          .then(() => fn())
+          .catch(() => {})
+          .finally(() => {
+            if (poolShutdownPromise === run) {
+              poolShutdownPromise = null;
+            }
+          });
+        poolShutdownPromise = run;
+        shutdownToAwait = run;
+      }
+    }
+    if (shutdownToAwait) {
+      await shutdownToAwait;
     }
   }
 }

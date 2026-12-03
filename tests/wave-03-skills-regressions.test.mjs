@@ -13,6 +13,14 @@ import {
   validateComfyUiVramPlan,
 } from '../skills/cli-anything-harness/scripts/scaffold-cli-harness.mjs';
 import { searchOpenMedia } from '../skills/ui-ux-design-system/scripts/fetch-open-media.mjs';
+import { getCpuPoolStats, shutdownCpuPool } from '../core/cpu-worker-pool.mjs';
+import {
+  evaluateComplexityRatchet,
+  runStressAudit,
+  runSubprocessSyntaxChecks,
+} from '../skills/deep-stress-auditor/scripts/run-stress-audit.mjs';
+import { auditFileItem } from '../skills/deep-stress-auditor/scripts/lib/file-worker-tasks.mjs';
+import { runSandboxedPropertyFuzz } from '../skills/deep-stress-auditor/scripts/lib/sandbox-fuzzer.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -375,5 +383,335 @@ test('AUD-696: searchOpenMedia with empty/blank license still rejects Wikimedia 
       ['CC BY 4.0', 'CC BY-SA 4.0', 'CC0', 'Public domain'],
       `Expected only recognized open licenses for license=${JSON.stringify(emptyLicense)}, got: ${JSON.stringify(res.items.map((x) => x.license))}`,
     );
+  }
+});
+
+function createDeferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+// ============================================================================
+// AUD-287: Missing --ratchet baseline must fail closed (HIGH INVALID_RATCHET_BASELINE)
+// ============================================================================
+test('AUD-287: Missing --ratchet baseline fails closed in evaluateComplexityRatchet, runStressAudit, and CLI', async () => {
+  const tmpDir = makeTempDir('wave03-aud287-');
+  const auditScript = path.join(REPO_ROOT, 'skills', 'deep-stress-auditor', 'scripts', 'run-stress-audit.mjs');
+  try {
+    const repoDir = path.join(tmpDir, 'repo');
+    fs.mkdirSync(repoDir, { recursive: true });
+    fs.writeFileSync(path.join(repoDir, 'ok.mjs'), 'export function add(a, b) { return a + b; }\n', 'utf8');
+
+    const missingBaseline = path.join(tmpDir, 'does-not-exist-ratchet.json');
+
+    const directRes = evaluateComplexityRatchet(
+      [{ relPath: 'ok.mjs', cyclomaticComplexity: 2 }],
+      missingBaseline,
+    );
+    assert.equal(directRes.ok, false);
+    assert.equal(directRes.findings.length, 1);
+    assert.equal(directRes.findings[0].ruleId, 'INVALID_RATCHET_BASELINE');
+    assert.equal(directRes.findings[0].severity, 'HIGH');
+    assert.equal(directRes.findings[0].file, missingBaseline);
+    assert.match(directRes.findings[0].message, /--update-ratchet/);
+
+    const emptyRes = evaluateComplexityRatchet([{ relPath: 'ok.mjs', cyclomaticComplexity: 2 }], '');
+    assert.equal(emptyRes.ok, true);
+    assert.equal(emptyRes.findings.length, 0);
+
+    const report = await runStressAudit(repoDir, { ratchetPath: missingBaseline, shutdownPool: false });
+    assert.equal(report.status, 'FAILED');
+    assert.ok(
+      report.findings.some((f) => f.ruleId === 'INVALID_RATCHET_BASELINE' && f.severity === 'HIGH'),
+      `Expected HIGH INVALID_RATCHET_BASELINE, got: ${JSON.stringify(report.findings)}`,
+    );
+
+    const cliRes = spawnSync(
+      process.execPath,
+      [auditScript, repoDir, '--ratchet', missingBaseline, '--json'],
+      { encoding: 'utf8', windowsHide: true },
+    );
+    assert.equal(cliRes.status, 1, 'CLI must exit 1 on missing --ratchet baseline');
+    const cliReport = JSON.parse(cliRes.stdout);
+    assert.equal(cliReport.status, 'FAILED');
+    assert.ok(cliReport.findings.some((f) => f.ruleId === 'INVALID_RATCHET_BASELINE'));
+
+    // updateBaseline: true still creates missing baseline cleanly
+    const initRes = evaluateComplexityRatchet(
+      [{ relPath: 'ok.mjs', cyclomaticComplexity: 2 }],
+      missingBaseline,
+      { updateBaseline: true },
+    );
+    assert.equal(initRes.ok, true);
+    assert.equal(initRes.updated, true);
+    assert.equal(fs.existsSync(missingBaseline), true);
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+// ============================================================================
+// AUD-286: Subprocess node --check skips TS without stripTypeScriptTypes,
+//          sets fr.syntaxOk = false on confirmed syntax errors for T6 fuzzer,
+//          and avoids CRITICAL SYNTAX_ERROR on timeout/spawn errors
+// ============================================================================
+test('AUD-286: runSubprocessSyntaxChecks skips TS without stripTypeScriptTypes, marks syntaxOk=false for T6, and classifies infra errors as INFO', async () => {
+  const tmpDir = makeTempDir('wave03-aud286-');
+  try {
+    // 1) Valid .ts/.mts/.cts must be skipped when stripTypeScriptTypes is unavailable
+    const tsFiles = ['a.ts', 'b.mts', 'c.cts'].map((name) => {
+      const full = path.join(tmpDir, name);
+      fs.writeFileSync(full, 'export const typed: number = 42;\n', 'utf8');
+      return {
+        file: full,
+        relPath: name,
+        ext: path.extname(name),
+        syntaxOk: true,
+        needsSubprocessCheck: true,
+      };
+    });
+    const jsPath = path.join(tmpDir, 'valid.mjs');
+    fs.writeFileSync(jsPath, 'export const ok = 1;\n', 'utf8');
+    const jsItem = {
+      file: jsPath,
+      relPath: 'valid.mjs',
+      ext: '.mjs',
+      syntaxOk: true,
+      needsSubprocessCheck: true,
+    };
+
+    const checkedFiles = [];
+    const tsSkipFindings = await runSubprocessSyntaxChecks([...tsFiles, jsItem], {
+      hasStripTypeScriptTypes: false,
+      execFileFn: async (_bin, args) => {
+        checkedFiles.push(args[1]);
+        return { stdout: '', stderr: '' };
+      },
+    });
+    assert.deepEqual(
+      checkedFiles,
+      [jsPath],
+      'Only non-TS files may be passed to node --check when stripTypeScriptTypes is unavailable',
+    );
+    assert.equal(tsSkipFindings.length, 0);
+    for (const item of tsFiles) {
+      assert.equal(item.syntaxOk, true);
+    }
+
+    // 2) Real broken .mjs triggers SYNTAX_ERROR, sets fr.syntaxOk = false, and prevents T6 fuzzer import
+    const brokenPath = path.join(tmpDir, 'broken.mjs');
+    fs.writeFileSync(brokenPath, 'export function parseThing(x) { return (x + ; }\n', 'utf8');
+    const brokenFr = {
+      file: brokenPath,
+      relPath: 'broken.mjs',
+      ext: '.mjs',
+      syntaxOk: true,
+      needsSubprocessCheck: true,
+      fuzzMeta: {
+        safeToImportInSandbox: true,
+        fuzzCandidates: [{ name: 'parseThing', isAsync: false }],
+      },
+    };
+    const brokenFindings = await runSubprocessSyntaxChecks([brokenFr]);
+    assert.equal(brokenFindings.length, 1);
+    assert.equal(brokenFindings[0].ruleId, 'SYNTAX_ERROR');
+    assert.equal(brokenFindings[0].severity, 'CRITICAL');
+    assert.equal(brokenFr.syntaxOk, false, 'Confirmed syntax error must set fr.syntaxOk = false');
+
+    const fuzzFindings = await runSandboxedPropertyFuzz([brokenFr]);
+    assert.equal(fuzzFindings.length, 0, 'T6 fuzzer must skip module marked syntaxOk = false');
+
+    // 3) Timeout and transient spawn errors must NOT emit CRITICAL SYNTAX_ERROR
+    const infraCases = [
+      { label: 'killed', makeErr: () => Object.assign(new Error('killed'), { killed: true, signal: 'SIGTERM', code: null }) },
+      { label: 'ETIMEDOUT', makeErr: () => Object.assign(new Error('timeout'), { code: 'ETIMEDOUT', killed: false }) },
+      { label: 'ENOENT', makeErr: () => Object.assign(new Error('enoent'), { code: 'ENOENT', killed: false }) },
+      { label: 'EACCES', makeErr: () => Object.assign(new Error('eacces'), { code: 'EACCES', killed: false }) },
+    ];
+    for (const tc of infraCases) {
+      const fr = {
+        file: jsPath,
+        relPath: `case-${tc.label}.mjs`,
+        ext: '.mjs',
+        syntaxOk: true,
+        needsSubprocessCheck: true,
+      };
+      const res = await runSubprocessSyntaxChecks([fr], {
+        execFileFn: async () => {
+          throw tc.makeErr();
+        },
+      });
+      assert.equal(
+        res.some((f) => f.ruleId === 'SYNTAX_ERROR' || f.severity === 'CRITICAL'),
+        false,
+        `${tc.label} must not emit CRITICAL SYNTAX_ERROR: ${JSON.stringify(res)}`,
+      );
+      assert.equal(fr.syntaxOk, true, `${tc.label} must not poison fr.syntaxOk`);
+      assert.equal(res.length, 1);
+      assert.equal(res[0].ruleId, 'SYNTAX_CHECK_UNAVAILABLE');
+      assert.equal(res[0].severity, 'INFO');
+    }
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+// ============================================================================
+// AUD-285: Concurrent runStressAudit serializes shutdownCpuPool teardown and
+//          preserves deferred shutdown requests across overlapping audits
+// ============================================================================
+test('AUD-285: Concurrent runStressAudit waits on in-flight poolShutdownPromise and preserves deferred shutdown requests', async () => {
+  const tmpDir = makeTempDir('wave03-aud285-');
+  try {
+    const repoDir = path.join(tmpDir, 'repo24');
+    fs.mkdirSync(repoDir, { recursive: true });
+    for (let i = 0; i < 24; i++) {
+      fs.writeFileSync(
+        path.join(repoDir, `mod_${String(i).padStart(2, '0')}.mjs`),
+        `export function fn${i}(v) { return Number(v || 0) + ${i}; }\n`,
+        'utf8',
+      );
+    }
+
+    // 1) Deterministic barrier: Audit B starts while Audit A is suspended mid-shutdown
+    let shuttingDown = false;
+    let batchCalls = 0;
+    let batchDuringShutdown = false;
+    const shutdownStarted = createDeferred();
+    const releaseShutdown = createDeferred();
+
+    const controlledBatch = async (_type, items) => {
+      batchCalls++;
+      if (shuttingDown) {
+        batchDuringShutdown = true;
+        const err = new Error('CPU worker pool shut down');
+        err.isPoolShutdown = true;
+        throw err;
+      }
+      return items.map((item) => auditFileItem(item));
+    };
+    const controlledShutdown = async () => {
+      shuttingDown = true;
+      shutdownStarted.resolve();
+      await releaseShutdown.promise;
+      shuttingDown = false;
+    };
+
+    const auditA = runStressAudit(repoDir, {
+      shutdownPool: true,
+      _runCpuBatch: controlledBatch,
+      _shutdownCpuPool: controlledShutdown,
+    });
+
+    await shutdownStarted.promise;
+    assert.equal(shuttingDown, true);
+
+    const auditB = runStressAudit(repoDir, {
+      shutdownPool: false,
+      _runCpuBatch: controlledBatch,
+      _shutdownCpuPool: controlledShutdown,
+    });
+
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(batchCalls, 1, 'Audit B must wait behind in-flight poolShutdownPromise before calling runCpuBatch');
+    assert.equal(batchDuringShutdown, false);
+
+    releaseShutdown.resolve();
+    const [repA, repB] = await Promise.all([auditA, auditB]);
+    assert.equal(repA.status, 'PASSED');
+    assert.equal(repB.status, 'PASSED');
+    assert.equal(batchCalls, 2);
+    assert.equal(batchDuringShutdown, false);
+
+    // 2) Deterministic deferred shutdown: Audit C (shutdownPool:true) finishes before overlapping Audit D (shutdownPool:false)
+    let deferredShutdownCount = 0;
+    const batchDStarted = createDeferred();
+    const releaseBatchD = createDeferred();
+    let activeBatches = 0;
+    let shutdownWhileBusy = false;
+
+    const trackedShutdown = async () => {
+      if (activeBatches > 0) shutdownWhileBusy = true;
+      deferredShutdownCount++;
+    };
+
+    const auditC = runStressAudit(repoDir, {
+      shutdownPool: true,
+      _runCpuBatch: async (_type, items) => {
+        activeBatches++;
+        try {
+          await batchDStarted.promise;
+          return items.map((item) => auditFileItem(item));
+        } finally {
+          activeBatches--;
+        }
+      },
+      _shutdownCpuPool: trackedShutdown,
+    });
+
+    const auditD = runStressAudit(repoDir, {
+      shutdownPool: false,
+      _runCpuBatch: async (_type, items) => {
+        activeBatches++;
+        try {
+          batchDStarted.resolve();
+          await releaseBatchD.promise;
+          return items.map((item) => auditFileItem(item));
+        } finally {
+          activeBatches--;
+        }
+      },
+      _shutdownCpuPool: trackedShutdown,
+    });
+
+    const repC = await auditC;
+    assert.equal(repC.status, 'PASSED');
+    assert.equal(deferredShutdownCount, 0, 'Shutdown must be deferred while overlapping Audit D is active');
+
+    releaseBatchD.resolve();
+    const repD = await auditD;
+    assert.equal(repD.status, 'PASSED');
+    assert.equal(shutdownWhileBusy, false);
+    assert.equal(deferredShutdownCount, 1, 'Deferred shutdown from Audit C must execute once Audit D completes');
+
+    // 2b) Synchronous throw inside teardown callback must not hit TDZ or poison poolShutdownPromise
+    let syncThrowCalls = 0;
+    const repSyncThrow = await runStressAudit(repoDir, {
+      shutdownPool: true,
+      _runCpuBatch: async (_type, items) => items.map((item) => auditFileItem(item)),
+      _shutdownCpuPool: () => {
+        syncThrowCalls++;
+        throw new Error('sync teardown failure');
+      },
+    });
+    assert.equal(repSyncThrow.status, 'PASSED', 'Sync teardown throw must not clobber audit report');
+    assert.equal(syncThrowCalls, 1);
+
+    const repAfterSyncThrow = await runStressAudit(repoDir, {
+      shutdownPool: false,
+      _runCpuBatch: async (_type, items) => items.map((item) => auditFileItem(item)),
+    });
+    assert.equal(repAfterSyncThrow.status, 'PASSED', 'Subsequent audits must succeed cleanly after sync teardown throw');
+
+    // 3) Real CpuWorkerPool concurrent integration (>=20 files)
+    const [realA, realB] = await Promise.all([
+      runStressAudit(repoDir, { shutdownPool: true }),
+      runStressAudit(repoDir, { shutdownPool: false }),
+    ]);
+    assert.equal(realA.status, 'PASSED');
+    assert.equal(realB.status, 'PASSED');
+    assert.equal(
+      getCpuPoolStats().activeWorkers,
+      0,
+      'Real worker pool must be cleanly shut down after overlapping audits finish',
+    );
+  } finally {
+    await shutdownCpuPool().catch(() => {});
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
   }
 });
