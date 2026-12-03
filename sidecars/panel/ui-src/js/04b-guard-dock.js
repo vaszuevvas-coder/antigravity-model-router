@@ -7,6 +7,7 @@
     let _gdAutoOpenedBugsLite = false;
     let _gdDismissedBugsSig = '';
     let _gdAuditBusy = false;
+    let _gdEvolveBusy = false;
     let _gdOpenMenu = null;
     let _gdResetEpoch = 0;
     let _gdPulseReqSeq = 0;
@@ -104,6 +105,10 @@
         const toneClass = sev === 'err' ? 'is-err' : (sev === 'info' ? 'is-info' : 'is-warn');
         el.className = el.className.replace(/\bis-(?:ok|err|warn|info)\b/g, '').trim() + ' ' + toneClass;
         el.textContent = gdFormatCount(n);
+      } else if (sev === 'err' || sev === 'warn') {
+        const toneClass = sev === 'err' ? 'is-err' : 'is-warn';
+        el.className = el.className.replace(/\bis-(?:ok|err|warn|info)\b/g, '').trim() + ' ' + toneClass;
+        el.textContent = '!';
       } else {
         el.className = el.className.replace(/\bis-(?:ok|err|warn|info)\b/g, '').trim() + ' is-ok';
         el.textContent = '';
@@ -145,6 +150,9 @@
           : L('Риски: граблей и хрупких файлов нет · Circuit Breaker в норме (0/3).', 'Risks: no pitfalls or fragile files · Circuit Breaker normal (0/3).');
       }
       const e = buckets.env;
+      if (Boolean(e.doctorError || e.error)) {
+        return L('Среда: ошибка проверки Health-Doctor — повторите проверку.', 'Environment: Health-Doctor check failed — retry check.');
+      }
       return e.count > 0
         ? L('Среда: Доктор — ' + e.doctorCount + ', GATES.md — ' + e.gatesUnmetCount + ', техдолг — ' + e.debtNoTriggerCount + '.', 'Environment: Doctor — ' + e.doctorCount + ', GATES.md — ' + e.gatesUnmetCount + ', tech debt — ' + e.debtNoTriggerCount + '.')
         : L('Среда: Health-Doctor, GATES.md и техдолг shortcut: в норме.', 'Environment: Health-Doctor, GATES.md, and shortcut: debt clean.');
@@ -327,6 +335,7 @@
       if (typeof _gdDoctorFixBusyAction !== 'undefined') _gdDoctorFixBusyAction = '';
       if (typeof _gdDoctorFixStatus !== 'undefined') _gdDoctorFixStatus = null;
       _gdAuditBusy = false;
+      if (typeof _gdEvolveBusy !== 'undefined') _gdEvolveBusy = false;
       _lastGuardPulse = null;
       _gdDismissedBugsSig = '';
       _gdAutoOpenedBugsLite = false;
@@ -451,8 +460,11 @@
         title = inst.readyCount > 0
           ? L('Инстинкты · готовы к навыку: ' + inst.readyCount, 'Instincts · ready to promote: ' + inst.readyCount)
           : L('Инстинкты проекта · всего: ' + inst.total, 'Project Instincts · total: ' + inst.total);
+        const evolveBusy = Boolean(typeof _gdEvolveBusy !== 'undefined' && _gdEvolveBusy);
         if (inst.readyCount > 0) {
-          primaryBtn = gdMakeActionBtn(L('Создать все (' + inst.readyCount + ')', 'Create all (' + inst.readyCount + ')'), 'evolveAllInstinctsFromDock', '', 'is-primary-info', L('Превратить все готовые инстинкты в постоянные навыки SKILL.md в 1 клик', 'Promote all ready instincts into permanent SKILL.md skills in 1 click'));
+          primaryBtn = evolveBusy
+            ? gdMakeActionBtn(L('Создаём…', 'Creating…'), 'evolveAllInstinctsFromDock', '', 'is-primary-info is-busy', L('Идёт создание навыков из готовых инстинктов', 'Promoting ready instincts to skills'), '', true)
+            : gdMakeActionBtn(L('Создать все (' + inst.readyCount + ')', 'Create all (' + inst.readyCount + ')'), 'evolveAllInstinctsFromDock', '', 'is-primary-info', L('Превратить все готовые инстинкты в постоянные навыки SKILL.md в 1 клик', 'Promote all ready instincts into permanent SKILL.md skills in 1 click'));
         } else {
           primaryBtn = gdMakeActionBtn(L('Обновить', 'Refresh'), 'runGuardAudit', 'instincts', '', L('Обновить список накопленных инстинктов', 'Refresh learned project instincts'));
         }
@@ -527,13 +539,18 @@
         }
       } else {
         const e = buckets.env;
+        const envFailed = Boolean(e.doctorError || e.error);
         const docFixBusy = (typeof _gdDoctorFixBusyAction === 'string') ? _gdDoctorFixBusyAction : '';
         const docFixStatus = (typeof _gdDoctorFixStatus !== 'undefined' && _gdDoctorFixStatus && _gdDoctorFixStatus.text)
           ? _gdDoctorFixStatus
           : null;
-        tone = e.severity;
-        title = L('Среда · Доктор ' + e.doctorScore + '/100 · GATES: ' + e.gatesUnmetCount + ' · Долг: ' + e.debtNoTriggerCount, 'Env · Doctor ' + e.doctorScore + '/100 · GATES: ' + e.gatesUnmetCount + ' · Debt: ' + e.debtNoTriggerCount);
-        if (e.doctorCount > 0) {
+        tone = envFailed ? (e.severity === 'err' ? 'err' : 'warn') : e.severity;
+        title = envFailed
+          ? L('Среда · Ошибка проверки Health-Doctor', 'Env · Health-Doctor check failed')
+          : L('Среда · Доктор ' + e.doctorScore + '/100 · GATES: ' + e.gatesUnmetCount + ' · Долг: ' + e.debtNoTriggerCount, 'Env · Doctor ' + e.doctorScore + '/100 · GATES: ' + e.gatesUnmetCount + ' · Debt: ' + e.debtNoTriggerCount);
+        if (envFailed) {
+          primaryBtn = gdMakeActionBtn(L('Проверить', 'Check'), 'runGuardAudit', 'env', '', L('Перепроверить Health-Doctor, GATES.md и техдолг', 'Recheck Health-Doctor, GATES.md, and tech debt'));
+        } else if (e.doctorCount > 0) {
           primaryBtn = docFixBusy
             ? gdMakeActionBtn(L('Чиним…', 'Fixing…'), 'runHealthDoctorFixFromDock', 'fix_all', 'is-primary-err is-busy', L('Идёт авто-исправление Health-Doctor', 'Health-Doctor auto-fix in progress'), '', true)
             : gdMakeActionBtn(L('Починить всё', 'Fix all'), 'runHealthDoctorFixFromDock', 'fix_all', 'is-primary-err', L('Автоматически исправить найденные проблемы среды (Health-Doctor)', 'Auto-fix runtime environment issues (Health-Doctor)'));
@@ -715,6 +732,7 @@
     async function runGuardAudit(scope) {
       if (_gdAuditBusy) return;
       const epoch = typeof _gdResetEpoch === 'number' ? _gdResetEpoch : 0;
+      if (typeof invalidateInFlightTelemetryPoll === 'function') invalidateInFlightTelemetryPoll();
       if (typeof _gdPulseReqSeq === 'number') _gdPulseReqSeq += 1;
       const targetScope = (typeof scope === 'string' && scope.trim()) ? scope.trim().toLowerCase() : 'all';
       closeAllGuardMenus();
@@ -736,6 +754,8 @@
           const statusSuffix = res && res.status ? (' (HTTP ' + res.status + ')') : '';
           throw new Error((data && data.error) || (L('Ошибка комплексной проверки', 'Guard audit failed') + statusSuffix));
         }
+        if (typeof invalidateInFlightTelemetryPoll === 'function') invalidateInFlightTelemetryPoll();
+        if (typeof _gdPulseReqSeq === 'number') _gdPulseReqSeq += 1;
         if (data.sentinel && typeof renderSentinelStatus === 'function') {
           if (lastPayloadCache) lastPayloadCache.sentinel = data.sentinel;
           renderSentinelStatus(data.sentinel, currentState);
@@ -800,7 +820,14 @@
     }
 
     async function evolveAllInstinctsFromDock() {
+      if (typeof _gdEvolveBusy !== 'undefined' && _gdEvolveBusy) return;
       const epoch = typeof _gdResetEpoch === 'number' ? _gdResetEpoch : 0;
+      if (typeof _gdEvolveBusy !== 'undefined') _gdEvolveBusy = true;
+      if (typeof invalidateInFlightTelemetryPoll === 'function') invalidateInFlightTelemetryPoll();
+      if (typeof _gdPulseReqSeq === 'number') _gdPulseReqSeq += 1;
+      if (typeof _gdActiveTab === 'object' && _gdActiveTab && _gdActiveTab.full === 'instincts' && typeof renderGuardDrawer === 'function') {
+        renderGuardDrawer('full');
+      }
       try {
         flashStatus(L('Создаём навыки из готовых инстинктов…', 'Promoting ready instincts to skills…'));
         const res = await panelFetch('/api/instincts/evolve-all', {
@@ -815,6 +842,8 @@
           const statusSuffix = res && res.status ? (' (HTTP ' + res.status + ')') : '';
           throw new Error((data && data.error) || (L('Ошибка создания навыков', 'Evolution failed') + statusSuffix));
         }
+        if (typeof invalidateInFlightTelemetryPoll === 'function') invalidateInFlightTelemetryPoll();
+        if (typeof _gdPulseReqSeq === 'number') _gdPulseReqSeq += 1;
         if (data.items && typeof renderProjectInstinctsList === 'function') {
           renderProjectInstinctsList(data.items);
         }
@@ -830,6 +859,13 @@
       } catch (err) {
         if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
         flashStatus((err && err.message) || L('Не удалось создать навыки из инстинктов', 'Failed to promote ready instincts'));
+      } finally {
+        if (typeof _gdResetEpoch !== 'number' || epoch === _gdResetEpoch) {
+          if (typeof _gdEvolveBusy !== 'undefined') _gdEvolveBusy = false;
+          if (typeof _gdActiveTab === 'object' && _gdActiveTab && _gdActiveTab.full === 'instincts' && typeof renderGuardDrawer === 'function') {
+            renderGuardDrawer('full');
+          }
+        }
       }
     }
 
