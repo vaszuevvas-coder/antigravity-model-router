@@ -32,17 +32,17 @@ export function loadUxMatrix(customPath = MATRIX_PATH) {
 }
 
 const RU_UX_DOMAIN_SUPPLEMENTS = [
-  [/(?:финтех|финанс|банк|кошел|платеж|крипт|трейд)/i, ['fintech', 'finance', 'banking', 'crypto', 'dashboard']],
-  [/(?:аналит|дашборд|метрик|телеметр|график|диаграмм|отчет|отчёт|консол|админ|панел)/i, ['analytics', 'dashboard', 'chart', 'admin', 'console', 'operate']],
-  [/(?:магазин|маркет|товар|корзин|каталог|коммерц|оплат|заказ)/i, ['ecommerce', 'store', 'shop', 'product', 'checkout']],
-  [/(?:медиц|клиник|здоров|врач|пациент|аптек)/i, ['healthcare', 'medical', 'clinic', 'wellness']],
-  [/(?:образован|курс|обучен|школ|урок|студент)/i, ['education', 'learning', 'course', 'edtech']],
-  [/(?:портфолио|галере|витрин|шоукейс|креатив|студи|агентств)/i, ['portfolio', 'gallery', 'showcase', 'agency', 'experience']],
-  [/(?:лендинг|промо|маркетинг|стартап|геро|онбординг|главн)/i, ['landing', 'marketing', 'hero', 'saas', 'persuade']],
-  [/(?:документ|блог|стать|справк|руковод|вики|база\s+знан)/i, ['docs', 'article', 'blog', 'manual', 'read']],
-  [/(?:недвиж|аренд|бронир|отел|путешест)/i, ['real estate', 'booking', 'travel', 'property']],
-  [/(?:чат|мессендж|ии|нейросет|ассистент|бот)/i, ['ai', 'chat', 'assistant', 'copilot']],
-  [/(?:игр|гейм|лобби|инвентар)/i, ['game', 'gaming', 'hud']],
+  [/(?<![а-яё])(?:финтех|финанс|банк|кошел|платеж|крипт|трейд)/i, ['fintech', 'finance', 'banking', 'crypto', 'dashboard']],
+  [/(?<![а-яё])(?:аналит|дашборд|метрик|телеметр|график|диаграмм|отчет|отчёт|консол|админ|панел)/i, ['analytics', 'dashboard', 'chart', 'admin', 'console', 'operate']],
+  [/(?<![а-яё])(?:магазин|маркет(?!инг|олог)|товар|корзин|каталог|коммерц|оплат|заказ)/i, ['ecommerce', 'store', 'shop', 'product', 'checkout']],
+  [/(?<![а-яё])(?:медиц|клиник|здоров|врач|пациент|аптек)/i, ['healthcare', 'medical', 'clinic', 'wellness']],
+  [/(?<![а-яё])(?:образован|курс|обучен|школ|урок|студент)/i, ['education', 'learning', 'course', 'edtech']],
+  [/(?<![а-яё])(?:портфолио|галере|витрин|шоукейс|креатив|студи|агентств)/i, ['portfolio', 'gallery', 'showcase', 'agency', 'experience']],
+  [/(?<![а-яё])(?:лендинг|промо|маркетинг|стартап|геро|онбординг|главн)/i, ['landing', 'marketing', 'hero', 'saas', 'persuade']],
+  [/(?<![а-яё])(?:документ|блог|стать|справк|руковод|вики|база\s+знан)/i, ['docs', 'article', 'blog', 'manual', 'read']],
+  [/(?<![а-яё])(?:недвиж|аренд|бронир|отел|путешест)/i, ['real estate', 'booking', 'travel', 'property']],
+  [/(?<![а-яё])(?:чат|мессендж|ии(?![а-яё])|нейросет|ассистент|бот(?:[ауые]|ом|ов|ам|ах|ами)?(?![а-яё]))/i, ['ai', 'chat', 'assistant', 'copilot']],
+  [/(?<![а-яё])(?:игр|гейм|лобби|инвентар)/i, ['game', 'gaming', 'hud']],
 ];
 
 function expandBilingualUxQuery(rawText = '') {
@@ -173,16 +173,28 @@ function writeDealHistory(historyPath = '', _history = { palettes: [], typograph
 
 function pickTop(items = [], tokens = [], queryLower = '', limit = 3, recentKeys = [], keyFn = null) {
   if (!Array.isArray(items) || items.length === 0) return [];
-  const recentSet = new Set(Array.isArray(recentKeys) ? recentKeys : []);
+  const recentRank = new Map();
+  if (Array.isArray(recentKeys)) {
+    for (let i = 0; i < recentKeys.length; i++) {
+      const k = String(recentKeys[i] ?? '');
+      if (k) recentRank.set(k, i);
+    }
+  }
   const applyHistoryOrder = (list) => {
-    if (recentSet.size === 0 || typeof keyFn !== 'function') return list;
+    if (recentRank.size === 0 || typeof keyFn !== 'function') return list;
     const fresh = [];
     const used = [];
-    for (const item of list) {
-      if (recentSet.has(String(keyFn(item) || ''))) used.push(item);
-      else fresh.push(item);
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      const key = String(keyFn(item) || '');
+      if (recentRank.has(key)) {
+        used.push({ item, recency: recentRank.get(key), rank: i });
+      } else {
+        fresh.push(item);
+      }
     }
-    return [...fresh, ...used];
+    used.sort((a, b) => a.recency - b.recency || a.rank - b.rank);
+    return [...fresh, ...used.map((u) => u.item)];
   };
   if (tokens.length === 0 && !queryLower) return applyHistoryOrder(items).slice(0, limit);
   const scored = items
@@ -313,10 +325,14 @@ export function formatUxBrief(res = {}) {
 export function initDesignMd(targetDir = process.cwd(), rawOpts = {}) {
   const { domain = 'App UI', mode = '', stack = '', historyPath = '', overwrite = false } =
     rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
-  const cleanDir =
-    typeof targetDir === 'string' && targetDir.trim().length > 0 && !targetDir.includes('\0')
-      ? targetDir.trim()
-      : process.cwd();
+  if (typeof targetDir !== 'string' || targetDir.trim().length === 0 || targetDir.includes('\0')) {
+    return {
+      ok: false,
+      error: 'invalid_target_dir',
+      reason: 'targetDir must be a non-empty path string without NUL bytes',
+    };
+  }
+  const cleanDir = targetDir.trim();
   const dirAbs = path.resolve(cleanDir);
   const outPath = path.join(dirAbs, 'DESIGN.md');
   if (fs.existsSync(outPath) && !overwrite) {
@@ -399,6 +415,10 @@ if (isMain) {
   if (initRequested) {
     if (!initDir) {
       console.error(JSON.stringify({ ok: false, error: 'missing_init_dir', message: '--init-design-md requires a target directory path' }));
+      process.exit(1);
+    }
+    if (initDir.includes('\0')) {
+      console.error(JSON.stringify({ ok: false, error: 'invalid_target_dir', message: '--init-design-md target directory must not contain NUL bytes' }));
       process.exit(1);
     }
     const initRes = initDesignMd(initDir, { domain: domain || 'App UI', mode, stack, historyPath, overwrite });
