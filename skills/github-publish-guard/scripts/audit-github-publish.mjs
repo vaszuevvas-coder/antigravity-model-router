@@ -665,10 +665,11 @@ export function scanTextForSecrets(text, relPath) {
 /**
  * Validates relative Markdown links in README.md / CHANGELOG.md exist on disk.
  */
-export function checkMarkdownLinks(text, relPath, rootDir) {
+export function checkMarkdownLinks(text, relPath, rootDir, opts = {}) {
   const findings = [];
   const absRoot = path.resolve(rootDir);
   const baseDir = path.dirname(path.join(absRoot, relPath));
+  const pathExists = typeof opts?.pathExists === 'function' ? opts.pathExists : null;
   const lines = stripBom(text).split(/\r?\n/);
   let fenceChar = '';
   let fenceLen = 0;
@@ -724,7 +725,8 @@ export function checkMarkdownLinks(text, relPath, rootDir) {
       const escapesRepo = relFromRoot === '..'
         || relFromRoot.startsWith(`..${path.sep}`)
         || path.isAbsolute(relFromRoot);
-      if (escapesRepo || !fs.existsSync(absTarget)) {
+      const targetExists = !escapesRepo && (pathExists ? pathExists(toPosix(relFromRoot)) : fs.existsSync(absTarget));
+      if (escapesRepo || !targetExists) {
         findings.push({
           severity: 'warn',
           category: 'docs',
@@ -741,17 +743,112 @@ export function checkMarkdownLinks(text, relPath, rootDir) {
   return findings;
 }
 
+function formatReadError(err) {
+  const stderr = err?.stderr ? String(err.stderr).trim() : '';
+  if (stderr) return stderr;
+  return err?.message || String(err);
+}
+
+function parseGitLsFilesEntry(stdout = '') {
+  const lines = String(stdout || '').split(/\r?\n/).filter(Boolean);
+  const entries = [];
+  for (const ln of lines) {
+    const metaPart = ln.split('\t')[0] || '';
+    const parts = metaPart.trim().split(/\s+/);
+    const mode = parts[0] || '';
+    const oid = parts[1] || '';
+    const stage = parts[2] || '';
+    if (mode && /^[0-9a-f]{40,64}$/i.test(oid)) {
+      entries.push({ mode, oid, stage });
+    }
+  }
+  return entries.find((e) => e.stage === '0') || entries[0] || null;
+}
+
+function safeReadGitIndexTextFile(gitCwd, repoRelPrefix, relPath) {
+  const cleanRel = toPosix(relPath).replace(/^\.\//, '');
+  const indexSpec = repoRelPrefix ? `${repoRelPrefix}/${cleanRel}` : cleanRel;
+  const lsRes = runCmdSafe('git', ['--literal-pathspecs', 'ls-files', '-s', '--', indexSpec], gitCwd);
+  if (!lsRes.ok) {
+    return { exists: true, ok: false, text: '', error: lsRes.stderr || 'Failed to inspect Git index entry' };
+  }
+  if (!lsRes.stdout) {
+    return { exists: false, ok: false, text: '', error: '' };
+  }
+  const entry = parseGitLsFilesEntry(lsRes.stdout);
+  if (!entry) {
+    return { exists: true, ok: false, text: '', error: 'Malformed Git index entry' };
+  }
+  if (entry.mode !== '100644' && entry.mode !== '100755') {
+    return { exists: true, ok: false, text: '', error: 'Path is not a regular file in Git index' };
+  }
+  try {
+    const buf = execFileSync('git', ['cat-file', 'blob', entry.oid], {
+      cwd: gitCwd,
+      maxBuffer: MAX_TEXT_SCAN_BYTES + 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 8000,
+      windowsHide: true,
+    });
+    return { exists: true, ok: true, text: stripBom(buf.toString('utf8')), error: '' };
+  } catch (err) {
+    return { exists: true, ok: false, text: '', error: formatReadError(err) };
+  }
+}
+
+function createGitIndexContext(absRoot, gitCwd, repoRelPrefix) {
+  const canonicalRoot = realpathSafe(absRoot);
+  const idxRes = runCmdSafe('git', ['ls-files', '-z'], canonicalRoot, 8000, { trim: false });
+  let indexFiles = null;
+  let pathExists = null;
+  if (idxRes.ok) {
+    indexFiles = new Set(idxRes.stdout.split('\0').filter(Boolean).map(toPosix));
+    const indexDirs = new Set();
+    for (const fileRel of indexFiles) {
+      let dir = path.posix.dirname(fileRel);
+      while (dir && dir !== '.' && !indexDirs.has(dir)) {
+        indexDirs.add(dir);
+        dir = path.posix.dirname(dir);
+      }
+    }
+    pathExists = (relPosix) => {
+      const clean = toPosix(relPosix).replace(/^\.\//, '').replace(/\/+$/, '');
+      if (!clean || clean === '.') return true;
+      return indexFiles.has(clean) || indexDirs.has(clean);
+    };
+  }
+  return {
+    readTextFile: (relPath) => safeReadGitIndexTextFile(gitCwd, repoRelPrefix, relPath),
+    indexFiles,
+    pathExists,
+  };
+}
+
 /**
  * Checks template hygiene for Antigravity plugin router-state.json when present.
  */
-function checkRouterStateTemplate(rootDir) {
+function checkRouterStateTemplate(rootDir, opts = {}) {
   const findings = [];
-  const pluginPath = path.join(rootDir, 'plugin.json');
-  const statePath = path.join(rootDir, 'router-state.json');
-  if (!fs.existsSync(pluginPath) || !fs.existsSync(statePath)) return findings;
+  const readTextFile = typeof opts?.readTextFile === 'function'
+    ? opts.readTextFile
+    : (relPath) => safeReadRegularTextFile(path.join(rootDir, relPath));
+  const pluginRead = readTextFile('plugin.json');
+  const stateRead = readTextFile('router-state.json');
+  if (!pluginRead.exists || !stateRead.exists) return findings;
+  if (!stateRead.ok) {
+    findings.push({
+      severity: 'error',
+      category: 'metadata',
+      ruleId: 'unreadable_file',
+      file: 'router-state.json',
+      line: 1,
+      message: `Cannot read router-state.json: ${stateRead.error}`,
+    });
+    return findings;
+  }
 
   try {
-    const state = JSON.parse(stripBom(fs.readFileSync(statePath, 'utf8')));
+    const state = JSON.parse(stateRead.text);
     if (state.hardwareProfiled === true) {
       findings.push({
         severity: 'error',
@@ -829,7 +926,7 @@ function safeReadRegularTextFile(absPath) {
 /**
  * Verifies version parity, docs counts, release manifests, and Markdown links.
  */
-export function checkVersionAndDocsParity(rootDir) {
+export function checkVersionAndDocsParity(rootDir, opts = {}) {
   const findings = [];
   const meta = {
     packageVersion: null,
@@ -838,12 +935,13 @@ export function checkVersionAndDocsParity(rootDir) {
     testsCount: 0,
   };
 
-  const pkgPath = path.join(rootDir, 'package.json');
-  const pluginPath = path.join(rootDir, 'plugin.json');
-  const readmePath = path.join(rootDir, 'README.md');
-  const bannerPath = path.join(rootDir, 'assets', 'banner.svg');
+  const readTextFile = typeof opts?.readTextFile === 'function'
+    ? opts.readTextFile
+    : (relPath) => safeReadRegularTextFile(path.join(rootDir, relPath));
+  const indexFiles = opts?.indexFiles instanceof Set ? opts.indexFiles : null;
+  const linkOpts = typeof opts?.pathExists === 'function' ? { pathExists: opts.pathExists } : {};
 
-  const pkgRead = safeReadRegularTextFile(pkgPath);
+  const pkgRead = readTextFile('package.json');
   if (pkgRead.exists) {
     if (!pkgRead.ok) {
       findings.push({
@@ -871,7 +969,7 @@ export function checkVersionAndDocsParity(rootDir) {
     }
   }
 
-  const pluginRead = safeReadRegularTextFile(pluginPath);
+  const pluginRead = readTextFile('plugin.json');
   if (pluginRead.exists) {
     if (!pluginRead.ok) {
       findings.push({
@@ -912,26 +1010,38 @@ export function checkVersionAndDocsParity(rootDir) {
     });
   }
 
-  // Count actual skills and test suites if directories exist
-  const skillsDir = path.join(rootDir, 'skills');
-  if (fs.existsSync(skillsDir)) {
-    try {
-      meta.skillsCount = fs.readdirSync(skillsDir, { withFileTypes: true })
-        .filter((d) => d.isDirectory() && fs.existsSync(path.join(skillsDir, d.name, 'SKILL.md')))
-        .length;
-    } catch {}
+  // Count actual skills and test suites (from Git index when stagedOnly, else working tree)
+  if (indexFiles) {
+    const skillNames = new Set();
+    let testCount = 0;
+    for (const fileRel of indexFiles) {
+      const skillMatch = /^skills\/([^/]+)\/SKILL\.md$/.exec(fileRel);
+      if (skillMatch) skillNames.add(skillMatch[1]);
+      if (/^tests\/[^/]+\.test\.[cm]?[jt]sx?$/.test(fileRel)) testCount += 1;
+    }
+    meta.skillsCount = skillNames.size;
+    meta.testsCount = testCount;
+  } else {
+    const skillsDir = path.join(rootDir, 'skills');
+    if (fs.existsSync(skillsDir)) {
+      try {
+        meta.skillsCount = fs.readdirSync(skillsDir, { withFileTypes: true })
+          .filter((d) => d.isDirectory() && fs.existsSync(path.join(skillsDir, d.name, 'SKILL.md')))
+          .length;
+      } catch {}
+    }
+
+    const testsDir = path.join(rootDir, 'tests');
+    if (fs.existsSync(testsDir)) {
+      try {
+        meta.testsCount = fs.readdirSync(testsDir, { withFileTypes: true })
+          .filter((d) => d.isFile() && /\.test\.[cm]?[jt]sx?$/.test(d.name))
+          .length;
+      } catch {}
+    }
   }
 
-  const testsDir = path.join(rootDir, 'tests');
-  if (fs.existsSync(testsDir)) {
-    try {
-      meta.testsCount = fs.readdirSync(testsDir, { withFileTypes: true })
-        .filter((d) => d.isFile() && /\.test\.[cm]?[jt]sx?$/.test(d.name))
-        .length;
-    } catch {}
-  }
-
-  const readmeRead = safeReadRegularTextFile(readmePath);
+  const readmeRead = readTextFile('README.md');
   if (readmeRead.exists && !readmeRead.ok) {
     findings.push({
       severity: 'warn',
@@ -943,7 +1053,7 @@ export function checkVersionAndDocsParity(rootDir) {
     });
   } else if (readmeRead.ok) {
     const readme = readmeRead.text;
-    findings.push(...checkMarkdownLinks(readme, 'README.md', rootDir));
+    findings.push(...checkMarkdownLinks(readme, 'README.md', rootDir, linkOpts));
 
     if (canonicalVersion) {
       const firstH1 = findFirstMarkdownH1(readme);
@@ -1011,8 +1121,7 @@ export function checkVersionAndDocsParity(rootDir) {
   }
 
   for (const chRel of ['CHANGELOG.md', 'CHANGELOG.ru.md']) {
-    const absCh = path.join(rootDir, chRel);
-    const chRead = safeReadRegularTextFile(absCh);
+    const chRead = readTextFile(chRel);
     if (!chRead.exists) continue;
     if (!chRead.ok) {
       findings.push({
@@ -1026,7 +1135,7 @@ export function checkVersionAndDocsParity(rootDir) {
       continue;
     }
     const changelog = chRead.text;
-    findings.push(...checkMarkdownLinks(changelog, chRel, rootDir));
+    findings.push(...checkMarkdownLinks(changelog, chRel, rootDir, linkOpts));
     if (canonicalVersion) {
       const escaped = escapeRegExp(canonicalVersion);
       const cleanChangelog = stripMarkdownFencedBlocks(changelog);
@@ -1045,7 +1154,7 @@ export function checkVersionAndDocsParity(rootDir) {
   }
 
   if (canonicalVersion) {
-    const bannerRead = safeReadRegularTextFile(bannerPath);
+    const bannerRead = readTextFile('assets/banner.svg');
     if (bannerRead.exists && !bannerRead.ok) {
       findings.push({
         severity: 'warn',
@@ -1072,8 +1181,7 @@ export function checkVersionAndDocsParity(rootDir) {
   }
 
   for (const mfRel of ['release-manifest.json', 'releases/release-manifest.json']) {
-    const mfPath = path.join(rootDir, mfRel);
-    const mfRead = safeReadRegularTextFile(mfPath);
+    const mfRead = readTextFile(mfRel);
     if (!mfRead.exists) continue;
     if (!mfRead.ok) {
       findings.push({
@@ -1399,29 +1507,68 @@ export function auditGithubPublish({
   const gitCwd = gitTopLevel || absRoot;
   for (const relPath of files) {
     let fileSize = 0;
+    let stagedBlobOid = '';
     const indexSpec = repoRelPrefix ? `${repoRelPrefix}/${relPath}` : relPath;
     if (stagedOnly && isGit) {
       const lsRes = runCmdSafe('git', ['--literal-pathspecs', 'ls-files', '-s', '--', indexSpec], gitCwd);
-      if (!lsRes.ok || !lsRes.stdout) continue;
-      const mode = lsRes.stdout.split(/\s+/)[0];
-      if (mode !== '100644' && mode !== '100755') continue; // skip submodules/symlinks
-      const szRes = runCmdSafe('git', ['cat-file', '-s', `:${indexSpec}`], gitCwd);
-      if (!szRes.ok) continue;
+      if (!lsRes.ok || !lsRes.stdout) {
+        allFindings.push({
+          severity: 'error',
+          category: 'privacy',
+          ruleId: 'unreadable_file',
+          file: relPath,
+          line: 1,
+          message: `Cannot inspect staged Git index entry for ${relPath}: ${lsRes.stderr || 'missing index entry'}`,
+        });
+        continue;
+      }
+      const entry = parseGitLsFilesEntry(lsRes.stdout);
+      if (!entry) {
+        allFindings.push({
+          severity: 'error',
+          category: 'privacy',
+          ruleId: 'unreadable_file',
+          file: relPath,
+          line: 1,
+          message: `Cannot parse staged Git index entry for ${relPath}`,
+        });
+        continue;
+      }
+      if (entry.mode !== '100644' && entry.mode !== '100755') continue; // skip submodules/symlinks
+      stagedBlobOid = entry.oid;
+      const szRes = runCmdSafe('git', ['cat-file', '-s', stagedBlobOid], gitCwd);
       fileSize = Number(szRes.stdout);
-      if (!Number.isFinite(fileSize)) continue;
+      if (!szRes.ok || !Number.isFinite(fileSize)) {
+        allFindings.push({
+          severity: 'error',
+          category: 'privacy',
+          ruleId: 'unreadable_file',
+          file: relPath,
+          line: 1,
+          message: `Cannot read staged blob size for ${relPath}: ${szRes.stderr || 'invalid blob size'}`,
+        });
+        continue;
+      }
     } else {
       const absPath = path.join(absRoot, relPath);
-      if (!fs.existsSync(absPath)) continue;
       let stat;
       try {
         stat = fs.lstatSync(absPath);
-      } catch {
+      } catch (err) {
+        if (err?.code === 'ENOENT') continue;
+        allFindings.push({
+          severity: 'error',
+          category: 'privacy',
+          ruleId: 'unreadable_file',
+          file: relPath,
+          line: 1,
+          message: `Cannot stat ${relPath} for privacy/secret scan: ${formatReadError(err)}`,
+        });
         continue;
       }
       if (!stat.isFile()) continue;
       fileSize = stat.size;
     }
-    scannedFiles += 1;
 
     const base = path.basename(relPath);
     const ext = path.extname(relPath).toLowerCase();
@@ -1480,11 +1627,14 @@ export function auditGithubPublish({
     }
 
     // Gate 1: Text content scan for fingerprints & secrets
-    if (BINARY_EXTS.has(ext) || fileSize > MAX_TEXT_SCAN_BYTES) continue;
+    if (BINARY_EXTS.has(ext) || fileSize > MAX_TEXT_SCAN_BYTES) {
+      scannedFiles += 1;
+      continue;
+    }
     let text = '';
     try {
       const buf = stagedOnly && isGit
-        ? execFileSync('git', ['show', `:${indexSpec}`], {
+        ? execFileSync('git', ['cat-file', 'blob', stagedBlobOid], {
             cwd: gitCwd,
             maxBuffer: MAX_TEXT_SCAN_BYTES + 1024 * 1024,
             stdio: ['ignore', 'pipe', 'pipe'],
@@ -1492,9 +1642,18 @@ export function auditGithubPublish({
             windowsHide: true,
           })
         : fs.readFileSync(path.join(absRoot, relPath));
+      scannedFiles += 1;
       if (buf.includes(0)) continue; // skip binary content
       text = buf.toString('utf8');
-    } catch {
+    } catch (err) {
+      allFindings.push({
+        severity: 'error',
+        category: 'privacy',
+        ruleId: 'unreadable_file',
+        file: relPath,
+        line: 1,
+        message: `Cannot read ${relPath} for privacy/secret scan: ${formatReadError(err)}`,
+      });
       continue;
     }
 
@@ -1507,12 +1666,25 @@ export function auditGithubPublish({
     allFindings.push(...scanTextForSecrets(text, relPath));
   }
 
-  // Gate 1b: Antigravity plugin template hygiene
-  allFindings.push(...checkRouterStateTemplate(absRoot));
+  let meta = {
+    packageVersion: null,
+    pluginVersion: null,
+    skillsCount: 0,
+    testsCount: 0,
+  };
+  if (!stagedOnly || isGit) {
+    const gateOpts = stagedOnly && isGit
+      ? createGitIndexContext(absRoot, gitCwd, repoRelPrefix)
+      : {};
 
-  // Gate 3: Metadata & documentation parity
-  const { findings: docsFindings, meta } = checkVersionAndDocsParity(absRoot);
-  allFindings.push(...docsFindings);
+    // Gate 1b: Antigravity plugin template hygiene
+    allFindings.push(...checkRouterStateTemplate(absRoot, gateOpts));
+
+    // Gate 3: Metadata & documentation parity
+    const parity = checkVersionAndDocsParity(absRoot, gateOpts);
+    allFindings.push(...parity.findings);
+    meta = parity.meta;
+  }
 
   // Optional Gate 3b: Remote GitHub sync
   let remoteInfo = null;

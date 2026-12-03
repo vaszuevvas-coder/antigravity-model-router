@@ -173,18 +173,18 @@ function inferMediaExt(rawUrl = '', contentType = '', mediaType = 'images') {
 }
 
 function matchesRequestedWikimediaLicense(itemLicense = '', requestedLicense = '') {
-  const reqTokens = String(requestedLicense || '')
-    .toLowerCase()
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (reqTokens.length === 0) return true;
   const lic = String(itemLicense || '').toLowerCase().trim();
   if (!lic || lic === 'cc') return false;
   if (/\b(?:gfdl|fair\s*use|non-?free|copyrighted|all\s*rights\s*reserved)\b/i.test(lic)) {
     return false;
   }
+  const reqTokens = String(requestedLicense || '')
+    .toLowerCase()
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
   if (/\bcc[\s-]*by\b/i.test(lic)) {
+    if (reqTokens.length === 0) return true;
     const hasSa = /(?:^|[\s-])sa\b/i.test(lic);
     const hasNc = /(?:^|[\s-])nc\b/i.test(lic);
     const hasNd = /(?:^|[\s-])nd\b/i.test(lic);
@@ -195,6 +195,7 @@ function matchesRequestedWikimediaLicense(itemLicense = '', requestedLicense = '
     return reqTokens.includes(parts.join('-'));
   }
   if (/(?:cc0|cc-zero|public\s*domain|no\s*restrictions|\bpd\b|pd-)/i.test(lic)) {
+    if (reqTokens.length === 0) return true;
     return reqTokens.includes('cc0') || reqTokens.includes('pdm');
   }
   return false;
