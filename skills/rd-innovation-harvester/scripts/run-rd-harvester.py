@@ -102,21 +102,39 @@ def normalize_repo_areas(raw_areas):
 def normalize_tracks(raw_tracks, track_count):
     if isinstance(raw_tracks, list) and raw_tracks:
         normalized = []
+        used_ids = set()
         for idx, item in enumerate(raw_tracks):
-            if isinstance(item, dict) and item.get("id"):
+            if isinstance(item, dict) and item.get("id") is not None and str(item.get("id")).strip():
+                base_id = str(item["id"]).strip()
+                track_id = base_id
+                if track_id in used_ids:
+                    track_id = f"{base_id}_{idx + 1}"
+                    extra = 2
+                    while track_id in used_ids:
+                        track_id = f"{base_id}_{idx + 1}_{extra}"
+                        extra += 1
+                used_ids.add(track_id)
                 normalized.append(
                     {
-                        "id": str(item["id"]),
-                        "title": str(item.get("title") or item["id"]),
-                        "research_focus": str(item.get("research_focus") or item.get("title") or item["id"]),
+                        "id": track_id,
+                        "title": str(item.get("title") or track_id),
+                        "research_focus": str(item.get("research_focus") or item.get("title") or track_id),
                         "repo_areas": normalize_repo_areas(item.get("repo_areas")),
                     }
                 )
             elif isinstance(item, str) and item.strip():
                 slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", item.strip()).strip("_") or f"track_{idx + 1}"
+                track_id = slug
+                if track_id in used_ids:
+                    track_id = f"{slug}_{idx + 1}"
+                    extra = 2
+                    while track_id in used_ids:
+                        track_id = f"{slug}_{idx + 1}_{extra}"
+                        extra += 1
+                used_ids.add(track_id)
                 normalized.append(
                     {
-                        "id": slug,
+                        "id": track_id,
                         "title": item.strip(),
                         "research_focus": item.strip(),
                         "repo_areas": ["core/", "sidecars/panel/", "skills/"],
@@ -125,6 +143,37 @@ def normalize_tracks(raw_tracks, track_count):
         if normalized:
             return normalized[: max(1, track_count)]
     return DEFAULT_TRACKS[: max(1, track_count)]
+
+
+def deduplicate_wave1_ideas(wave1_results, tracks=None):
+    all_ideas = []
+    seen_ids = set()
+    for track_idx, w_res in enumerate(wave1_results or []):
+        if not isinstance(w_res, dict) or not isinstance(w_res.get("ideas"), list):
+            continue
+        raw_track = w_res.get("track")
+        if isinstance(raw_track, str) and raw_track.strip():
+            track_prefix = raw_track.strip()
+        elif isinstance(tracks, list) and track_idx < len(tracks) and isinstance(tracks[track_idx], dict):
+            track_prefix = str(tracks[track_idx].get("id") or f"track_{track_idx + 1}").strip() or f"track_{track_idx + 1}"
+        else:
+            track_prefix = f"track_{track_idx + 1}"
+        for idea_idx, item in enumerate(w_res["ideas"]):
+            if not isinstance(item, dict):
+                continue
+            idea = dict(item)
+            raw_id = idea.get("id")
+            base_id = raw_id.strip() if isinstance(raw_id, str) and raw_id.strip() else f"{track_prefix}-{idea_idx + 1}"
+            unique_id = base_id
+            if unique_id in seen_ids:
+                suffix = 2
+                while f"{base_id}_{suffix}" in seen_ids:
+                    suffix += 1
+                unique_id = f"{base_id}_{suffix}"
+            seen_ids.add(unique_id)
+            idea["id"] = unique_id
+            all_ideas.append(idea)
+    return all_ideas
 
 
 def read_text_utf8(path_obj, max_chars=24000):
@@ -265,6 +314,23 @@ def write_progressive_report(output_path, md_text):
     return str(output_path)
 
 
+def resolve_report_paths(target_dir, checkpoint_dir, date_slug, ts_slug, explicit_output_path=None):
+    reports_dir = Path(target_dir) / "docs" / "rd-reports"
+    if explicit_output_path and str(explicit_output_path).strip():
+        final_path = Path(str(explicit_output_path).strip())
+    else:
+        base_path = reports_dir / f"{date_slug}-rd-innovations.md"
+        if not base_path.exists():
+            final_path = base_path
+        else:
+            cand = reports_dir / f"{date_slug}-rd-innovations-{ts_slug}.md"
+            if cand.exists():
+                cand = reports_dir / f"{date_slug}-rd-innovations-{ts_slug}-{uuid.uuid4().hex[:6]}.md"
+            final_path = cand
+    draft_path = Path(checkpoint_dir) / "draft-report.md"
+    return str(final_path), str(draft_path)
+
+
 def safe_int(val, default=0):
     try:
         if val is None or isinstance(val, bool):
@@ -292,6 +358,69 @@ def parse_agent_dict(res):
     return None
 
 
+def validate_agent_output(data, schema):
+    """Validate parsed agent dict against schema required keys and field types."""
+    if not isinstance(data, dict):
+        return False, f"Expected object, got {type(data).__name__}"
+    if not isinstance(schema, dict):
+        return True, ""
+
+    def _matches_type(val, expected_type):
+        if expected_type == "object":
+            return isinstance(val, dict)
+        if expected_type == "array":
+            return isinstance(val, list)
+        if expected_type == "string":
+            return isinstance(val, str)
+        if expected_type == "integer":
+            return isinstance(val, int) and not isinstance(val, bool)
+        if expected_type == "number":
+            return isinstance(val, (int, float)) and not isinstance(val, bool)
+        if expected_type == "boolean":
+            return isinstance(val, bool)
+        return True
+
+    def _check_object(obj, obj_schema, path):
+        required = obj_schema.get("required")
+        if isinstance(required, list):
+            for req_key in required:
+                if req_key not in obj:
+                    return False, f"Missing required field '{path}.{req_key}'"
+        props = obj_schema.get("properties")
+        if isinstance(props, dict):
+            for key, prop_schema in props.items():
+                if key not in obj or not isinstance(prop_schema, dict):
+                    continue
+                val = obj[key]
+                expected_type = prop_schema.get("type")
+                if expected_type and not _matches_type(val, expected_type):
+                    return False, f"Field '{path}.{key}' expected {expected_type}, got {type(val).__name__}"
+                if expected_type == "string":
+                    min_len = prop_schema.get("minLength")
+                    if isinstance(min_len, int) and len(val.strip()) < min_len:
+                        return False, f"Field '{path}.{key}' must not be empty"
+                    if key == "markdown" and isinstance(required, list) and "markdown" in required and not val.strip():
+                        return False, f"Field '{path}.{key}' must not be empty"
+                elif expected_type == "array":
+                    item_schema = prop_schema.get("items")
+                    if isinstance(item_schema, dict):
+                        item_type = item_schema.get("type")
+                        if item_type:
+                            for idx, elem in enumerate(val):
+                                if not _matches_type(elem, item_type):
+                                    return (
+                                        False,
+                                        f"Field '{path}.{key}[{idx}]' expected {item_type}, got {type(elem).__name__}",
+                                    )
+                elif expected_type == "object":
+                    ok, err = _check_object(val, prop_schema, f"{path}.{key}")
+                    if not ok:
+                        return False, err
+        return True, ""
+
+    return _check_object(data, schema, "$")
+
+
 async def safe_run_agent(prompt, schema, role, model="inherit", fallback=None):
     last_err = None
     for attempt in range(2):
@@ -315,9 +444,14 @@ async def safe_run_agent(prompt, schema, role, model="inherit", fallback=None):
             )
             parsed = parse_agent_dict(res)
             if isinstance(parsed, dict):
-                return parsed
-            last_err = ValueError(f"Non-dict agent output ({type(res).__name__})")
-            log(f"Warning: agent '{role}' attempt {attempt + 1} returned non-dict ({type(res).__name__})")
+                valid, schema_err = validate_agent_output(parsed, schema)
+                if valid:
+                    return parsed
+                last_err = ValueError(f"Schema validation failed: {schema_err}")
+                log(f"Warning: agent '{role}' attempt {attempt + 1} failed schema validation: {schema_err}")
+            else:
+                last_err = ValueError(f"Non-dict agent output ({type(res).__name__})")
+                log(f"Warning: agent '{role}' attempt {attempt + 1} returned non-dict ({type(res).__name__})")
         except Exception as exc:
             last_err = exc
             log(f"Warning: agent '{role}' attempt {attempt + 1} failed: {exc}")
@@ -489,7 +623,7 @@ REPORT_SCHEMA = {
     "type": "object",
     "required": ["markdown", "top_highlights"],
     "properties": {
-        "markdown": {"type": "string"},
+        "markdown": {"type": "string", "minLength": 1},
         "top_highlights": {"type": "array", "items": {"type": "string"}},
     },
 }
@@ -510,20 +644,25 @@ date_slug = now_utc.strftime("%Y-%m-%d")
 ts_slug = now_utc.strftime("%Y%m%d-%H%M%S")
 
 manifest = collect_repo_manifest(target_dir)
-default_output = str(Path(target_dir) / "docs" / "rd-reports" / f"{date_slug}-rd-innovations.md")
-output_path = str(args.get("output_path") or default_output)
 default_ckpt_dir = str(Path.home() / ".cache" / "rd-harvester" / f"{manifest['repo_name']}-{ts_slug}")
 checkpoint_dir = str(args.get("checkpoint_dir") or default_ckpt_dir)
+output_path, draft_report_path = resolve_report_paths(
+    target_dir,
+    checkpoint_dir,
+    date_slug,
+    ts_slug,
+    explicit_output_path=args.get("output_path"),
+)
 
 save_checkpoint(checkpoint_dir, "phase0_manifest", manifest)
 log(
     f"R&D Harvester started | repo={manifest['name']} v{manifest['version']} | "
     f"depth={depth} | tracks={len(tracks)} | focus={focus_text or 'all'}"
 )
-log(f"Checkpoints: {checkpoint_dir} | Report target: {output_path}")
+log(f"Checkpoints: {checkpoint_dir} | Draft: {draft_report_path} | Report target: {output_path}")
 
 write_progressive_report(
-    output_path,
+    draft_report_path,
     f"# R&D-отчёт (черновик в процессе генерации)\n\n"
     f"- Дата: {date_slug}\n"
     f"- Режим: `{depth}`\n"
@@ -640,16 +779,13 @@ wave1_results = await parallel(
     ),
 )
 
-all_ideas = []
-for w_res in wave1_results:
-    if isinstance(w_res, dict) and isinstance(w_res.get("ideas"), list):
-        all_ideas.extend(item for item in w_res["ideas"] if isinstance(item, dict))
+all_ideas = deduplicate_wave1_ideas(wave1_results, tracks)
 
 save_checkpoint(checkpoint_dir, "phase2_wave1", {"tracks": wave1_results, "total_ideas": len(all_ideas)})
 log(f"Phase 2 complete: collected {len(all_ideas)} raw ideas across {len(tracks)} tracks")
 
 write_progressive_report(
-    output_path,
+    draft_report_path,
     f"# R&D-отчёт (черновик после Фазы 2)\n\n"
     f"- Собрано первичных идей: **{len(all_ideas)}**\n"
     f"- Треки: {', '.join(t['id'] for t in tracks)}\n\n"
@@ -697,7 +833,10 @@ Return JSON matching schema via `finish`."""
         ),
     )
     save_checkpoint(checkpoint_dir, "phase3_wave2", wave2_results)
-    log(f"Phase 3 complete: deepened {sum(len(r.get('deepened_ideas') or []) for r in wave2_results if isinstance(r, dict))} ideas")
+    log(
+        f"Phase 3 complete: deepened "
+        f"{sum(len(r['deepened_ideas']) for r in wave2_results if isinstance(r, dict) and isinstance(r.get('deepened_ideas'), list))} ideas"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -734,15 +873,36 @@ Return JSON via `finish`."""
 
 def partition_reality_check_ideas(all_ideas, reality_results, double_critique=True):
     """Fail-closed partitioning of Phase 4A RealityCheck verdicts."""
+    def _is_non_goal_conflict(val):
+        return (val is True) or (isinstance(val, str) and val.strip().lower() == "true")
+
+    def _normalize_verdict(val):
+        return val.strip().lower() if isinstance(val, str) else ""
+
+    def _is_blocking_verdict(item):
+        return _normalize_verdict(item.get("verdict")) not in ("keep", "merge") or _is_non_goal_conflict(item.get("non_goal_conflict"))
+
     verdict_map = {}
     failed_chunks = 0
     for rr in reality_results or []:
         if not isinstance(rr, dict) or rr.get("_failed"):
             failed_chunks += 1
             continue
-        for v in rr.get("verdicts") or []:
-            if isinstance(v, dict) and v.get("id"):
-                verdict_map[v["id"]] = v
+        verdicts = rr.get("verdicts")
+        if not isinstance(verdicts, list):
+            failed_chunks += 1
+            continue
+        for v in verdicts:
+            if not isinstance(v, dict):
+                continue
+            raw_vid = v.get("id")
+            if not isinstance(raw_vid, str) or not raw_vid.strip():
+                continue
+            vid = raw_vid.strip()
+            existing = verdict_map.get(vid)
+            # Fail-closed precedence: never let a later verdict overwrite an earlier reject/invalid/conflict verdict
+            if existing is None or (not _is_blocking_verdict(existing) and _is_blocking_verdict(v)):
+                verdict_map[vid] = v
 
     surviving_ideas = []
     pre_rejected = []
@@ -750,15 +910,14 @@ def partition_reality_check_ideas(all_ideas, reality_results, double_critique=Tr
     for idea in all_ideas or []:
         if not isinstance(idea, dict):
             continue
-        iid = idea.get("id")
-        v = verdict_map.get(iid)
-        if v and (v.get("verdict") == "reject" or v.get("non_goal_conflict")):
-            pre_rejected.append({
-                "id": iid,
-                "title": idea.get("title", ""),
-                "reason": v.get("evidence", "Rejected in Reality Check"),
-            })
-        elif v is None:
+        raw_iid = idea.get("id")
+        if isinstance(raw_iid, str) and raw_iid.strip():
+            iid = raw_iid.strip()
+            v = verdict_map.get(iid)
+        else:
+            iid = raw_iid
+            v = None
+        if v is None:
             unverified_ids.append(iid)
             if not double_critique:
                 pre_rejected.append({
@@ -771,11 +930,35 @@ def partition_reality_check_ideas(all_ideas, reality_results, double_critique=Tr
                 enriched = dict(idea)
                 enriched["reality_check_failed"] = True
                 surviving_ideas.append(enriched)
-        else:
+            continue
+
+        norm_verdict = _normalize_verdict(v.get("verdict"))
+        has_conflict = _is_non_goal_conflict(v.get("non_goal_conflict"))
+        if norm_verdict == "reject" or has_conflict:
+            pre_rejected.append({
+                "id": iid,
+                "title": idea.get("title", ""),
+                "reason": v.get("evidence") or "Rejected in Reality Check",
+            })
+        elif norm_verdict in ("keep", "merge"):
             enriched = dict(idea)
-            enriched["reality_check"] = v
+            normalized_v = dict(v)
+            normalized_v["verdict"] = norm_verdict
+            normalized_v["non_goal_conflict"] = False
+            enriched["reality_check"] = normalized_v
             enriched["reality_check_failed"] = False
             surviving_ideas.append(enriched)
+        else:
+            unverified_ids.append(iid)
+            pre_rejected.append({
+                "id": iid,
+                "title": idea.get("title", ""),
+                "reason": (
+                    f"Invalid RealityCheck verdict ({v.get('verdict')!r}): "
+                    f"{v.get('evidence') or 'fail-closed rejection'}"
+                ),
+                "reality_check_failed": True,
+            })
 
     return surviving_ideas, pre_rejected, {
         "failed_chunks": failed_chunks,
@@ -875,13 +1058,13 @@ else:
                 "impact": "Medium",
                 "effort": it.get("effort", "M"),
                 "risk": "Medium",
-                "target_files": it.get("target_files") or [],
+                "target_files": it.get("target_files") if isinstance(it.get("target_files"), list) else [],
                 "pain_solved": it.get("problem", ""),
-                "existing_analog_check": (it.get("reality_check") or {}).get("existing_overlap", "Checked"),
+                "existing_analog_check": (it.get("reality_check") or {}).get("existing_overlap", "Checked") if isinstance(it.get("reality_check"), dict) else "Checked",
                 "hidden_cost": "Requires verification during implementation",
                 "counter_argument": "Needs full double-critique pass in balanced/deep mode",
                 "verification_plan": "Run targeted unit tests + node install.js",
-                "sources": it.get("sources") or [],
+                "sources": it.get("sources") if isinstance(it.get("sources"), list) else [],
             }
             for it in surviving_ideas
         ],
@@ -948,24 +1131,26 @@ Required Markdown structure:
 
 Return JSON with `markdown` (full Russian Markdown document) and `top_highlights` (3-5 concise bullets) via `finish`."""
 
+fallback_report_md = (
+    f"# R&D-отчёт ({date_slug})\n\n"
+    f"Синтез завершился с fallback. Принятых идей: {len(critique_bundle['accepted'])}.\n\n"
+    f"```json\n{json.dumps(critique_bundle['accepted'], ensure_ascii=False, indent=2)}\n```\n"
+)
+
 final_res = await safe_run_agent(
     report_prompt,
     schema=REPORT_SCHEMA,
     role="Synthesize R&D Report",
     model="inherit",
     fallback={
-        "markdown": (
-            f"# R&D-отчёт ({date_slug})\n\n"
-            f"Синтез завершился с fallback. Принятых идей: {len(critique_bundle['accepted'])}.\n\n"
-            f"```json\n{json.dumps(critique_bundle['accepted'], ensure_ascii=False, indent=2)}\n```\n"
-        ),
+        "markdown": fallback_report_md,
         "top_highlights": [f"Принято идей: {len(critique_bundle['accepted'])}"],
     },
 )
 
 final_md = str((final_res.get("markdown") if isinstance(final_res, dict) else "") or "").strip()
 if not final_md:
-    final_md = json.dumps(critique_bundle, ensure_ascii=False, indent=2)
+    final_md = fallback_report_md.strip()
 
 raw_highlights = final_res.get("top_highlights") if isinstance(final_res, dict) else []
 top_highlights = list(raw_highlights) if isinstance(raw_highlights, list) else []
