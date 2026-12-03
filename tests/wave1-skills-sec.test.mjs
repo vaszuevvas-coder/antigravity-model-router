@@ -13,16 +13,6 @@ import {
 import {
   gradeOutputsAgainstAssertions,
 } from '../skills/skill-architect/scripts/eval-skill-benchmark.mjs';
-import {
-  buildExtraArchetypeMarkup,
-} from '../skills/programmatic-video-studio/scripts/lib/scene-archetypes.mjs';
-import {
-  generateMotionScaffoldHtml,
-} from '../skills/programmatic-video-studio/scripts/motion-rig-kit.mjs';
-import {
-  compileStoryboardToTargets,
-  createSampleStoryboard,
-} from '../skills/programmatic-video-studio/scripts/director-storyboard.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -160,86 +150,6 @@ describe('Wave 1 Skills & Scripts Security Regressions (HIGH-10..HIGH-13)', () =
       } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
       }
-    });
-  });
-
-  describe('HIGH-12: programmatic-video-studio XSS & double-escaping fixes', () => {
-    it('escapes brollSrc in hybrid-broll-overlay to prevent attribute breakout XSS', () => {
-      const xssPayload = 'clip.mp4" onerror="alert(1)" data-x="';
-      const markup = buildExtraArchetypeMarkup('hybrid-broll-overlay', {
-        title: 'Demo',
-        brollSrc: xssPayload,
-      });
-      assert.ok(!markup.includes('onerror="alert(1)"'), 'Raw XSS attribute must not appear in markup');
-      assert.ok(
-        markup.includes('src="clip.mp4&quot; onerror=&quot;alert(1)&quot; data-x=&quot;"'),
-        'brollSrc must be HTML-escaped in src attribute',
-      );
-
-      const { html: scaffoldHtml } = generateMotionScaffoldHtml({
-        archetype: 'hybrid-broll-overlay',
-        title: 'Demo',
-        brollSrc: xssPayload,
-      });
-      assert.ok(!scaffoldHtml.includes('onerror="alert(1)"'), 'Scaffold HTML must escape brollSrc');
-    });
-
-    it('does not double-escape title in bento-grid CTA fallback when title contains & or "', () => {
-      const { html } = generateMotionScaffoldHtml({
-        archetype: 'bento-grid',
-        title: 'Fast & "Smart" Router',
-        metrics: [{ label: 'Latency', value: '12ms' }],
-        ctaLabel: '',
-        showCursor: true,
-      });
-      assert.ok(html.includes('<span>Fast &amp; &quot;Smart&quot; Router</span>'), 'Title fallback CTA should be escaped once');
-      assert.ok(!html.includes('&amp;amp;'), 'Title fallback CTA must not be double-escaped (&amp;amp;)');
-      assert.ok(!html.includes('&amp;quot;'), 'Title fallback CTA must not be double-escaped (&amp;quot;)');
-
-      const { html: htmlNoMetrics } = generateMotionScaffoldHtml({
-        archetype: 'bento-grid',
-        title: 'A & B',
-        ctaLabel: '',
-        showCursor: true,
-      });
-      assert.ok(htmlNoMetrics.includes('<span>A &amp; B</span>'));
-      assert.ok(!htmlNoMetrics.includes('&amp;amp;'));
-    });
-
-    it('does not double-escape broll.src in director-storyboard for hybrid-broll-overlay and live-ui-capture', () => {
-      const sb = createSampleStoryboard('product-demo');
-      const customBeats = [
-        {
-          id: 'beat-1',
-          archetype: 'hybrid-broll-overlay',
-          title: 'Hero & "Clip"',
-          visualMetaphor: 'cinematic broll',
-          durationSec: 3,
-          broll: { src: 'https://cdn.example.com/clip.mp4?a=1&b=2"x' },
-        },
-        {
-          id: 'beat-2',
-          archetype: 'live-ui-capture',
-          title: 'Capture',
-          visualMetaphor: 'live ui walkthrough',
-          durationSec: 3,
-          broll: { src: 'https://cdn.example.com/ui.mp4?k=1&v=2' },
-        },
-      ];
-      sb.scenes = customBeats;
-      sb.beats = customBeats;
-      const compiled = compileStoryboardToTargets(sb, { formats: ['16:9'], strict: false });
-      assert.equal(compiled.ok, true, `Expected compileStoryboardToTargets ok, validation: ${JSON.stringify(compiled.validation)}`);
-      const html = compiled.targets['16:9'].html;
-      assert.ok(
-        html.includes('src="https://cdn.example.com/clip.mp4?a=1&amp;b=2&quot;x"'),
-        'hybrid-broll-overlay broll.src should be single-escaped',
-      );
-      assert.ok(
-        html.includes('src="https://cdn.example.com/ui.mp4?k=1&amp;v=2"'),
-        'live-ui-capture broll.src should be single-escaped',
-      );
-      assert.ok(!html.includes('&amp;amp;'), 'Compiled storyboard HTML must not contain double-escaped &amp;amp;');
     });
   });
 

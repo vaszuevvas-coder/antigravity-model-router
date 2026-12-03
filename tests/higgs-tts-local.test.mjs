@@ -16,7 +16,6 @@ import {
   synthesizeSingleTakeRussianMonologue,
   synthesizeStudioRussianVoiceover,
 } from '../scripts/lib/gemini-media-engine.mjs';
-import { synthesizeAllShowcaseVoices } from '../scripts/showcase-8m-audio.mjs';
 
 registerSuiteLifecycle(test);
 
@@ -220,7 +219,7 @@ test('synthesizeHiggsRussianVoiceover caches segments on disk and rejects traver
   }
 });
 
-test('gemini-media-engine and showcase-8m-audio route to local Higgs Audio v3 and gracefully fall back when down', async () => {
+test('gemini-media-engine routes to local Higgs Audio v3 and gracefully falls back when down', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'higgs-routing-'));
   const wavBytes = makeTestPcm16Wav(2.4);
   try {
@@ -255,27 +254,7 @@ test('gemini-media-engine and showcase-8m-audio route to local Higgs Audio v3 an
     assert.equal(mono.length, 2);
     assert.equal(mono.every((m) => m.singleTake === true && m.engine === 'higgs-audio-v3'), true);
     assert.ok(mono[0].words.length >= 1 && mono[1].words.length >= 1);
-
-    const showcase = await synthesizeAllShowcaseVoices(path.join(tmpDir, 'showcase'), {
-      apiKey: null,
-      enableLocalHiggs: true,
-      fetchImpl: mockHiggsFetch,
-      scenes: segs,
-    });
-    assert.equal(showcase.engine, 'higgs-audio-v3');
-    assert.equal(showcase.segments.length, 2);
-    assert.equal(speechHits, 5);
-
-    // Explicit provider: "higgs" must throw if server returns 500 instead of silently falling back
-    await assert.rejects(
-      synthesizeAllShowcaseVoices(path.join(tmpDir, 'strict'), {
-        provider: 'higgs',
-        enableLocalHiggs: true,
-        scenes: segs,
-        fetchImpl: async () => new Response('boom', { status: 500 }),
-      }),
-      /Higgs TTS request failed \(500\)/
-    );
+    assert.equal(speechHits, 3);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

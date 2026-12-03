@@ -12,11 +12,6 @@ import {
   scanTextForFingerprints,
 } from '../skills/github-publish-guard/scripts/audit-github-publish.mjs';
 import { sliceSourceCode } from '../skills/program-slicer-ocd/scripts/slice-variable.mjs';
-import {
-  captureHtmlTimelineSnapshots,
-  lintVideoCompositionContent,
-} from '../skills/programmatic-video-studio/scripts/lint-video-composition.mjs';
-import { resolveCueAudioAsset } from '../skills/programmatic-video-studio/scripts/compose-video-sfx.mjs';
 import { auditAllSkills, auditSkill } from '../skills/skill-architect/scripts/audit-skill.mjs';
 import {
   aggregateEvalIteration,
@@ -165,67 +160,6 @@ test('AUD-164..168: slice-variable handles null/neg maxLines, O(N) scope, strict
   await assert.rejects(
     () => execFileAsync(process.execPath, [script, tmpFile, 'a', '--output']),
     (err) => err.code === 1
-  );
-});
-
-test('AUD-303..306 & AUD-402..403: video lint comment/regex scanner, <header>, snapshot errors, CLI cwd, and SFX collisions/render fail', async () => {
-  // AUD-305: // /* in comment and // inside string / protocol-relative URL
-  const htmlCode = [
-    '<script>',
-    '// note /* not a block comment',
-    'const url = "//cdn.example.com/lib.js";',
-    'const x = Math.random();',
-    '</script>',
-  ].join('\n');
-  const lintRes = lintVideoCompositionContent(htmlCode, 'comp.html');
-  assert.ok(lintRes.findings.some((f) => f.ruleId === 'nondeterministic-random'));
-
-  // AUD-303 & AUD-304: <header> preserved and failing/missing browser exe or empty snapshots handled
-  const vidDir = mkTmp('w3f2-vid-');
-  const vidHtml = path.join(vidDir, 'index.html');
-  fs.writeFileSync(vidHtml, '<body><header>Top</header></body>', 'utf8');
-  const skippedRes = captureHtmlTimelineSnapshots(vidHtml, { timestampsSec: [0, -1, 0], outDir: vidDir, browserExe: '' });
-  assert.equal(skippedRes.ok, true);
-  assert.equal(skippedRes.skipped, true);
-  assert.equal(skippedRes.reason, 'no_headless_browser');
-  assert.deepEqual(skippedRes.snapshots, []);
-  const failRes = captureHtmlTimelineSnapshots(vidHtml, {
-    timestampsSec: [0],
-    outDir: vidDir,
-    browserExe: path.join(vidDir, 'missing-browser-exe.exe'),
-  });
-  assert.equal(failRes.ok, false);
-  assert.equal(failRes.skipped, false);
-  assert.ok(Array.isArray(failRes.errors) && failRes.errors.length > 0);
-  const rawVidHtml = fs.readFileSync(vidHtml, 'utf8');
-  assert.equal(rawVidHtml.includes('<header>Top</header>'), true);
-  assert.equal(/<head(?:\s[^>]*)?>/i.test(rawVidHtml), false, '<header> must not match <head> injection regex');
-
-  // AUD-306: CLI --snapshot without explicit target runs against cwd
-  const lintScript = path.resolve('skills/programmatic-video-studio/scripts/lint-video-composition.mjs');
-  const cliDir = mkTmp('w3f2-vidcli-');
-  fs.writeFileSync(path.join(cliDir, 'index.html'), '<div data-composition-id="demo"></div>', 'utf8');
-  const { stdout } = await execFileAsync(process.execPath, [lintScript, '--snapshot', '0', '--json'], { cwd: cliDir });
-  const parsedLint = JSON.parse(stdout);
-  assert.ok(parsedLint.snapshots);
-
-  // AUD-402: non-ASCII labels and same timestamp with different kinds do not collide
-  const sfxDir = mkTmp('w3f2-sfx-');
-  const c1 = resolveCueAudioAsset({ label: 'клик', kind: 'click', timeSec: 1.0 }, { outDir: sfxDir, preferEarshot: false, seed: 1 });
-  const c2 = resolveCueAudioAsset({ label: 'удар', kind: 'hit', timeSec: 1.0 }, { outDir: sfxDir, preferEarshot: false, seed: 2 });
-  assert.notEqual(c1.filePath, c2.filePath);
-  assert.ok(fs.existsSync(c1.filePath) && fs.existsSync(c2.filePath));
-
-  // AUD-403: --cues --render with 0 cues or failing ffmpeg exits 1 and ok:false
-  const sfxScript = path.resolve('skills/programmatic-video-studio/scripts/compose-video-sfx.mjs');
-  const emptyComp = path.join(sfxDir, 'empty.html');
-  fs.writeFileSync(emptyComp, '<div>no audio cues</div>', 'utf8');
-  await assert.rejects(
-    () => execFileAsync(process.execPath, [sfxScript, '--cues', emptyComp, '--render', 'out.mp4', '--json', '--out-dir', sfxDir]),
-    (err) => {
-      const payload = JSON.parse(err.stdout || '{}');
-      return err.code === 1 && payload.ok === false && payload.error === 'no_cues_to_render';
-    }
   );
 });
 

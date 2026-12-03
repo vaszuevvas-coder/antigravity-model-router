@@ -26,7 +26,7 @@ test('Wave 4 P1-1: loadEffectiveModelCatalog(null) & buildFfmpegAlphaMergeArgs(n
   assert.ok(ffmpegArgs.includes('yuva420p'));
 });
 
-test('Wave 4 P1-2: tool-pruner lexical fallback covers all 16 skills & excludes single-file rename from ast-codemod-refactor', () => {
+test('Wave 4 P1-2: tool-pruner lexical fallback covers all 11 core skills & excludes single-file rename from ast-codemod-refactor', () => {
   const baseState = { uiLanguage: 'ru', subscriptionTier: 'ultra', skillModes: {} };
 
   const singleFileRu = classifyTaskAndPruneTools(
@@ -51,8 +51,8 @@ test('Wave 4 P1-2: tool-pruner lexical fallback covers all 16 skills & excludes 
   const cases = [
     ['cli-anything-harness', 'Сделай --json CLI-обёртку для Blender и OBS вместо GUI'],
     ['cli-anything-harness', 'Build a scriptable --json CLI harness wrapping GIMP and LibreOffice'],
-    ['rd-innovation-harvester', 'Проведи R&D исследование новых SOTA-практик и сгенерируй отчёт улучшений roadmap'],
-    ['rd-innovation-harvester', 'Run the rd-innovation-harvester to scout SOTA upgrades'],
+    ['github-publish-guard', 'Проверь утечки секретов и путей перед пушем на GitHub'],
+    ['playwright-cli', 'Напиши playwright e2e тест с сетевыми моками'],
     ['context-fork', 'Сожми контекст промпта для экономии токенов'],
     ['ui-ux-design-system', 'Audit and polish UI/UX design tokens and anti-clone styling'],
   ];

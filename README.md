@@ -1,42 +1,35 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="The Tunnel v4.12.2 — 3D AI Autopilot &amp; Coprocessor for Google Antigravity" width="100%" />
+  <img src="assets/banner.svg" alt="The Tunnel v4.12.2 — Engineering Cockpit &amp; Advisory Model Router for Google Antigravity" width="100%" />
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/release-v4.12.2-2dd4bf?style=flat-square&labelColor=121316" alt="Release v4.12.2" />
   <img src="https://img.shields.io/badge/node-%3E%3D22_ESM_(0_deps)-38b2ac?style=flat-square&labelColor=121316" alt="Node 22 ESM Zero Dependencies" />
-  <img src="https://img.shields.io/badge/guardrails-59_active-e5e7eb?style=flat-square&labelColor=121316" alt="59 Guardrails" />
-  <img src="https://img.shields.io/badge/skills-16_built--in-d48c57?style=flat-square&labelColor=121316" alt="16 Built-in Skills" />
-  <img src="https://img.shields.io/badge/tests-109_suites-2dd4bf?style=flat-square&labelColor=121316" alt="109 Test Suites" />
+  <img src="https://img.shields.io/badge/skills-11_core-d48c57?style=flat-square&labelColor=121316" alt="11 Core Skills" />
+  <img src="https://img.shields.io/badge/tests-175_suites-2dd4bf?style=flat-square&labelColor=121316" alt="175 Automated Test Suites" />
   <img src="https://img.shields.io/badge/UI-EN_%2F_RU-3b82f6?style=flat-square&labelColor=121316" alt="Bilingual EN and RU" />
 </p>
 
-# The Tunnel `v4.12.2` — 3D AI Autopilot & Model Router
+# The Tunnel `v4.12.2` — Local Engineering Cockpit for Google Antigravity
 
-> **Zero-dependency (`Node.js >=22` ESM) engineering cockpit for Google Antigravity:** 3D model routing (`Breadth × Depth × Risk`), Interactive Project Map (`WebGL2`), modular In-RAM MCP (`4–32 GB`), multi-core CPU coprocessor, optional local Ollama GPU (`0` cloud tokens), and **59 active guardrails**.
-
----
-
-## 🎬 30-Second Interactive Demo (`EN` + `«RU»` · Sound & FX)
-
-<p align="center">
-  <a href="docs/media/the-tunnel-demo-v4.mp4">
-    <img src="docs/media/hero-showcase.gif" alt="The Tunnel v4 — 30-second live extension showcase (EN + RU)" width="100%" />
-  </a>
-  <br/>
-  <sub>
-    <b>Watch full 30s 1080p HD Video with Sound &amp; FX:</b>
-    <a href="https://github.com/vaszuevvas-coder/antigravity-model-router/raw/main/docs/media/the-tunnel-demo-v4.mp4">Download / Stream MP4 (The Tunnel v4)</a> ·
-    <a href="docs/media/the-tunnel-demo-v4.mp4">Repo MP4</a> ·
-    <a href="docs/demo/index.html">Interactive Web Player (Web Audio SFX &amp; Lens Switcher)</a>
-  </sub>
-</p>
+> **Zero-dependency (`Node.js >=22` ESM) local engineering layer for Google Antigravity:** sub-millisecond **In-RAM MCP context slicing**, **Shadow Worktree & Turn Time-Machine**, **WebGL2 Interactive Project Map**, and **advisory 3D model routing** (`Breadth × Depth × Risk`).
 
 ---
 
-## 🗺️ Interactive Project Map (`?view=graph` · Live Engine Capture)
+## Core Engineering Pillars
 
-Explore real architecture, transitive impact waves, dependency cycles, and AST symbol call graphs — directly from your workspace in RAM, scaling smoothly to **25,000 nodes** via **Barnes-Hut `O(N log N)` + WebGL2 Instanced Rendering**.
+### 1. In-RAM MCP Context Engine (`core/ram/`)
+- Keeps your active workspace hot in memory (adaptive `4–32 GB` budget) to answer `ram_search`, `ram_slice`, `ram_graph_query`, `ram_batch_query`, and `ram_context_pack` in `<1 ms` with zero disk I/O or subprocess spawn overhead.
+- Combines **BM25F + Trigram** lexical search, **AST symbol slicing & 1-hop call graphs**, **LongCodeZip** knapsack folding, and a multi-core **CPU worker pool** (`node:worker_threads`) for zero-VRAM `<15 ms` cross-reranking and log compression.
+- Optional **local Ollama GPU copilot** (`gemma4:12b` + `qwen3-embedding:0.6b` Int8 MRL-512) offloads large log distillation and semantic code search at `0` cloud tokens.
+
+### 2. Shadow Worktree & Turn Time-Machine (`core/shadow-guard.mjs`, `core/shadow-worktree.mjs`)
+- **Turn-bound atomic rollback:** tracks modified files per agent turn so broken refactors can be reverted cleanly in one click.
+- **Detached git sandboxes:** isolates risky multi-file experiments and parallel work inside dedicated git worktrees without touching your primary working copy.
+- **Post-edit safety net:** runs syntax checks, contract/blast-radius checks, LSP diagnostics, `.agentignore` + secret redaction (`core/security-guard.mjs`), and SQLite episodic memory (`core/knowledge-hub.mjs`).
+
+### 3. WebGL2 Interactive Project Map (`?view=graph`)
+Explore real module dependencies, transitive impact waves, dependency cycles, and AST symbol call graphs directly from RAM — scaling smoothly to **25,000 nodes** via **Barnes-Hut `O(N log N)` + WebGL2 Instanced Rendering**.
 
 <p align="center">
   <img src="docs/media/demo-project-map.gif" alt="Live Interactive Project Map — Folders, Files, Blast & Diff, Hotspots, Cycles & AST Symbols" width="100%" />
@@ -46,24 +39,42 @@ Explore real architecture, transitive impact waves, dependency cycles, and AST s
 | :---: | :---: |
 | <img src="docs/media/project-map-blast.png" alt="Project Map Blast & Diff Lens and Context Cart" width="100%" /> | <img src="docs/media/project-map-symbols.png" alt="Project Map AST Symbol Call Graph" width="100%" /> |
 
-- **5 Engineering Lenses:** **Architecture** (hybrid layer columns & cloud hulls), **Blast & Diff** (1–3 hop impact wave + live `git diff`), **Cycles** (`Tarjan SCC` + orphan detector), **Hotspots** (Git churn × coupling), and **Path A→B** (`Shift+click` shortest chain).
-- **Rich Hover Tooltips & Smart Context Prompts:** `750/500 ms` hover cards plus 1-click **Context Cart** (`@file:` token budget) that automatically attaches connected modules, folder files, and detected risks when sending to chat or Smart Composer.
-- **Zero-Friction Navigation & Export:** Instant **Folders → Files → AST Symbols** drill-down, Edge Bundling, interactive Minimap, local GPU semantic search, and 1-click **Mermaid (`MMD`) / PNG** export.
+- **5 Engineering Lenses:** **Architecture** (layer columns & cluster hulls), **Blast & Diff** (1–3 hop impact wave + live `git diff`), **Cycles** (`Tarjan SCC` + orphan detection), **Hotspots** (Git churn × coupling), and **Path A→B** (`Shift+click` shortest chain).
+- **Context Cart & Drill-Down:** Folders → Files → AST Symbols drill-down, interactive Minimap, 1-click `@file:` context cart with token budget, and **Mermaid (`MMD`) / PNG** export.
 
 ---
 
-## 🎛️ 7-Tab Swiss Monochrome Cockpit & Smart Composer 2.0 (`EN / RU`)
+## Advisory 3D Model Routing & Sidecar Cockpit (`EN / RU`)
+
+### 3D Task Triage (`Breadth × Depth × Risk`)
+| Task Grade | Recommended Power | Advisory Rationale |
+| :--- | :--- | :--- |
+| **`S / M` Routine** | `Hydrogen · Medium` | Direct `1–3` file edits with minimal planner overhead |
+| **`L` Multi-File** | `Orchestrator (Neon · High)` | Broad multi-file work with planner-worker coordination and explicit `decisionWhy` trace |
+| **`XL` / Critical-Blast** | `Neon · High/XHigh` or `Carbon · High` | Dense (`>=450L`), fragile, security-sensitive, or cross-subsystem changes |
+
+> Includes **1-line `decisionWhy` explanations** (combining 3D scope, Bayesian file fragility, quota burn-rate pacer, and circuit breaker status), **AGY 2.35+ Split-Turn Model-Switch Handoff**, and **Implicit Cache prefix stability**.
 
 <p align="center">
-  <img src="docs/media/cockpit-showcase.png" alt="The Tunnel v4.12.2 — 7-Tab Swiss Monochrome Control Panel (Live Capture)" width="100%" />
+  <img src="docs/media/cockpit-showcase.png" alt="The Tunnel v4.12.2 — Sidecar Control Panel (Live Capture)" width="100%" />
 </p>
 
-- **7-Tab Modular Cockpit & Lite Mode:** Dedicated tabs (`cockpit / behavior / economy / hardware / bugs / memory / settings`), adaptive UI scaling (`90%–130%`), live `EN ↔ RU` switching, built-in **What's New** changelog modal, and safe 1-click **GitHub Plugin Updater**.
-- **Smart Composer 2.0:** Fast `@file:`, `@symbol:`, `@git:diff`, and `@error:last` chips, Ghost Text autocomplete, local Ollama Vision screenshot audit (`/api/composer/vision`), optional voice dictation, and `0-token` pre-commit checks.
-- **5-Contour Hybrid Guard Dock & Health-Doctor:** Real-time pulse for **Background Sentinel**, **AgentShield**, **Instincts**, **Fragile Files**, and **Runtime Health-Doctor** (1-click stale lock/worktree cleanup, RAM warm, Ollama recovery) + rotating **NDJSON Debug Logger**.
+- **Bilingual Sidecar Control Panel (`EN ↔ RU`):** Modular tabs (`cockpit / behavior / economy / hardware / bugs / memory / settings`), Lite Mode, adaptive scaling (`90%–130%`), and built-in GitHub plugin updater.
+- **Smart Composer:** `@file:`, `@symbol:`, `@git:diff`, and `@error:last` context chips, optional local Ollama Vision screenshot audit, voice dictation, and `0-token` pre-commit verification.
+- **Guard Dock & Health-Doctor:** Real-time status for background sentinel checks, security audits, learned instincts, fragile files, stale lock/worktree cleanup, and rotating NDJSON debug logs.
 
 <details>
-<summary><b>▶ View Live Sidecar Panel Walkthrough Animation (Smart Composer, Tabs &amp; EN↔RU Switch)</b></summary>
+<summary><b>▶ View 30-Second Demo &amp; Panel Walkthrough</b></summary>
+<p align="center">
+  <a href="docs/media/the-tunnel-demo-v4.mp4">
+    <img src="docs/media/hero-showcase.gif" alt="The Tunnel v4 — 30-second live extension showcase (EN + RU)" width="100%" />
+  </a>
+  <br/>
+  <sub>
+    <a href="docs/media/the-tunnel-demo-v4.mp4">Repo MP4</a> ·
+    <a href="docs/demo/index.html">Interactive Web Player</a>
+  </sub>
+</p>
 <p align="center">
   <img src="docs/media/demo-cockpit.gif" alt="Live Sidecar Control Panel Walkthrough (780px Working Width)" width="780" />
 </p>
@@ -71,42 +82,26 @@ Explore real architecture, transitive impact waves, dependency cycles, and AST s
 
 ---
 
-## ⚡ 3D Task Tensor & Local Coprocessor Stack
+## 11 Built-in Core Skills (`skills/`)
 
-### 3D Routing (`Breadth × Depth × Risk`) + Gemini 4 Smart-Synergy
-| Task Grade | Recommended Power | How The Tunnel Optimizes It |
-| :--- | :--- | :--- |
-| **`S / M` Routine** | `Hydrogen · Medium` | Direct `1–3` file edits, zero planner overhead, fast `1M` context execution |
-| **`L` Multi-File** | `Orchestrator (Neon · High)` | **Smart-Synergy** (`-24%` quota vs standalone heavy models), **Auto-Spec** (`thinking \| chat`), **Grill-Me Frontier** |
-| **`XL` / Critical-Blast** | `Carbon · High` + **Adaptive Swarm** | Isolated git worktrees (`workspace: "share"`), auto-attached `@verifier`, **QuotaPacer v2** (`5h` rolling window) & failover |
+The core distribution ships **11 built-in skills** focused strictly on software engineering, debugging, auditing, and browser/CLI automation:
 
-> Supports **AGY 2.35+ Split-Turn Model-Switch Handoff**, **Bayesian v2** file fragility tracking (`14d` half-life), and **Implicit Cache Warmth** (`>=4096t` static prefix stability).
+`model-router` · `context-fork` · `deep-stress-auditor` · `ast-codemod-refactor` · `program-slicer-ocd` · `delta-bug-minimizer` · `skill-architect` · `github-publish-guard` · `ui-ux-design-system` · `playwright-cli` · `cli-anything-harness`
 
-### Zero-Token Local Acceleration (`RAM + CPU + Optional GPU`)
-| Coprocessor | Engine & Modules | What It Delivers |
-| :--- | :--- | :--- |
-| **In-RAM MCP (`4–32 GB`)** | `core/ram/ram-{search,slicer,graph-queries,context-packs}.mjs` | Sub-millisecond `ram_slice`, `BM25F + Trigram`, `LongCodeZip` AST Knapsack, `RepoGraph` & **Graphify v2** |
-| **CPU Worker Pool** | `core/cpu-worker-pool.mjs`, `core/cpu-reranker.mjs`, `core/obs-masker.mjs` | Zero-VRAM `<15 ms` RU↔EN Cross-Reranker, `Drain3` + `Headroom` JSON crusher, `TOON` (`-35%` tokens), `Myers` delta, `Mutation Guard` |
-| **Local Ollama GPU** | `core/local-gpu-engine.mjs`, `core/gpu/gpu-vram-runtime.mjs` | `i8bin-v2` Int8 MRL-512 semantic index (`qwen3-embedding`), `gemma4:12b` 0-token log distill, Vision audit, post-edit critic & 1-click Ollama installer |
+*(Specialized media/domain packs such as video rendering, VJ shaders, game systems, binary localization, and R&D harvesting live in the optional companion package `antigravity-extra-skills` and are discovered automatically when installed.)*
 
 ---
 
-## 🛡️ 59 Guardrails, Time-Machine & 16 Built-in Skills
+## Architecture, Trade-offs & Safety
 
-- **Atomic Turn Time-Machine & Shadow Worktrees:** Turn-bound rollback (`core/shadow-guard.mjs`) and detached git sandboxes (`core/shadow-worktree.mjs`) for safe experimentation.
-- **Verification & Deep Diagnostics:** `LSP Bridge` (`core/lsp-bridge.mjs`), `Runtime Wiretap` (`±6`-line crash frames + `git_bisect_auto`), `Completion Gates` (`GATES.md`), `Shortcut Debt Ledger`, and **SQLite 3-Layer Episodic Memory + Headroom CCR**.
-- **Security & Privacy First:** Local-only loopback binding (`127.0.0.1`), `AsyncLocalStorage` request isolation, `.agentignore` + secret redaction (`core/security-guard.mjs`), and `AgentShield` MCP/skill audits.
-
-<details>
-<summary><b>🧩 All 16 built-in specialized skills (<code>skills/</code>)</b></summary>
-
-`model-router` · `context-fork` · `deep-stress-auditor` · `ui-ux-design-system` · `ast-codemod-refactor` · `program-slicer-ocd` · `delta-bug-minimizer` · `skill-architect` · `github-publish-guard` · `cli-anything-harness` · `playwright-cli` · `rd-innovation-harvester` · `game-systems-architect` · `binary-app-localizer` · `programmatic-video-studio` · `vj-video-fx-studio`
-
-</details>
+- **100% ToS-safe advisory layer:** The Tunnel runs strictly through official Google Antigravity plugin, hook, sidecar, and MCP interfaces. It advises on model selection, compresses context locally, and guards workspace hygiene — it never intercepts API traffic, spoofs accounts, or bypasses model quotas or access controls.
+- **Why zero-deps Node.js ESM instead of `ripgrep` / `tree-sitter`:** Zero external npm or native binary dependencies means one-command installation across Windows, macOS, and Linux without C++/Rust toolchains or ABI rebuild failures, plus `<1 ms` in-RAM slices and dependency queries without spawning external processes on every hook call.
+- **Known trade-off:** Google Antigravity's plugin, hook, and sidecar APIs evolve quickly. Core hook/UI/IPC contracts are defended by **175 automated test suites** (`node:test`) and cross-platform GitHub Actions CI (`ubuntu-latest`, `macos-latest`, `windows-latest`).
+- **Local-only security boundary:** Sidecar and RAM daemon bind strictly to loopback (`127.0.0.1`) with per-session token authentication, `AsyncLocalStorage` isolation, `.agentignore` rules, and secret redaction.
 
 ---
 
-## 🚀 Quick Start (Windows, macOS & Linux)
+## Quick Start (Windows, macOS & Linux)
 
 ### Option 1 — Cross-Platform CLI (Recommended · Requires Node.js `>=22.0.0`)
 ```bash
@@ -114,30 +109,29 @@ git clone https://github.com/vaszuevvas-coder/antigravity-model-router.git
 cd antigravity-model-router
 node install.js
 ```
-Restart **Google Antigravity** (or reload the sidecar panel) to activate hooks, In-RAM MCP, and **The Tunnel** HUD.
+Restart **Google Antigravity** (or reload the sidecar panel) to activate hooks, In-RAM MCP, and the sidecar panel.
 
 ### Option 2 — Windows 1-Click Installer (`Setup.exe`) & Portable `.zip`
 - Download `The-Tunnel-v4.12.2-Setup.exe` or `The-Tunnel-v4.12.2.zip` from [GitHub Releases](https://github.com/vaszuevvas-coder/antigravity-model-router/releases/latest).
-- Auto-detects OS locale (`en` / `ru`, overridable via `--lang=en|ru` or `TUNNEL_LANG`). `Setup.exe` supports both GUI and silent flags (`--silent` / `/S`, `--uninstall`).
-- Portable `.zip` includes `install.bat` / `uninstall.bat` (and `Установить плагин.bat` / `Удалить плагин.bat`) on Windows and `./install.sh` on macOS / Linux.
-- **Safe Upgrades:** `install.js` preserves your live `router-state.json` (with automatic backup), cleans orphaned files without touching `.cache`, updates `mcp_config.json`, and migrates vector caches to `i8bin-v2`.
+- Auto-detects OS locale (`en` / `ru`, overridable via `--lang=en|ru` or `TUNNEL_LANG`).
+- **Safe Upgrades:** `install.js` preserves live `router-state.json` (with automatic backup), removes orphaned plugin files without touching `.cache` or external skills, and updates `mcp_config.json`.
 
 ---
 
-## 📁 Project Structure & CLI
+## Project Structure & CLI
 
 ```text
 antigravity-model-router/
 ├── plugin.json                # Plugin manifest (The Tunnel v4.12.2)
-├── package.json               # Scripts: test, audit, audit:mega, audit:github, lint:skills, pack
+├── package.json               # Scripts: test, build:ui, check:ui, audit, audit:github, lint:skills, pack
 ├── router-state.json          # Clean portable default router & guardrail template
 ├── hooks.json / mcp_config.json
-├── install.js                 # Cross-platform safe installer & i8bin-v2 migrator
-├── core/                      # 60 core / 73 total ESM modules (gpu/, progress/, ram/)
-├── sidecars/panel/            # 7-tab Crimson Rail Control Panel & Project Map
-├── skills/                    # 16 built-in skills & deterministic scripts
-├── tests/                     # 109 automated test suites (node:test)
-├── docs/                      # Real engine media captures & interactive HTML5 demo
+├── install.js                 # Cross-platform safe installer
+├── core/                      # Modular Node.js >=22 ESM engines (gpu/, progress/, ram/)
+├── sidecars/panel/            # Control Panel & WebGL2 Project Map
+├── skills/                    # 11 built-in skills & deterministic scripts
+├── tests/                     # 175 automated test suites (node:test)
+├── docs/                      # Media captures & interactive HTML5 demo
 └── rules/ / agents/           # Autopilot rules (AGENTS.md) & @verifier agent
 ```
 
@@ -146,8 +140,9 @@ antigravity-model-router/
 
 ```bash
 # Verification & release build
-npm test                     # Run all 107 automated test suites (node:test)
-npm run lint:skills          # Strict validation of all 16 built-in skills
+npm run check:ui             # Verify sidecars/panel/ui.html matches ui-src/
+npm test                     # Run all 175 automated test suites (node:test)
+npm run lint:skills          # Strict validation of all 11 built-in skills
 npm run audit:github         # Pre-publish privacy, policy & metadata parity audit
 npm run pack                 # Build Setup.exe + portable .zip + SHA256SUMS.txt in dist/
 
@@ -165,7 +160,7 @@ node core/router-cli.mjs backup [path] / restore [path]
 
 ---
 
-## 🔒 Security & License
+## Security & License
 
 - **Security:** See [SECURITY.md](SECURITY.md) for loopback-only architecture guarantees and vulnerability reporting.
 - **Changelog:** Full release history in [CHANGELOG.md](CHANGELOG.md) (EN) and [CHANGELOG.ru.md](CHANGELOG.ru.md) (RU).

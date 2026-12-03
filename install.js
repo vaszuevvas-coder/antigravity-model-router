@@ -585,20 +585,16 @@ function purgeDuplicateGlobalSkills(installedPluginDir) {
   ];
   const fallbackSlugs = [
     'ast-codemod-refactor',
-    'binary-app-localizer',
     'cli-anything-harness',
     'context-fork',
     'deep-stress-auditor',
     'delta-bug-minimizer',
-    'game-systems-architect',
     'github-publish-guard',
     'model-router',
     'playwright-cli',
     'program-slicer-ocd',
-    'programmatic-video-studio',
     'skill-architect',
     'ui-ux-design-system',
-    'vj-video-fx-studio',
   ];
   const slugSet = new Set(fallbackSlugs);
   const srcSkillsDir = path.join(srcDir, 'skills');

@@ -10,10 +10,6 @@ import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import { pathToFileURL } from 'node:url';
 
 import { runNativeCheckers } from '../skills/deep-stress-auditor/scripts/lib/native-runners.mjs';
-import { lintVideoCompositionContent } from '../skills/programmatic-video-studio/scripts/lint-video-composition.mjs';
-import { generateMotionScaffoldHtml } from '../skills/programmatic-video-studio/scripts/motion-rig-kit.mjs';
-import { createRenderFfmpegPipe, renderVideoComposition, runPreRenderGate } from '../skills/programmatic-video-studio/scripts/render-video.mjs';
-import { createSampleStoryboard } from '../skills/programmatic-video-studio/scripts/director-storyboard.mjs';
 import { validatePublicRefUrl } from '../skills/ui-ux-design-system/scripts/fetch-web-refs.mjs';
 import { buildInstallerCSharpSource } from '../scripts/pack-release.mjs';
 import { SandboxSidecarApp } from '../scripts/preview-ui-sandbox.mjs';
@@ -21,11 +17,6 @@ import { attachSidecarSecurityMiddleware } from '../sidecars/panel/lib/panel-sec
 import { classifyModelToken } from '../scripts/benchmark-model-routing.mjs';
 import { synthesizeRussianVoiceover } from '../scripts/lib/edge-tts-v2.mjs';
 import { createFfmpegPipeController as createSharedFfmpegPipeController, killBrowser } from '../scripts/lib/media-runtime.mjs';
-import {
-  createAtomicChapterStagingPath,
-  createFfmpegPipeController as createShowcaseFfmpegPipeController,
-  writeChapterCacheMetaAtomic,
-} from '../scripts/render-showcase-8m-ru.mjs';
 
 registerSuiteLifecycle(test);
 
@@ -230,8 +221,6 @@ test('HIGH-44: native-runners python-ast passes -X utf8 and decodes UTF-8 stdin 
 test('HIGH-45: FFmpeg pipe controllers reject backpressure deadlocks & EPIPE promptly without hanging', async () => {
   for (const [label, factory] of [
     ['media-runtime', createSharedFfmpegPipeController],
-    ['render-video', createRenderFfmpegPipe],
-    ['render-showcase-8m-ru', createShowcaseFfmpegPipeController],
   ]) {
     // 1) Crash with EPIPE + close during backpressure
     const ffCrash = createFakeFfmpeg({ backpressure: true });
@@ -257,41 +246,9 @@ test('HIGH-45: FFmpeg pipe controllers reject backpressure deadlocks & EPIPE pro
   }
 
   // Verify callers wire explicit timeouts
-  const shortsSrc = fs.readFileSync(path.join(REPO_ROOT, 'scripts/render-shorts-ru.mjs'), 'utf8');
-  assert.match(shortsSrc, /createFfmpegPipeController\(ff,\s*\{\s*writeTimeoutMs:\s*60000,\s*finishTimeoutMs:\s*180000/);
   const capture8mSrc = fs.readFileSync(path.join(REPO_ROOT, 'scripts/capture-showcase-8m-media.mjs'), 'utf8');
   assert.match(capture8mSrc, /createFfmpegPipeController\(ff,\s*\{\s*writeTimeoutMs:\s*60000,\s*finishTimeoutMs:\s*120000/);
   assert.equal(capture8mSrc.includes("ff.stdin.once('drain'"), false);
-});
-
-test('HIGH-46: motion-rig-kit compositions pass strict lint & Pre-Render Gate while arbitrary setTimeout stays blocked', async () => {
-  const scaffold = generateMotionScaffoldHtml({ archetype: 'ui-spotlight', title: 'Wave 5 Gate Check' });
-  const strictLint = lintVideoCompositionContent(scaffold.html, 'ui-spotlight.html', { strict: true });
-  const timerErrors = strictLint.findings.filter((f) => f.ruleId === 'async-timer-in-render');
-  assert.equal(timerErrors.length, 0, `Expected 0 async-timer-in-render errors in strict mode, got: ${JSON.stringify(timerErrors)}`);
-
-  const tmpDir = makeTempDir('amr-high46-');
-  try {
-    const htmlPath = path.join(tmpDir, 'ui-spotlight.html');
-    fs.writeFileSync(htmlPath, scaffold.html, 'utf8');
-    const gate = await runPreRenderGate({
-      htmlPath,
-      htmlContent: scaffold.html,
-      format: '16:9',
-      durationSec: 6,
-      strictLint: true,
-      mute: true,
-      browserExe: '',
-    });
-    assert.equal(gate.ok, true, `Expected Pre-Render Gate to pass for motion-rig-kit scaffold, got: ${JSON.stringify(gate)}`);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-
-  // Arbitrary setTimeout MUST still be rejected in strict mode
-  const badHtml = '<div data-composition-id="bad" data-duration="4"></div><script>setTimeout(() => console.log(1), 500);</script>';
-  const badLint = lintVideoCompositionContent(badHtml, 'bad.html', { strict: true });
-  assert.ok(badLint.findings.some((f) => f.ruleId === 'async-timer-in-render'), 'Arbitrary setTimeout must still fail strict lint');
 });
 
 test('HIGH-47: validatePublicRefUrl allows public fc*/fd* domains while still blocking IPv6 ULA/link-local', () => {
@@ -306,50 +263,16 @@ test('HIGH-47: validatePublicRefUrl allows public fc*/fd* domains while still bl
   }
 });
 
-test('HIGH-48: renderVideoComposition injects <base href> pointing to source storyboard directory for JSON inputs', async () => {
-  const tmpDir = makeTempDir('amr-high48-');
-  try {
-    const sb = createSampleStoryboard();
-    const sbPath = path.join(tmpDir, 'demo-storyboard.json');
-    fs.writeFileSync(sbPath, JSON.stringify(sb, null, 2), 'utf8');
-
-    const res = await renderVideoComposition({
-      inputPath: sbPath,
-      format: '16:9',
-      mute: true,
-      browserExe: '',
-    });
-    assert.equal(res.ok, false);
-    assert.equal(res.error, 'headless_browser_unavailable');
-    assert.equal(res.gate?.ok, true, 'Compiled storyboard HTML must pass Pre-Render Gate');
-
-    const renderSrc = fs.readFileSync(path.join(REPO_ROOT, 'skills/programmatic-video-studio/scripts/render-video.mjs'), 'utf8');
-    assert.match(renderSrc, /new URL\('\.\/', pathToFileURL\(absInput\)\)\.href/);
-    assert.match(renderSrc, /<base href="\$\{baseHref\}">/);
-    assert.equal(new URL('./', pathToFileURL(sbPath)).href.endsWith('/'), true);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test('HIGH-49: all 7 Chromium CDP scripts drain stderr/stdout after handshake and guard Win32 taskkill', () => {
+test('HIGH-49: Chromium CDP scripts drain stderr/stdout after handshake and guard Win32 taskkill', () => {
   const filesToCheck = [
     'scripts/capture-live-media.mjs',
     'scripts/capture-showcase-8m-media.mjs',
-    'scripts/render-shorts-ru.mjs',
-    'scripts/render-showcase-8m-ru.mjs',
-    'skills/programmatic-video-studio/scripts/render-video.mjs',
-    'skills/programmatic-video-studio/scripts/inspect-video-keyframes.mjs',
     'skills/ui-ux-design-system/scripts/audit-ui.mjs',
   ];
   for (const rel of filesToCheck) {
     const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
     assert.match(src, /proc\.stderr\?\.resume\(\)/, `${rel} must drain proc.stderr after CDP handshake`);
   }
-  const renderVideoSrc = fs.readFileSync(path.join(REPO_ROOT, 'skills/programmatic-video-studio/scripts/render-video.mjs'), 'utf8');
-  assert.match(renderVideoSrc, /taskkill/);
-  const inspectSrc = fs.readFileSync(path.join(REPO_ROOT, 'skills/programmatic-video-studio/scripts/inspect-video-keyframes.mjs'), 'utf8');
-  assert.match(inspectSrc, /taskkill/);
 
   // killBrowser must NOT attempt to kill an already exited child process
   let killCalled = false;
@@ -534,27 +457,3 @@ test('HIGH-54: synthesizeRussianVoiceover advances clockOffsetSec over >5min bat
   }
 });
 
-test('HIGH-55: render-showcase-8m-ru stages chapter MP4 and cache meta atomically without leaving .tmp artifacts', () => {
-  const tmpDir = makeTempDir('amr-high55-');
-  try {
-    const outMp4 = path.join(tmpDir, 'ch01.mp4');
-    const stageA = createAtomicChapterStagingPath(outMp4);
-    const stageB = createAtomicChapterStagingPath(outMp4);
-    assert.ok(stageA.startsWith(`${outMp4}.tmp-${process.pid}-`));
-    assert.ok(stageA.endsWith('.mp4'));
-    assert.notEqual(stageA, stageB);
-
-    const metaPath = path.join(tmpDir, 'ch01.mp4.cache.json');
-    writeChapterCacheMetaAtomic(metaPath, { cacheKey: 'k-v1', chapterId: 'ch01' });
-    assert.equal(JSON.parse(fs.readFileSync(metaPath, 'utf8')).cacheKey, 'k-v1');
-    const leftovers = fs.readdirSync(tmpDir).filter((n) => n.includes('.tmp-'));
-    assert.equal(leftovers.length, 0, 'No temporary files should remain after atomic meta write');
-
-    const src = fs.readFileSync(path.join(REPO_ROOT, 'scripts/render-showcase-8m-ru.mjs'), 'utf8');
-    assert.match(src, /fs\.renameSync\(tmpMp4Path,\s*outMp4Path\)/);
-    assert.match(src, /if \(fs\.existsSync\(tmpMp4Path\)\) fs\.unlinkSync\(tmpMp4Path\)/);
-    assert.match(src, /if \(fs\.existsSync\(cacheMetaPath\)\) fs\.unlinkSync\(cacheMetaPath\)/);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});

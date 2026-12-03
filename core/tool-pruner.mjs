@@ -784,31 +784,6 @@ export function compileVoiceOrLongRuPromptPivot(userPrompt = '', rawOptions = {}
 }
 
 const DOMAIN_SKILL_COMPATIBILITY = Object.freeze({
-  'vj-video-fx-studio': {
-    stackRx: /\b(?:glsl|openfx|resolume|davinci|c_cpp|c\+\+|shader|vfx|dota)\b/i,
-    promptRx: /(?:\b(?:glsl|frag|vert|isf|ffgl|resolume|openfx|davinci|dota\s*2|gsi|wire)\b|шейдер)/i,
-    strict: true,
-  },
-  'programmatic-video-studio': {
-    stackRx: /\b(?:remotion|hyperframes|gsap|video)\b/i,
-    promptRx: /(?:\b(?:remotion|hyperframes|gsap|ffmpeg|mp4|webm|shorts|reels)\b|(?:промо[-\s]?ролик|видео[-\s]?ролик|рендер[а-яё]*\s+видео|кинетическ[а-яё]*\s+типографик))/i,
-    strict: true,
-  },
-  'game-systems-architect': {
-    stackRx: /\b(?:phaser|godot|unity|unreal|pixi|three|babylon|game)\b/i,
-    promptRx: /(?:\b(?:rpg|roguelike|tycoon|phaser|godot|unity|unreal|pixi|three\.js|gacha|loot\s+table)\b|(?:игров[а-яё]*\s+механик|боев[а-яё]*\s+экономик|прогресси[яю]\s+лута))/i,
-    strict: true,
-  },
-  'binary-app-localizer': {
-    stackRx: /\b(?:electron|asar|rom|iso|c_cpp)\b/i,
-    promptRx: /(?:\b(?:app\.asar|asar|electron|rom|iso)\b|(?:русиф[а-яё]*\s+бинарн|переведи\s+меню|бинарн[а-яё]*\s+локализац))/i,
-    strict: true,
-  },
-  'rd-innovation-harvester': {
-    stackRx: null,
-    promptRx: /(?:\b(?:rd[-\s]?innovation[-\s]?harvester|innovation\s+harvester|r&d|roadmap|sota)\b|(?:r&d\s+исследован|отч[её]т\s+улучшени|sota[-\s]?практик))/i,
-    strict: true,
-  },
   'playwright-cli': {
     stackRx: /\b(?:playwright|react|next|vue|svelte|browser|frontend|web|html|antigravity)\b/i,
     promptRx: /(?:\b(?:playwright|e2e|browser|chromium|headless|mock\s+route)\b|(?:браузерн[а-яё]*\s+e2e|автотест[а-яё]*\s+в\s+браузере))/i,
@@ -1017,21 +992,16 @@ export function classifyTaskAndPruneTools(userPrompt = '', rawState = {}, rawCon
 
   const LEXICAL_SKILL_RULES = [
     { slug: 'github-publish-guard', rx: /(?:\b(?:github|gh\s+release|git\s+push|git\s+tag|pre-publish)\b|(?:выгруз[а-яё]*\s+(?:на|в)\s+github|запуш[а-яё]*|опубликуй.*(?:релиз|github)|нумерац[а-яё]*\s+верси[ия]|актуальност[ьи]\s+верси|утечк[аи]\s+(?:секрет|путей)|перед\s+(?:пушем|публикац)))/i },
-    { slug: 'programmatic-video-studio', rx: /(?:\b(?:remotion|hyperframes|gsap|mp4|webm)\b|(?:промо[-\s]?ролик|видео[-\s]?ролик|рендер[а-яё]*\s+видео|кинетическ[а-яё]*\s+типографик|анимац[а-яё]*\s+(?:ролик|видео|презентац|промо)))/i },
     { slug: 'ui-ux-design-system', rx: /(?:\b(?:css|scss|tailwind|showroom|ui\.html|styles\.css|ui\/ux|design\s+(?:tokens?|system)|anti-clone)\b|(?:дизайн|стил[ьиейя]|верстк|кноп(?:к|ок)|карточ(?:к|ек)|тем[ауы]|палитр|анимац|витрин|макет))/i, excludeRx: /(?:русифик|перевед[иу].*на\s+русск|локализац|\b(?:remotion|hyperframes|ffmpeg|mp4|webm|glsl|resolume|openfx|davinci)\b|(?:промо[-\s]?ролик|видео[-\s]?ролик|шейдер))/i },
     { slug: 'deep-stress-auditor', rx: /(?:sql[-\s]?инъекц|уязвим|\bcwe\b|\bredos\b|\bfuzz|фаззинг|стресс[-\s]?аудит|гонк[аи]|утечк[аи]\s+ресурс)/i },
     { slug: 'ast-codemod-refactor', rx: /(?:переименуй.*(?:модул|файл|везде|всех)|\bcodemod\b|массов[а-яё]*\s+замен)/i, excludeRx: /(?:в\s+одном\s+файле|\bin\s+(?:a\s+)?single\s+file\b|\bin\s+one\s+file\b)/i },
     { slug: 'program-slicer-ocd', rx: /(?:отследи\s+откуда|слайс\s+переменн|срез\s+переменн|\bdata[-\s]?flow\b|\bslice-variable\b)/i },
     { slug: 'delta-bug-minimizer', rx: /(?:минимизируй\s+входн|\bddmin\b|минимальн[а-яё]*\s+репро)/i },
-    { slug: 'game-systems-architect', rx: /(?:боев[а-яё]*\s+экономик|прогресси[яю]\s+лута|\brpg\b|\broguelike\b|\btycoon\b|игров[а-яё]*\s+механик)/i },
-    { slug: 'vj-video-fx-studio', rx: /(?:\bglsl\b|\bresolume\b|\bopenfx\b|\bdavinci\b|шейдер)/i },
-    { slug: 'binary-app-localizer', rx: /(?:\bapp\.asar\b|\basar\b|русиф[а-яё]*\s+бинарн|переведи\s+меню\s+electron)/i },
     { slug: 'skill-architect', rx: /(?:\bskill\.md\b|отрицательн[а-яё]*\s+перенос|\baudit-skill\b)/i },
     { slug: 'context-fork', rx: /(?:\b(?:context[-\s]?fork|implicit\s+cache)\b|(?:экономи[яюи]\s+токенов|(?:сжать|сожм[иу])\s+контекст|переполнен[а-яё]*\s+контекст))/i },
     { slug: 'model-router', rx: /(?:бюджет\s+токенов|\brouter-state\.json\b|какая\s+модель\s+лучше)/i },
     { slug: 'playwright-cli', rx: /(?:\bplaywright[-\s]?cli\b|\bplaywright\b.*(?:e2e|тест|клик|снапшот|скриншот|мок)|(?:браузерн[а-яё]*\s+e2e|автотест[а-яё]*\s+в\s+браузере))/i },
     { slug: 'cli-anything-harness', rx: /(?:\bcli-anything(?:-harness)?\b|\b--json\s+cli\b|\bcli\s+harness\b|(?:cli[-\s]?об[её]ртк|об[её]рни.*в\s+cli).*(?:blender|gimp|obs|libreoffice|gui)|\b(?:blender|gimp|obs|libreoffice)\b.*\bcli\b)/i },
-    { slug: 'rd-innovation-harvester', rx: /(?:\brd[-\s]?innovation[-\s]?harvester\b|\b(?:r&d|innovation\s+harvester)\b.*(?:sota|roadmap|улучшен|исследован)|(?:r&d\s+исследован|отч[её]т\s+улучшени[йя]\s+roadmap|sota[-\s]?практик))/i },
   ];
 
   const singleFileRenameExcluded = /(?:в\s+одном\s+файле|\bin\s+(?:a\s+)?single\s+file\b|\bin\s+one\s+file\b)/i.test(domainScanText);

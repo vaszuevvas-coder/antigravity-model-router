@@ -17,7 +17,7 @@
   - Добавлена карточка «Оформление» ([sidecars/panel/ui-src/js/09-color-palette.js](sidecars/panel/ui-src/js/09-color-palette.js)) с готовыми пресетами, раздельной настройкой 12 HEX-токенов для `dark` и `light`, мгновенным применением CSS-переменных и синхронизацией миникарты Project Graph ([sidecars/panel/ui-src/js/07c-project-graph-visuals.js](sidecars/panel/ui-src/js/07c-project-graph-visuals.js)).
   - Добавлены строгая валидация HEX и сохранение `panelCustomColors` / `panelAppearanceCard` в [sidecars/panel/lib/panel-state-skills.mjs](sidecars/panel/lib/panel-state-skills.mjs), [install.js](install.js), [scripts/pack-release.mjs](scripts/pack-release.mjs) и шаблоне [router-state.json](router-state.json).
 - **Исправление регрессий демо-плеера и UI-тестов (`5d6305a`)**:
-  - Восстановлены очистка слушателей изображений с таймаутом и безопасная инициализация `AudioContext` в [docs/demo/index.html](docs/demo/index.html) и [scripts/render-promo-video.mjs](scripts/render-promo-video.mjs).
+  - Восстановлены очистка слушателей изображений с таймаутом и безопасная инициализация `AudioContext` в [docs/demo/index.html](docs/demo/index.html) и scripts/render-promo-video.mjs.
   - Усилены проверки минимального DOM в [sidecars/panel/ui-src/js/09-color-palette.js](sidecars/panel/ui-src/js/09-color-palette.js) и [sidecars/panel/ui-src/js/04b-guard-dock.js](sidecars/panel/ui-src/js/04b-guard-dock.js); все `109` наборов автотестов проходят без ошибок.
 
 ---
@@ -33,7 +33,7 @@
 - **Anchored Task Ledger и очистка списка моделей (`0413a56`, `5f2dec2`)**:
   - Добавлен детерминированный **Anchored Task Ledger** и одноразовое восстановление контекста после `CHECKPOINT` ([core/history-compactor.mjs](core/history-compactor.mjs), [core/session-handoff.mjs](core/session-handoff.mjs), [tests/anchored-compaction-ledger.test.mjs](tests/anchored-compaction-ledger.test.mjs) — всего `109` тестовых наборов).
   - Удалены устаревшие модели Antigravity (`Argon`, `Flash 3.8`, `Claude`, `GPT-OSS`), а русская подпись глубины `XHigh` локализована как `Сверхвысокий`.
-- **Обновление баннера, логотипа и живых GIF-демо ([assets/banner.svg](assets/banner.svg), [assets/logo.svg](assets/logo.svg), [README.md](README.md), [scripts/capture-live-media.mjs](scripts/capture-live-media.mjs), [scripts/render-promo-video.mjs](scripts/render-promo-video.mjs))**:
+- **Обновление баннера, логотипа и живых GIF-демо ([assets/banner.svg](assets/banner.svg), [assets/logo.svg](assets/logo.svg), [README.md](README.md), [scripts/capture-live-media.mjs](scripts/capture-live-media.mjs), scripts/render-promo-video.mjs)**:
   - Баннер GitHub, логотип, бейджи `README.md` и промо-сцена переведены из `Crimson Rail` в палитру **Swiss Monochrome** (`#2dd4bf` + `#3b82f6`), перерендерены живые GIF/скриншоты панели (включая переключение тёмной и светлой темы), карты проекта и 30-секундное демо; тестовый фикстурный токен приведён к формату без ложного срабатывания `github-publish-guard` (`100/100`).
 
 ---
@@ -50,9 +50,9 @@
   - Закрыты замечания уровней `P0`/`P1`/`P2` и межмодульные швы (`SEAM`) в `core/`, `sidecars/panel/`, `skills/`, `scripts/` и `tests/` с итогом `0/0/0/0` по стресс-аудиту, `100/100` по `github-publish-guard` и `3/3` по мега-диагностике.
   - Усилены границы безопасности путей/UNC, повторы файловых блокировок, таймауты MCP/LSP, отказоустойчивость SQLite WAL, линзы WebGL2 и контраст светлой темы панели, а также изоляция автотестов (рост с `85` до `107` наборов).
 - **16-й встроенный навык — `rd-innovation-harvester` (`16c2b0f`, `5e68f54`)**:
-  - Добавлен автономный многоволновой сборщик R&D-инноваций ([skills/rd-innovation-harvester/SKILL.md](skills/rd-innovation-harvester/SKILL.md)) на базе `run_workflow` с чекпоинтами и отчётами в `docs/rd-reports/`.
+  - Добавлен автономный многоволновой сборщик R&D-инноваций (skills/rd-innovation-harvester/SKILL.md) на базе `run_workflow` с чекпоинтами и отчётами в `docs/rd-reports/`.
 - **Programmatic Video Studio Waves 1–4 и локальный Higgs Audio v3 TTS (`671a1ba..fbe6679`)**:
-  - Обновлён [skills/programmatic-video-studio/SKILL.md](skills/programmatic-video-studio/SKILL.md): World-Space Zero-Drift риг, компилятор Storyboard IR, матрица 4×4 архетипов сцен, Pre-Render Lint Gate, CDP/PNG QA-цикл с VLM-рубрикой, 3-bus аудиомикшер, WebGL2-шейдеры, Blender/Manim/alpha CLI, вытеснение VRAM ComfyUI, локальный адаптер Higgs Audio v3 (4B) TTS ([scripts/lib/higgs-tts-local.mjs](scripts/lib/higgs-tts-local.mjs)) и конвейер Cinema v4.
+  - Обновлён skills/programmatic-video-studio/SKILL.md: World-Space Zero-Drift риг, компилятор Storyboard IR, матрица 4×4 архетипов сцен, Pre-Render Lint Gate, CDP/PNG QA-цикл с VLM-рубрикой, 3-bus аудиомикшер, WebGL2-шейдеры, Blender/Manim/alpha CLI, вытеснение VRAM ComfyUI, локальный адаптер Higgs Audio v3 (4B) TTS ([scripts/lib/higgs-tts-local.mjs](scripts/lib/higgs-tts-local.mjs)) и конвейер Cinema v4.
 - **Улучшения панели управления и HUD прогресса (`da44d30`, `5664b7d`, `165d21a`)**:
   - Дочерние агенты `run_workflow` сгруппированы в ветке родительского субагента, оценочный процент 5-часовой квоты заменён на реальный счётчик ходов субагентов за 5 часов, а тексты онбординг-тура Scan-Bot синхронизированы с подсвечиваемыми элементами интерфейса.
 
@@ -159,7 +159,7 @@
 - **Облегчённый Bento-интерфейс и защита сборщиков телеметрии ([sidecars/panel/lib/panel-telemetry-collectors.mjs](sidecars/panel/lib/panel-telemetry-collectors.mjs), [sidecars/panel/ui-src/head-body.html](sidecars/panel/ui-src/head-body.html), [sidecars/panel/ui-src/styles.css](sidecars/panel/ui-src/styles.css), [sidecars/panel/ui-src/js/05-progress-hud.js](sidecars/panel/ui-src/js/05-progress-hud.js), [tests/panel-ui-audit-regressions.test.mjs](tests/panel-ui-audit-regressions.test.mjs))**:
   - Удалены избыточное модальное окно мастера быстрой настройки (`-2818` строк кода) и некликабельная плашка «Все чаты» в шапке.
   - Выровнены `bento-control-tile` в одну строку с отдельными кнопками бэкапа, добавлены маски прокрутки (`scroll-fade`) для тела категорий и левого рельса, а сборщики телеметрии защищены от гонок, `NaN` и тихих ошибок сброса.
-- **Универсальное промо-видео `v4`, анимированный баннер и веб-плеер ([docs/media/the-tunnel-demo-v4.mp4](docs/media/the-tunnel-demo-v4.mp4), [docs/media/hero-showcase.gif](docs/media/hero-showcase.gif), [docs/demo/index.html](docs/demo/index.html), [scripts/render-promo-video.mjs](scripts/render-promo-video.mjs), [assets/banner.svg](assets/banner.svg), [README.md](README.md))**:
+- **Универсальное промо-видео `v4`, анимированный баннер и веб-плеер ([docs/media/the-tunnel-demo-v4.mp4](docs/media/the-tunnel-demo-v4.mp4), [docs/media/hero-showcase.gif](docs/media/hero-showcase.gif), [docs/demo/index.html](docs/demo/index.html), scripts/render-promo-video.mjs, [assets/banner.svg](assets/banner.svg), [README.md](README.md))**:
   - Перерендерены 30-секундное HD-видео (`the-tunnel-demo-v4.mp4`), анимированная обложка (`hero-showcase.gif`) и HTML5-плеер с универсальной маркировкой `v4`, обновлены баннер `assets/banner.svg` и метрики в `README.md` (`58` наборов тестов).
 
 ---
@@ -175,7 +175,7 @@
 - **Усиление безопасности и стабильности рантайма ([core/security-guard.mjs](core/security-guard.mjs), [core/plugin-updater.mjs](core/plugin-updater.mjs), [sidecars/panel/server.mjs](sidecars/panel/server.mjs), [core/router-cli.mjs](core/router-cli.mjs), [tests/security-cli-depth-contracts.test.mjs](tests/security-cli-depth-contracts.test.mjs))**:
   - Усилены проверки токена и порта сайдкара, ALS-изоляция авторизации, жизненный цикл очередей, защита от гонок инициализации Карты проекта и проверка SHA-256 обновлений с привязкой к репозиторию в `plugin-updater.mjs`.
   - Расширена маскировка секретов в `redactSecretsInText` (URI БД, PEM-блоки, JWT, Bearer-токены, пути Windows) и развязаны зависимости `router-cli.mjs`.
-- **AI-пресеты Карты проекта, вертикальный RU-ролик Shorts/Reels и 57 наборов автотестов ([sidecars/panel/ui-src/js/07-project-graph.js](sidecars/panel/ui-src/js/07-project-graph.js), [scripts/render-shorts-ru.mjs](scripts/render-shorts-ru.mjs), [tests/quota-pacer.test.mjs](tests/quota-pacer.test.mjs))**:
+- **AI-пресеты Карты проекта, вертикальный RU-ролик Shorts/Reels и 57 наборов автотестов ([sidecars/panel/ui-src/js/07-project-graph.js](sidecars/panel/ui-src/js/07-project-graph.js), scripts/render-shorts-ru.mjs, [tests/quota-pacer.test.mjs](tests/quota-pacer.test.mjs))**:
   - Обновлены AI-пресеты рисков/багов/тестов в Карте проекта с обогащённым контекстом связей графа.
   - Добавлен пайплайн рендера 25-секундного вертикального RU-ролика Shorts/Reels с Neural TTS, караоке-субтитрами и SFX.
   - Добавлен отдельный набор юнит-, граничных и регрессионных тестов `tests/quota-pacer.test.mjs` — всего `57` наборов автотестов.
@@ -434,7 +434,7 @@
 ### Исправлено и обновлено
 - В [core/hardware-profiler.mjs](core/hardware-profiler.mjs) добавлена `isActivePluginInstallDir` для калибровки `mcp_config.json` при прямом `git clone` в папку плагинов ([tests/router-core.test.mjs](tests/router-core.test.mjs)).
 - В [core/gpu/gpu-shared-state.mjs](core/gpu/gpu-shared-state.mjs) и [core/gpu/gpu-vram-runtime.mjs](core/gpu/gpu-vram-runtime.mjs) оффлайн-backoff Ollama изолирован по origin endpoint (`ollamaOfflineEndpoint`).
-- В [skills/programmatic-video-studio/scripts/lint-video-composition.mjs](skills/programmatic-video-studio/scripts/lint-video-composition.mjs) и [skills/ui-ux-design-system/scripts/build-showroom.mjs](skills/ui-ux-design-system/scripts/build-showroom.mjs) пути преобразуются через `pathToFileURL`.
+- В skills/programmatic-video-studio/scripts/lint-video-composition.mjs и [skills/ui-ux-design-system/scripts/build-showroom.mjs](skills/ui-ux-design-system/scripts/build-showroom.mjs) пути преобразуются через `pathToFileURL`.
 - Актуализирована нумерация разделов и счётчиков (`53`/`61` модулей ядра, `59` защитных контуров в UI и документации вместо `25+`, `36` наборов тестов), пересобрана панель [sidecars/panel/ui.html](sidecars/panel/ui.html) и обновлена лицензия [LICENSE](LICENSE).
 
 ---
@@ -474,7 +474,7 @@
 - **Экосистемные интеграции, UX-матрица и видеостудия**:
   - UX-матрица `ux-matrix.json`, запрос дизайн-паттернов [skills/ui-ux-design-system/scripts/query-ux-matrix.mjs](skills/ui-ux-design-system/scripts/query-ux-matrix.mjs), правила `react-vercel-rules.md` и поиск открытых медиа [skills/ui-ux-design-system/scripts/fetch-open-media.mjs](skills/ui-ux-design-system/scripts/fetch-open-media.mjs).
   - Директивы `Grill-Me` и 3D-опции в [core/tool-pruner.mjs](core/tool-pruner.mjs), принудительная глубина мышления (`explicit thinking depth`) в [core/model-profile.mjs](core/model-profile.mjs) и [rules/AGENTS.md](rules/AGENTS.md).
-  - Навык программируемой видеостудии [skills/programmatic-video-studio/SKILL.md](skills/programmatic-video-studio/SKILL.md) (HyperFrames / Remotion линтер и процедурный синтез WAV/SFX).
+  - Навык программируемой видеостудии skills/programmatic-video-studio/SKILL.md (HyperFrames / Remotion линтер и процедурный синтез WAV/SFX).
   - Браузерные CDP E2E-тесты раскладки панели ([tests/panel-browser-layout-cdp.test.mjs](tests/panel-browser-layout-cdp.test.mjs)) и контрактные тесты субпроцессов/установки ([tests/v328-wave1-wave2.test.mjs](tests/v328-wave1-wave2.test.mjs), [tests/v328-ecosystem-integrations.test.mjs](tests/v328-ecosystem-integrations.test.mjs)).
 
 ---

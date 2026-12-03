@@ -72,7 +72,6 @@ test('SEAM-038: SKILL.md and router-verifier.md prefix plugin-internal CLI paths
   const files = [
     'skills/context-fork/SKILL.md',
     'skills/deep-stress-auditor/SKILL.md',
-    'skills/game-systems-architect/SKILL.md',
     'skills/skill-architect/SKILL.md',
     'agents/router-verifier.md',
   ];
@@ -826,78 +825,6 @@ test('AUD-130 & AUD-131: sliceSourceCode avoids call hijacking pendingScope, ign
 
   // AUD-131: `return other; // target` must NOT even be matched or classified as return
   assert.equal(res.sliceLines.some((l) => l.code.includes('return other')), false);
-});
-
-// ============================================================================
-// AUD-665, AUD-762, AUD-763, AUD-764: run-rd-harvester.py
-// ============================================================================
-test('AUD-665, AUD-762, AUD-763, AUD-764: run-rd-harvester.py collects scripts/hooks, normalizes string repo_areas, retries atomic writes, and fails closed in express mode', () => {
-  const tmp = makeTmpDir('aud-harvester-');
-  try {
-    fs.mkdirSync(path.join(tmp, 'scripts'), { recursive: true });
-    fs.mkdirSync(path.join(tmp, 'hooks'), { recursive: true });
-    fs.mkdirSync(path.join(tmp, 'core'), { recursive: true });
-    fs.writeFileSync(path.join(tmp, 'scripts', 'build.mjs'), 'export {};\n', 'utf8');
-    fs.writeFileSync(path.join(tmp, 'hooks', 'pre.mjs'), 'export {};\n', 'utf8');
-    fs.writeFileSync(path.join(tmp, 'core', 'router.mjs'), 'export {};\n', 'utf8');
-
-    const scriptPath = path.join(REPO_ROOT, 'skills', 'rd-innovation-harvester', 'scripts', 'run-rd-harvester.py');
-    const pyCheck = [
-      'import ast, datetime, errno, json, os, re, time, uuid',
-      'from pathlib import Path',
-      `src = open(${JSON.stringify(scriptPath)}, 'r', encoding='utf-8').read()`,
-      'tree = ast.parse(src)',
-      'ns = {"datetime": datetime, "errno": errno, "json": json, "os": os, "re": re, "time": time, "uuid": uuid, "Path": Path}',
-      'needed_assigns = {"DEFAULT_TRACKS", "DEPTH_PROFILES", "SKIP_WALK_DIRS"}',
-      'needed_funcs = {"normalize_repo_areas", "normalize_tracks", "read_text_utf8", "extract_non_goals", "collect_repo_manifest", "atomic_write_text", "partition_reality_check_ideas"}',
-      'body = []',
-      'for node in tree.body:',
-      '    if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in needed_assigns for t in node.targets):',
-      '        body.append(node)',
-      '    elif isinstance(node, ast.FunctionDef) and node.name in needed_funcs:',
-      '        body.append(node)',
-      'exec(compile(ast.Module(body=body, type_ignores=[]), "<test>", "exec"), ns)',
-      // AUD-665 & AUD-762: manifest includes scripts/ and hooks/
-      `m = ns["collect_repo_manifest"](${JSON.stringify(tmp)})`,
-      'assert "scripts/build.mjs" in m["files"]["scripts"], m["files"]',
-      'assert "hooks/pre.mjs" in m["files"]["hooks"], m["files"]',
-      'assert "manifest[\\"files\\"][\\"scripts\\"]" in src',
-      // AUD-762: normalize_tracks handles string repo_areas without splitting into chars
-      'tracks = ns["normalize_tracks"]([{"id": "t1", "repo_areas": "core/, scripts/"}], 3)',
-      'assert tracks[0]["repo_areas"] == ["core/", "scripts/"], tracks',
-      // AUD-763: atomic_write_text retries transient PermissionError and writes atomically
-      `target_file = Path(${JSON.stringify(path.join(tmp, 'out.md'))})`,
-      'orig_replace = os.replace',
-      'calls = {"n": 0}',
-      'def flaky_replace(src_p, dst_p):',
-      '    calls["n"] += 1',
-      '    assert ".tmp" in str(src_p) and str(os.getpid()) in str(src_p)',
-      '    if calls["n"] < 2:',
-      '        raise PermissionError(errno.EACCES, "locked")',
-      '    return orig_replace(src_p, dst_p)',
-      'os.replace = flaky_replace',
-      'try:',
-      '    ns["atomic_write_text"](target_file, "hello atomic")',
-      'finally:',
-      '    os.replace = orig_replace',
-      'assert calls["n"] == 2',
-      'assert target_file.read_text(encoding="utf-8") == "hello atomic"',
-      // AUD-764: Phase 4A fails closed in express mode when RealityCheck returns fallback
-      'ideas = [{"id": "i1", "title": "Idea 1"}, {"id": "i2", "title": "Idea 2"}]',
-      'surv_exp, rej_exp, meta_exp = ns["partition_reality_check_ideas"](ideas, [{"verdicts": [], "_failed": True}], double_critique=False)',
-      'assert len(surv_exp) == 0, surv_exp',
-      'assert len(rej_exp) == 2 and all(r.get("reality_check_failed") for r in rej_exp), rej_exp',
-      'assert meta_exp["failed_chunks"] == 1',
-      'surv_deep, rej_deep, _ = ns["partition_reality_check_ideas"](ideas, [{"verdicts": [], "_failed": True}], double_critique=True)',
-      'assert len(surv_deep) == 2 and all(s.get("reality_check_failed") for s in surv_deep), surv_deep',
-      'print("PY_HARVESTER_OK")',
-    ].join('\n');
-
-    const out = execFileSync('python', ['-B', '-c', pyCheck], { encoding: 'utf8' });
-    assert.match(out, /PY_HARVESTER_OK/);
-  } finally {
-    rmSafe(tmp);
-  }
 });
 
 // ============================================================================

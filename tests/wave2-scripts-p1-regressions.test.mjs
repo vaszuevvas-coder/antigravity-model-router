@@ -22,12 +22,6 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 import {
-  assertCdpEvalResult,
-  buildInteractiveVideoHtml,
-  installPromoRenderSignalHandlers,
-  startStaticDocsServer,
-} from '../scripts/render-promo-video.mjs';
-import {
   activateBlastLensAndSelectHubInPage,
   selectHubNodeInPage,
   transitionToGlobalHotspotsInPage,
@@ -38,7 +32,6 @@ import {
   killBrowser,
   launchBrowserCdp,
 } from '../scripts/capture-shorts-ru-media.mjs';
-import { lintVideoCompositionContent } from '../skills/programmatic-video-studio/scripts/lint-video-composition.mjs';
 
 registerSuiteLifecycle(test);
 
@@ -60,178 +53,6 @@ function evalInMockCdpPage(ctx, fn, ...args) {
   const expr = `(${fn.toString()})(...${JSON.stringify(args)})`;
   return vm.runInContext(expr, ctx);
 }
-
-// ============================================================================
-// AUD-892: Generated HTML passes lintVideoCompositionContent without setTimeout
-// ============================================================================
-
-test('AUD-892: buildInteractiveVideoHtml passes lintVideoCompositionContent determinism gate with zero errors', () => {
-  for (const metrics of [
-    {},
-    {
-      telemetry: { version: '4.12.2', ramFiles: 180, ramMb: 24, testsPassed: 95 },
-      projectGraph: { fileNodes: 110, fileEdges: 240 },
-      clips: { cockpitFrameCount: 30, mapFrameCount: 40 },
-    },
-  ]) {
-    const html = buildInteractiveVideoHtml(metrics);
-    const lintRes = lintVideoCompositionContent(html, 'docs/demo/index.html');
-    assert.equal(
-      lintRes.ok,
-      true,
-      `Expected lintVideoCompositionContent ok=true, got errors: ${JSON.stringify(lintRes.errors)}`
-    );
-    assert.deepEqual(lintRes.errors, []);
-
-    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
-    assert.ok(scriptMatch && scriptMatch[1], 'Generated HTML must contain inline <script>');
-    new Function(scriptMatch[1]);
-    assert.doesNotMatch(scriptMatch[1], /\bsetTimeout\s*\(/, 'Generated render HTML must not embed setTimeout()');
-    assert.match(scriptMatch[1], /waitVisibleImagesDecoded\(\)/);
-    assert.match(scriptMatch[1], /img\.addEventListener\('load', onDone\)/);
-    assert.match(scriptMatch[1], /img\.addEventListener\('error', onDone\)/);
-  }
-});
-
-// ============================================================================
-// AUD-893: CDP Runtime.evaluate exceptionDetails inspection
-// ============================================================================
-
-test('AUD-893: assertCdpEvalResult throws on exceptionDetails and main() inspects both Runtime.evaluate calls', () => {
-  const okRes = { result: { type: 'undefined' } };
-  assert.strictEqual(assertCdpEvalResult(okRes, 'test-ok'), okRes);
-  assert.strictEqual(assertCdpEvalResult(null, 'test-null'), null);
-
-  assert.throws(
-    () =>
-      assertCdpEvalResult(
-        {
-          exceptionDetails: {
-            text: 'Uncaught',
-            exception: { description: 'ReferenceError: window.__seekAsync is not a function' },
-          },
-        },
-        'window.__seekAsync(1.5)'
-      ),
-    /CDP window\.__seekAsync\(1\.5\) failed: ReferenceError: window\.__seekAsync is not a function/
-  );
-
-  assert.throws(
-    () =>
-      assertCdpEvalResult(
-        {
-          exceptionDetails: {
-            text: 'Uncaught (in promise) TypeError: image decode rejected',
-          },
-        },
-        'initial image decode wait'
-      ),
-    /CDP initial image decode wait failed: Uncaught \(in promise\) TypeError: image decode rejected/
-  );
-
-  const src = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'render-promo-video.mjs'), 'utf8');
-  const mainBody = src.slice(src.indexOf('async function main()'));
-  const evalCalls = mainBody.match(/cdp\.send\('Runtime\.evaluate'/g) || [];
-  const assertCalls = mainBody.match(/assertCdpEvalResult\(/g) || [];
-  assert.equal(evalCalls.length, 2, 'Expected exactly 2 Runtime.evaluate calls in main()');
-  assert.equal(assertCalls.length, 2, 'Both Runtime.evaluate calls in main() must pass through assertCdpEvalResult()');
-  assert.match(mainBody, /assertCdpEvalResult\(initImgEval,/);
-  assert.match(mainBody, /assertCdpEvalResult\(seekEval,/);
-});
-
-// ============================================================================
-// AUD-894: SIGINT/SIGTERM teardown handler in render-promo-video.mjs
-// ============================================================================
-
-test('AUD-894: installPromoRenderSignalHandlers cleans up ffmpeg, CDP, server, and tmpDir idempotently on SIGINT/SIGTERM', async () => {
-  const tmpDir = mkTempDir('amr-aud894-tmp-');
-  const tmpDocs = mkTempDir('amr-aud894-docs-');
-  const tmpFrames = mkTempDir('amr-aud894-frames-');
-  let srv = null;
-  try {
-    fs.writeFileSync(path.join(tmpDir, 'partial.mp4'), 'partial', 'utf8');
-    fs.mkdirSync(path.join(tmpDocs, 'demo'), { recursive: true });
-    fs.writeFileSync(path.join(tmpDocs, 'demo', 'index.html'), '<h1>promo</h1>', 'utf8');
-    srv = await startStaticDocsServer(tmpDocs, tmpFrames);
-
-    let ffAborts = 0;
-    let cdpCloses = 0;
-    let closeCalls = 0;
-    let closeAllCalls = 0;
-    const origClose = srv.server.close.bind(srv.server);
-    const origCloseAll = srv.server.closeAllConnections?.bind(srv.server);
-    srv.server.close = (...a) => {
-      closeCalls += 1;
-      return origClose(...a);
-    };
-    srv.server.closeAllConnections = (...a) => {
-      closeAllCalls += 1;
-      return origCloseAll?.(...a);
-    };
-
-    const fakeProc = new EventEmitter();
-    const exitCodes = [];
-    const guard = installPromoRenderSignalHandlers({
-      targetProcess: fakeProc,
-      getFfCtrl: () => ({ abort() { ffAborts += 1; } }),
-      getCdp: () => ({ close() { cdpCloses += 1; } }),
-      getStaticServer: () => srv,
-      tmpDir,
-      exitFn: (code) => exitCodes.push(code),
-    });
-
-    assert.equal(fakeProc.listenerCount('SIGINT'), 1);
-    assert.equal(fakeProc.listenerCount('SIGTERM'), 1);
-
-    fakeProc.emit('SIGINT');
-    // Second signal and repeated cleanupResources() must be idempotent
-    fakeProc.emit('SIGINT');
-    guard.cleanupResources();
-
-    assert.deepEqual(exitCodes, [130]);
-    assert.equal(ffAborts, 1);
-    assert.equal(cdpCloses, 1);
-    assert.equal(closeCalls, 1);
-    assert.equal(closeAllCalls, 1);
-    assert.equal(fs.existsSync(tmpDir), false, 'tmpDir must be deleted on SIGINT');
-
-    guard.dispose();
-    assert.equal(fakeProc.listenerCount('SIGINT'), 0);
-    assert.equal(fakeProc.listenerCount('SIGTERM'), 0);
-
-    // Verify SIGTERM maps to exit code 143 and cleans up its tmpDir even if a getter throws
-    const termTmp = mkTempDir('amr-aud894-term-');
-    const termProc = new EventEmitter();
-    const termCodes = [];
-    let termCdpCloses = 0;
-    const termGuard = installPromoRenderSignalHandlers({
-      targetProcess: termProc,
-      getFfCtrl: () => { throw new Error('getter boom'); },
-      getCdp: () => ({ close() { termCdpCloses += 1; } }),
-      tmpDir: termTmp,
-      exitFn: (code) => termCodes.push(code),
-    });
-    termProc.emit('SIGTERM');
-    assert.deepEqual(termCodes, [143]);
-    assert.equal(termCdpCloses, 1, 'Throwing getFfCtrl must not block CDP teardown');
-    assert.equal(fs.existsSync(termTmp), false, 'tmpDir must be deleted on SIGTERM');
-    termGuard.dispose();
-    assert.equal(termProc.listenerCount('SIGTERM'), 0);
-
-    // Verify main() wires installPromoRenderSignalHandlers and disposes in finally
-    const src = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'render-promo-video.mjs'), 'utf8');
-    const mainBody = src.slice(src.indexOf('async function main()'));
-    assert.match(mainBody, /installPromoRenderSignalHandlers\(\{/);
-    assert.match(mainBody, /signalGuard\.dispose\(\)/);
-    assert.match(mainBody, /signalGuard\.cleanupResources\(\)/);
-  } finally {
-    try { srv?.server?.close?.(); } catch {}
-    try { srv?.server?.closeAllConnections?.(); } catch {}
-    rmTempDir(tmpDir);
-    rmTempDir(tmpDocs);
-    rmTempDir(tmpFrames);
-  }
-});
 
 // ============================================================================
 // AUD-947: pgSelectNodeById called instead of non-existent pgSelectNode

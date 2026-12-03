@@ -761,12 +761,7 @@ export { getSubscriptionCapabilities, sanitizeSwarmWorkerTierForSubscription };
 // Human-readable English titles for Skill Registry cards
 const SKILL_EN_TITLES = {
   'ui-ux-design-system': 'Design, Style & Variant Showroom (A/B/C)',
-  'game-systems-architect': 'Game Mechanics, Balance & Game Feel',
   'deep-stress-auditor': 'Deep Project Stress & Security Audit',
-  'rd-innovation-harvester': 'Autonomous R&D Innovation Harvester',
-  'vj-video-fx-studio': 'DaVinci OpenFX, Resolume Shaders & Broadcast',
-  'programmatic-video-studio': 'Programmatic Video & Motion (HyperFrames / Remotion)',
-  'binary-app-localizer': 'App, Game & Binary Resource Localization',
   'ru-docs': 'Russian Technical Docs & Guides',
   'ru-ui-update': 'Antigravity Russian UI Pack Updater',
   'ast-codemod-refactor': 'Safe Multi-File AST Refactor & Rename',
@@ -820,12 +815,7 @@ const SKILL_EN_TITLES = {
 // Plain-language triggers: when AI Autopilot attaches each skill automatically
 const SKILL_EN_HINTS = {
   'ui-ux-design-system': 'Activates when you redesign screens, UI, or animations — offers visual style calibration and A/B/C previews',
-  'game-systems-architect': 'Activates for game projects — helps design progression math, combat feel, economies, and deterministic loops',
   'deep-stress-auditor': 'Activates for deep stability checks — uncovers concurrency hazards, security taint flows, and runtime bottlenecks',
-  'rd-innovation-harvester': 'Activates when asked to research improvements, brainstorm roadmap upgrades, or build an R&D innovation report grounded in repo files',
-  'vj-video-fx-studio': 'Activates for DaVinci Resolve OpenFX, Resolume GLSL/ISF shaders, Wire patches, and broadcast overlays',
-  'programmatic-video-studio': 'Activates for code-driven promo videos, animated intros, or UI demos rendered to MP4/WebM via HyperFrames/Remotion',
-  'binary-app-localizer': 'Activates when translating Electron ASAR bundles, desktop apps, JSON/XML resources, or game strings safely',
   'ru-docs': 'Activates when writing or translating clear Russian READMEs, changelogs, and API guides',
   'ru-ui-update': 'Activates when checking, updating, or rolling back Russian UI localization of Antigravity',
   'ast-codemod-refactor': 'Activates when renaming symbols, rewriting signatures, or migrating imports across 3+ files safely',
@@ -878,12 +868,7 @@ const SKILL_EN_HINTS = {
 // Человекочитаемые русские названия для каталога навыков (без программистского жаргона)
 const SKILL_RU_TITLES = {
   'ui-ux-design-system': 'Дизайн, стиль и витрина вариантов (A/B/C)',
-  'game-systems-architect': 'Игровые механики, баланс и живой отклик',
   'deep-stress-auditor': 'Глубокая проверка проекта на скрытые ошибки',
-  'rd-innovation-harvester': 'Автономный R&D-комбайн инноваций и идей развития',
-  'vj-video-fx-studio': 'Видеоэффекты DaVinci, шейдеры Resolume и эфир',
-  'programmatic-video-studio': 'Программные видеоролики и анимация (HyperFrames / Remotion)',
-  'binary-app-localizer': 'Русификация программ, игр и ресурсов',
   'ru-docs': 'Понятные описания и инструкции на русском',
   'ru-ui-update': 'Обновление русификатора интерфейса среды',
   'ast-codemod-refactor': 'Безопасное переименование по всему проекту',
@@ -936,12 +921,7 @@ const SKILL_RU_TITLES = {
 // Простые и понятные описания: когда ИИ-автопилот сам подключает этот навык
 const SKILL_RU_HINTS = {
   'ui-ux-design-system': 'Включается сам, когда вы просите обновить внешний вид, экран или анимацию — предлагает выбор стиля и примеры A/B/C',
-  'game-systems-architect': 'Включается сам при работе над играми — помогает настроить прокачку, экономику, физику и приятный отклик',
   'deep-stress-auditor': 'Включается сам, когда нужно проверить проект на прочность, найти узкие места или скрытые сбои',
-  'rd-innovation-harvester': 'Включается сам по запросу поискать улучшения, проанализировать тренды в сети и собрать отчёт по развитию расширения с проверкой по коду',
-  'vj-video-fx-studio': 'Включается сам при создании плагинов DaVinci OpenFX, визуальных эффектов Resolume и эфирной графики',
-  'programmatic-video-studio': 'Включается сам, когда нужно собрать промо-ролик, анимированную заставку или демо интерфейса в MP4/WebM из кода',
-  'binary-app-localizer': 'Включается сам при переводе программ, интерфейсов и игровых файлов на русский язык без поломки верстки',
   'ru-docs': 'Включается сам, когда нужно понятно оформить описание проекта, инструкцию или список изменений',
   'ru-ui-update': 'Включается сам при проверке или обновлении русского перевода самой программы',
   'ast-codemod-refactor': 'Включается сам, когда нужно аккуратно переименовать элемент сразу во всех файлах проекта без ошибок',

@@ -352,7 +352,7 @@ test('auto-skills: peekWarmSemanticBundle returns skillIndexWarm=false when embe
   }
 });
 
-test('auto-skills: tool-pruner lexical fallback covers github-publish-guard & programmatic-video-studio and emits valid SKILL.md refs', () => {
+test('auto-skills: tool-pruner lexical fallback covers github-publish-guard & deep-stress-auditor and emits valid SKILL.md refs', () => {
   // 1. GPU timeout fallback preserves UI Preview Gate
   const uiRes = classifyTaskAndPruneTools(
     'Обнови дизайн карточки задач в боковой панели, сделай её контрастнее',
@@ -372,13 +372,12 @@ test('auto-skills: tool-pruner lexical fallback covers github-publish-guard & pr
   assert.match(ghRes.allowedHint, /\[Skill Match: github-publish-guard\] Read the "github-publish-guard" SKILL\.md/);
   assert.doesNotMatch(ghRes.allowedHint, /Read skills\/github-publish-guard\/SKILL\.md/);
 
-  // 3. Remotion promo video with "анимацией" matches programmatic-video-studio (not ui-ux-design-system)
+  // 3. Remotion promo prompt does not falsely trigger ui-ux-design-system Design Preview Gate
   const videoRes = classifyTaskAndPruneTools(
     'Сделай красивый промо-ролик с анимацией на Remotion для нашего приложения',
     { uiDesignPreviewGate: true, skillModes: {} },
     { skillIndexWarm: false, semanticSkills: [] }
   );
-  assert.equal(videoRes.matchedSkills[0], 'programmatic-video-studio');
   assert.equal(videoRes.needsDesignPreviewGate, false);
   assert.doesNotMatch(videoRes.allowedHint, /ui-ux-design-system/);
 

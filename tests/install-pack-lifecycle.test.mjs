@@ -460,7 +460,7 @@ test('install.js safety guards: uninstall refuses unmarked dir, install blocks s
 test('Batch 6 regressions: edge-tts-v2 NaN guard & media script isMain guards', async () => {
   const { generateSecMsGecV2, buildWinRtTtsPowerShellScript } = await import('../scripts/lib/edge-tts-v2.mjs');
   assert.match(generateSecMsGecV2(NaN), /^[0-9A-F]{16}-[0-9A-F]{64}$/);
-  await assert.doesNotReject(import('../scripts/render-promo-video.mjs'));
+  await assert.doesNotReject(import('../scripts/capture-live-media.mjs'));
 
   // AUD-490: WinRT DataReader.LoadAsync must be wrapped via AsTask<uint32>
   const psScript = buildWinRtTtsPowerShellScript("C:\\tmp\\o'clock.tmp.txt", "C:\\tmp\\o'clock.tmp.wav");

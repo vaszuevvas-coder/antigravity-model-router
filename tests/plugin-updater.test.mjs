@@ -519,7 +519,7 @@ test('7. Transport fallback hooks (fallbackHttpFn & fallbackDownloadFn) recover 
     assert.equal(applyRes.targetVersion, '4.0.1');
     assert.equal(downloadFallbackCalls, 1);
   } finally {
-    fs.rmSync(installedRoot, { recursive: true, force: true });
+    fs.rmSync(installedRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   }
 });
 

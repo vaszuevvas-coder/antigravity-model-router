@@ -17,7 +17,7 @@ All notable changes to **The Tunnel** (`antigravity-model-router`) are documente
   - Added an Appearance color palette customizer ([sidecars/panel/ui-src/js/09-color-palette.js](sidecars/panel/ui-src/js/09-color-palette.js)) with curated presets, per-theme (`dark` / `light`) 12-token HEX customization, instant live CSS variable sync, and Project Graph minimap token integration ([sidecars/panel/ui-src/js/07c-project-graph-visuals.js](sidecars/panel/ui-src/js/07c-project-graph-visuals.js)).
   - Wired strict HEX validation and persistence (`panelCustomColors`, `panelAppearanceCard`) across [sidecars/panel/lib/panel-state-skills.mjs](sidecars/panel/lib/panel-state-skills.mjs), [install.js](install.js), [scripts/pack-release.mjs](scripts/pack-release.mjs), and [router-state.json](router-state.json).
 - **Demo Player & UI Test Regression Hardening (`5d6305a`)**:
-  - Restored bounded image-decode timeout/listener cleanup and safe `AudioContext` fallback in [docs/demo/index.html](docs/demo/index.html) and [scripts/render-promo-video.mjs](scripts/render-promo-video.mjs).
+  - Restored bounded image-decode timeout/listener cleanup and safe `AudioContext` fallback in [docs/demo/index.html](docs/demo/index.html) and scripts/render-promo-video.mjs.
   - Hardened minimal-DOM guards in [sidecars/panel/ui-src/js/09-color-palette.js](sidecars/panel/ui-src/js/09-color-palette.js) and [sidecars/panel/ui-src/js/04b-guard-dock.js](sidecars/panel/ui-src/js/04b-guard-dock.js), keeping all `109` automated test suites green.
 
 ---
@@ -33,7 +33,7 @@ All notable changes to **The Tunnel** (`antigravity-model-router`) are documente
 - **Anchored Task Ledger & Model Roster Cleanup (`0413a56`, `5f2dec2`)**:
   - Added deterministic **Anchored Task Ledger** extraction and one-shot post-`CHECKPOINT` restore across [core/history-compactor.mjs](core/history-compactor.mjs) and [core/session-handoff.mjs](core/session-handoff.mjs) with dedicated coverage ([tests/anchored-compaction-ledger.test.mjs](tests/anchored-compaction-ledger.test.mjs), expanding suite count to `109`).
   - Removed deprecated Antigravity models (`Argon`, `Flash 3.8`, `Claude`, `GPT-OSS`) and localized Russian `XHigh` depth labels to `Сверхвысокий`.
-- **Swiss Monochrome Brand Assets & Live Media Refresh ([assets/banner.svg](assets/banner.svg), [assets/logo.svg](assets/logo.svg), [README.md](README.md), [scripts/capture-live-media.mjs](scripts/capture-live-media.mjs), [scripts/render-promo-video.mjs](scripts/render-promo-video.mjs))**:
+- **Swiss Monochrome Brand Assets & Live Media Refresh ([assets/banner.svg](assets/banner.svg), [assets/logo.svg](assets/logo.svg), [README.md](README.md), [scripts/capture-live-media.mjs](scripts/capture-live-media.mjs), scripts/render-promo-video.mjs)**:
   - Re-themed GitHub banner, logo, README badges, and promo showcase from `Crimson Rail` to **Swiss Monochrome** (`#2dd4bf` teal + `#3b82f6` editorial blue), re-rendered live panel & Project Map GIFs (including Dark ↔ Light switch) and 30-second demo media, and hardened synthetic secret test fixture for `100/100` GitHub Publish Guard compliance.
 
 ---
@@ -50,9 +50,9 @@ All notable changes to **The Tunnel** (`antigravity-model-router`) are documente
   - Resolved `P0`/`P1`/`P2` and cross-module `SEAM` findings across `core/`, `sidecars/panel/`, `skills/`, `scripts/`, and `tests/`, reaching `0/0/0/0` stress audit findings, `100/100` publish guard score, and `3/3` mega-diagnostic pass.
   - Hardened workspace/UNC security boundaries, lock retries, MCP/LSP timeouts, SQLite WAL fallbacks, panel WebGL2 lenses & light-theme contrast, and full test isolation (expanding automated coverage from `85` to `107` test suites).
 - **16th Built-in Skill — `rd-innovation-harvester` (`16c2b0f`, `5e68f54`)**:
-  - Added autonomous multi-wave R&D innovation harvester workflow skill ([skills/rd-innovation-harvester/SKILL.md](skills/rd-innovation-harvester/SKILL.md)) with checkpoint persistence and grounded R&D reports in `docs/rd-reports/`.
+  - Added autonomous multi-wave R&D innovation harvester workflow skill (skills/rd-innovation-harvester/SKILL.md) with checkpoint persistence and grounded R&D reports in `docs/rd-reports/`.
 - **Programmatic Video Studio Waves 1–4 & Local Higgs Audio v3 TTS (`671a1ba..fbe6679`)**:
-  - Upgraded [skills/programmatic-video-studio/SKILL.md](skills/programmatic-video-studio/SKILL.md) with World-Space Zero-Drift rig, Storyboard IR compiler, 4×4 scene archetypes, Pre-Render Lint Gate, CDP/PNG Keyframe QA loop + VLM rubric, 3-bus audio mixer, WebGL2 shaders, Blender/Manim/alpha CLI, ComfyUI VRAM preemption, local Higgs Audio v3 (4B) TTS adapter ([scripts/lib/higgs-tts-local.mjs](scripts/lib/higgs-tts-local.mjs)), and Cinema v4 showcase pipeline.
+  - Upgraded skills/programmatic-video-studio/SKILL.md with World-Space Zero-Drift rig, Storyboard IR compiler, 4×4 scene archetypes, Pre-Render Lint Gate, CDP/PNG Keyframe QA loop + VLM rubric, 3-bus audio mixer, WebGL2 shaders, Blender/Manim/alpha CLI, ComfyUI VRAM preemption, local Higgs Audio v3 (4B) TTS adapter ([scripts/lib/higgs-tts-local.mjs](scripts/lib/higgs-tts-local.mjs)), and Cinema v4 showcase pipeline.
 - **Control Panel & Progress HUD Fixes (`da44d30`, `5664b7d`, `165d21a`)**:
   - Grouped `run_workflow` child agents under the parent subagent drawer, replaced estimated 5h quota percentage with a live 5h subagent turn counter, and aligned Scan-Bot tour copy with spotlighted UI elements.
 
@@ -159,7 +159,7 @@ All notable changes to **The Tunnel** (`antigravity-model-router`) are documente
 - **Streamlined Bento Panel & Hardened Telemetry Collectors ([sidecars/panel/lib/panel-telemetry-collectors.mjs](sidecars/panel/lib/panel-telemetry-collectors.mjs), [sidecars/panel/ui-src/head-body.html](sidecars/panel/ui-src/head-body.html), [sidecars/panel/ui-src/styles.css](sidecars/panel/ui-src/styles.css), [sidecars/panel/ui-src/js/05-progress-hud.js](sidecars/panel/ui-src/js/05-progress-hud.js), [tests/panel-ui-audit-regressions.test.mjs](tests/panel-ui-audit-regressions.test.mjs))**:
   - Removed the redundant Quick Setup / Onboarding Wizard modal (`-2818` LOC) and non-interactive all-chats header pill for a cleaner, faster panel.
   - Aligned `bento-control-tile` to a single row with standalone backup buttons, extended scroll-fade masks to category bodies and left rail, and hardened telemetry collectors against races, `NaN`, and silent reset failures.
-- **Evergreen `v4` Promo Video, Animated Hero Banner & Demo Player ([docs/media/the-tunnel-demo-v4.mp4](docs/media/the-tunnel-demo-v4.mp4), [docs/media/hero-showcase.gif](docs/media/hero-showcase.gif), [docs/demo/index.html](docs/demo/index.html), [scripts/render-promo-video.mjs](scripts/render-promo-video.mjs), [assets/banner.svg](assets/banner.svg), [README.md](README.md))**:
+- **Evergreen `v4` Promo Video, Animated Hero Banner & Demo Player ([docs/media/the-tunnel-demo-v4.mp4](docs/media/the-tunnel-demo-v4.mp4), [docs/media/hero-showcase.gif](docs/media/hero-showcase.gif), [docs/demo/index.html](docs/demo/index.html), scripts/render-promo-video.mjs, [assets/banner.svg](assets/banner.svg), [README.md](README.md))**:
   - Re-rendered the 30s 1080p promo showcase (`the-tunnel-demo-v4.mp4`), animated hero banner (`hero-showcase.gif`), and interactive HTML5 player with evergreen crimson `v4` branding and updated `assets/banner.svg` / `README.md` metrics (`58` test suites).
 
 ---
@@ -175,7 +175,7 @@ All notable changes to **The Tunnel** (`antigravity-model-router`) are documente
 - **Security Hardening & Runtime Reliability ([core/security-guard.mjs](core/security-guard.mjs), [core/plugin-updater.mjs](core/plugin-updater.mjs), [sidecars/panel/server.mjs](sidecars/panel/server.mjs), [core/router-cli.mjs](core/router-cli.mjs), [tests/security-cli-depth-contracts.test.mjs](tests/security-cli-depth-contracts.test.mjs))**:
   - Hardened sidecar token/port validation, ALS auth isolation, queue lifecycle, Project Graph initialization races, and repo-pinned SHA-256 verification in `plugin-updater.mjs`.
   - Expanded `redactSecretsInText` coverage for database URIs, PEM blocks, JWTs, Bearer tokens, and Windows paths; decoupled `router-cli.mjs` dependencies.
-- **Project Map AI Presets, RU Shorts/Reels Media & 57 Automated Test Suites ([sidecars/panel/ui-src/js/07-project-graph.js](sidecars/panel/ui-src/js/07-project-graph.js), [scripts/render-shorts-ru.mjs](scripts/render-shorts-ru.mjs), [tests/quota-pacer.test.mjs](tests/quota-pacer.test.mjs))**:
+- **Project Map AI Presets, RU Shorts/Reels Media & 57 Automated Test Suites ([sidecars/panel/ui-src/js/07-project-graph.js](sidecars/panel/ui-src/js/07-project-graph.js), scripts/render-shorts-ru.mjs, [tests/quota-pacer.test.mjs](tests/quota-pacer.test.mjs))**:
   - Upgraded Project Map AI presets (risks/bugs/tests) with richer graph relations context.
   - Added 25-second vertical Russian Shorts/Reels promo video pipeline with Neural TTS, karaoke subtitles, and SFX.
   - Added dedicated unit, edge-case, and regression tests for `core/quota-pacer.mjs` (`tests/quota-pacer.test.mjs`), bringing the suite count to `57`.
@@ -434,7 +434,7 @@ All notable changes to **The Tunnel** (`antigravity-model-router`) are documente
 ### Fixed & Updated
 - Added `isActivePluginInstallDir` in [core/hardware-profiler.mjs](core/hardware-profiler.mjs) to calibrate `mcp_config.json` on direct `git clone` into the plugins folder ([tests/router-core.test.mjs](tests/router-core.test.mjs)).
 - Scoped Ollama offline backoff per origin endpoint (`ollamaOfflineEndpoint`) in [core/gpu/gpu-shared-state.mjs](core/gpu/gpu-shared-state.mjs) and [core/gpu/gpu-vram-runtime.mjs](core/gpu/gpu-vram-runtime.mjs).
-- Converted paths via `pathToFileURL` in [skills/programmatic-video-studio/scripts/lint-video-composition.mjs](skills/programmatic-video-studio/scripts/lint-video-composition.mjs) and [skills/ui-ux-design-system/scripts/build-showroom.mjs](skills/ui-ux-design-system/scripts/build-showroom.mjs).
+- Converted paths via `pathToFileURL` in skills/programmatic-video-studio/scripts/lint-video-composition.mjs and [skills/ui-ux-design-system/scripts/build-showroom.mjs](skills/ui-ux-design-system/scripts/build-showroom.mjs).
 - Updated section numbering and counts (`53`/`61` core modules, `59` guardrails in UI & docs instead of `25+`, `36` test suites), rebuilt [sidecars/panel/ui.html](sidecars/panel/ui.html), and updated [LICENSE](LICENSE).
 
 ---
@@ -474,7 +474,7 @@ All notable changes to **The Tunnel** (`antigravity-model-router`) are documente
 - **Ecosystem Integrations, UX Matrix & Video Studio**:
   - `ux-matrix.json` pattern query CLI [skills/ui-ux-design-system/scripts/query-ux-matrix.mjs](skills/ui-ux-design-system/scripts/query-ux-matrix.mjs), `react-vercel-rules.md`, and open media search [skills/ui-ux-design-system/scripts/fetch-open-media.mjs](skills/ui-ux-design-system/scripts/fetch-open-media.mjs).
   - `Grill-Me` directives and 3D options in [core/tool-pruner.mjs](core/tool-pruner.mjs), explicit thinking depth enforcement in [core/model-profile.mjs](core/model-profile.mjs) and [rules/AGENTS.md](rules/AGENTS.md).
-  - Programmable video studio skill [skills/programmatic-video-studio/SKILL.md](skills/programmatic-video-studio/SKILL.md) (HyperFrames / Remotion linter and procedural WAV/SFX synthesis).
+  - Programmable video studio skill skills/programmatic-video-studio/SKILL.md (HyperFrames / Remotion linter and procedural WAV/SFX synthesis).
   - Browser CDP panel layout E2E tests ([tests/panel-browser-layout-cdp.test.mjs](tests/panel-browser-layout-cdp.test.mjs)) and subprocess/install contract tests ([tests/v328-wave1-wave2.test.mjs](tests/v328-wave1-wave2.test.mjs), [tests/v328-ecosystem-integrations.test.mjs](tests/v328-ecosystem-integrations.test.mjs)).
 
 ---
