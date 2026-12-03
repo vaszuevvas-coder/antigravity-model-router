@@ -1,7 +1,29 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_resolve_script_dir() {
+  local source="$1"
+  local dir=""
+  local target=""
+  local hops=0
+  while [ -L "$source" ]; do
+    hops=$((hops + 1))
+    if [ "$hops" -gt 40 ]; then
+      echo "[ERROR] Too many levels of symbolic links resolving $source" >&2
+      return 1
+    fi
+    dir="$(CDPATH= cd -P -- "$(dirname -- "$source")" >/dev/null && pwd -P)"
+    target="$(readlink -- "$source")"
+    if [[ "$target" != /* ]]; then
+      source="$dir/$target"
+    else
+      source="$target"
+    fi
+  done
+  CDPATH= cd -P -- "$(dirname -- "$source")" >/dev/null && pwd -P
+}
+
+SCRIPT_DIR="$(_resolve_script_dir "${BASH_SOURCE[0]}")"
 
 _node_major() {
   local bin="$1"
