@@ -68,9 +68,9 @@ const SECRET_RULES = [
   { id: 'gh_pat', label: 'GitHub token', re: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g },
   { id: 'gh_fine_pat', label: 'GitHub fine-grained PAT', re: /\bgithub_pat_[A-Za-z0-9_]{22,}\b/g },
   { id: 'aws_key', label: 'AWS access key ID', re: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g },
-  { id: 'openai_key', label: 'OpenAI/Anthropic API key', re: /\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{24,}\b/g },
-  { id: 'google_api', label: 'Google API key', re: /\bAIza[0-9A-Za-z_-]{35}\b/g },
-  { id: 'slack_token', label: 'Slack token', re: /\bxox[baprs]-[0-9A-Za-z-]{16,}\b/g },
+  { id: 'openai_key', label: 'OpenAI/Anthropic API key', re: /\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{24,}(?![A-Za-z0-9_-])/g },
+  { id: 'google_api', label: 'Google API key', re: /\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/g },
+  { id: 'slack_token', label: 'Slack token', re: /\bxox[baprs]-[0-9A-Za-z-]{16,}(?![0-9A-Za-z_-])/g },
   { id: 'private_key', label: 'Private key block', re: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----/g },
 ];
 
@@ -137,41 +137,151 @@ function isJsOrTsFile(relPath) {
   return JS_TS_EXTS.has(ext);
 }
 
-function maskRegexLiteralsInLine(line) {
+function createJsRegexMaskState() {
+  return {
+    inBlockComment: false,
+    quote: '',
+    esc: false,
+    inTemplateBody: false,
+    templateExprDepths: [],
+    lastNonWs: '',
+    codeTail: '',
+  };
+}
+
+function advanceJsMaskEmptyLine(state) {
+  if (!state) return;
+  if (state.quote) {
+    if (state.esc) state.esc = false;
+    else state.quote = '';
+  } else if (state.inTemplateBody) {
+    state.esc = false;
+  } else if (!state.inBlockComment) {
+    state.codeTail = `${state.codeTail} `.slice(-32);
+  }
+}
+
+function maskRegexLiteralsInLine(line, state = createJsRegexMaskState()) {
   const src = String(line || '');
-  if (!src.includes('/')) return src;
+  if (!src) {
+    advanceJsMaskEmptyLine(state);
+    return src;
+  }
   let out = '';
   let i = 0;
-  let quote = '';
-  let esc = false;
-  let lastNonWs = '';
   while (i < src.length) {
     const ch = src[i];
-    if (quote) {
-      out += ch;
-      if (esc) esc = false;
-      else if (ch === '\\') esc = true;
-      else if (ch === quote) {
-        quote = '';
-        lastNonWs = ch;
+    if (state.inBlockComment) {
+      if (ch === '*' && src[i + 1] === '/') {
+        out += '*/';
+        state.inBlockComment = false;
+        i += 2;
+        continue;
       }
-      i++;
+      out += ch;
+      i += 1;
       continue;
     }
-    if (ch === '\'' || ch === '"' || ch === '`') {
-      quote = ch;
+    if (state.quote) {
       out += ch;
-      i++;
+      if (state.esc) state.esc = false;
+      else if (ch === '\\') state.esc = true;
+      else if (ch === state.quote) {
+        state.quote = '';
+        state.lastNonWs = ch;
+        state.codeTail = `${state.codeTail}${ch}`.slice(-32);
+      }
+      i += 1;
+      continue;
+    }
+    if (state.inTemplateBody) {
+      if (state.esc) {
+        out += ch;
+        state.esc = false;
+        i += 1;
+        continue;
+      }
+      if (ch === '\\') {
+        out += ch;
+        state.esc = true;
+        i += 1;
+        continue;
+      }
+      if (ch === '$' && src[i + 1] === '{') {
+        out += '${';
+        state.inTemplateBody = false;
+        state.templateExprDepths.push(0);
+        state.lastNonWs = '{';
+        state.codeTail = '{';
+        i += 2;
+        continue;
+      }
+      if (ch === '`') {
+        out += ch;
+        state.inTemplateBody = false;
+        state.lastNonWs = ch;
+        state.codeTail = `${state.codeTail}${ch}`.slice(-32);
+        i += 1;
+        continue;
+      }
+      out += ch;
+      i += 1;
       continue;
     }
     if (ch === '/' && src[i + 1] === '/') {
       out += src.slice(i);
       break;
     }
-    if (ch === '/' && src[i + 1] !== '*') {
-      const tail = out.slice(-32);
+    if (ch === '/' && src[i + 1] === '*') {
+      out += '/*';
+      state.inBlockComment = true;
+      i += 2;
+      continue;
+    }
+    if (ch === '\'' || ch === '"') {
+      state.quote = ch;
+      state.esc = false;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '`') {
+      state.inTemplateBody = true;
+      state.esc = false;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (state.templateExprDepths.length > 0) {
+      if (ch === '{') {
+        state.templateExprDepths[state.templateExprDepths.length - 1] += 1;
+        out += ch;
+        state.lastNonWs = ch;
+        state.codeTail = `${state.codeTail}${ch}`.slice(-32);
+        i += 1;
+        continue;
+      }
+      if (ch === '}') {
+        const topIdx = state.templateExprDepths.length - 1;
+        if (state.templateExprDepths[topIdx] === 0) {
+          state.templateExprDepths.pop();
+          state.inTemplateBody = true;
+          out += ch;
+          i += 1;
+          continue;
+        }
+        state.templateExprDepths[topIdx] -= 1;
+        out += ch;
+        state.lastNonWs = ch;
+        state.codeTail = `${state.codeTail}${ch}`.slice(-32);
+        i += 1;
+        continue;
+      }
+    }
+    if (ch === '/') {
+      const tail = state.codeTail;
       const isUrlScheme = /https?:$/.test(tail);
-      const canRegex = !isUrlScheme && (!lastNonWs || '=(,:!&|?+~^;{}['.includes(lastNonWs) || /\b(?:return|throw|case|in|of|typeof|delete|void|else)\s*$/.test(tail));
+      const canRegex = !isUrlScheme && (!state.lastNonWs || '=(,:!&|?+~^;{}['.includes(state.lastNonWs) || /\b(?:return|throw|case|in|of|typeof|delete|void|else)\s*$/.test(tail));
       if (canRegex) {
         let j = i + 1;
         let inClass = false;
@@ -187,12 +297,12 @@ function maskRegexLiteralsInLine(line) {
           else if (rc === ']') inClass = false;
           else if (rc === '/' && !inClass) {
             closeIdx = j;
-            j++;
-            while (j < src.length && /[dgimsuvy]/.test(src[j])) j++;
+            j += 1;
+            while (j < src.length && /[dgimsuvy]/.test(src[j])) j += 1;
             closed = true;
             break;
           }
-          j++;
+          j += 1;
         }
         if (closed) {
           const body = src.slice(i + 1, closeIdx);
@@ -202,7 +312,8 @@ function maskRegexLiteralsInLine(line) {
           const looksLikeUnixPath = /^(?:Users|home|private|var|etc|opt|root)\b/.test(body) && !hasTrailingFlags;
           if (!looksLikeUnixPath) {
             out += ' '.repeat(j - i);
-            lastNonWs = '/';
+            state.lastNonWs = '/';
+            state.codeTail = `${state.codeTail}/`.slice(-32);
             i = j;
             continue;
           }
@@ -210,10 +321,27 @@ function maskRegexLiteralsInLine(line) {
       }
     }
     out += ch;
-    if (!/\s/.test(ch)) lastNonWs = ch;
-    i++;
+    if (!/\s/.test(ch)) state.lastNonWs = ch;
+    state.codeTail = `${state.codeTail}${ch}`.slice(-32);
+    i += 1;
   }
+  advanceJsMaskEmptyLine(state);
   return out;
+}
+
+function realpathSafe(p) {
+  const resolved = path.resolve(p);
+  try {
+    return typeof fs.realpathSync.native === 'function'
+      ? fs.realpathSync.native(resolved)
+      : fs.realpathSync(resolved);
+  } catch {
+    try {
+      return fs.realpathSync(resolved);
+    } catch {
+      return resolved;
+    }
+  }
 }
 
 function runCmdSafe(bin, args, cwd, timeoutMs = 8000, opts = {}) {
@@ -238,22 +366,32 @@ function runCmdSafe(bin, args, cwd, timeoutMs = 8000, opts = {}) {
 }
 
 function collectFilesToAudit(rootDir, stagedOnly = false) {
-  const hasGitDir = fs.existsSync(path.join(rootDir, '.git'));
-  const isGitRepo = hasGitDir || runCmdSafe('git', ['rev-parse', '--is-inside-work-tree'], rootDir).ok;
+  const canonicalRoot = realpathSafe(rootDir);
+  const hasGitDir = fs.existsSync(path.join(canonicalRoot, '.git'));
+  const isGitRepo = hasGitDir || runCmdSafe('git', ['rev-parse', '--is-inside-work-tree'], canonicalRoot).ok;
   if (isGitRepo) {
-    const topRes = runCmdSafe('git', ['rev-parse', '--show-toplevel'], rootDir);
-    const gitTopLevel = topRes.ok && topRes.stdout ? path.resolve(topRes.stdout) : path.resolve(rootDir);
-    const relPrefixRaw = toPosix(path.relative(gitTopLevel, path.resolve(rootDir))).replace(/^\.\//, '').replace(/\/+$/, '');
-    const repoRelPrefix = relPrefixRaw && relPrefixRaw !== '.' && !relPrefixRaw.startsWith('..') ? relPrefixRaw : '';
+    const topRes = runCmdSafe('git', ['rev-parse', '--show-toplevel'], canonicalRoot);
+    const gitTopLevel = topRes.ok && topRes.stdout ? realpathSafe(topRes.stdout) : canonicalRoot;
+    const prefixRes = runCmdSafe('git', ['rev-parse', '--show-prefix'], canonicalRoot, 8000, { trim: false });
+    let repoRelPrefix = '';
+    if (prefixRes.ok && prefixRes.stdout) {
+      repoRelPrefix = toPosix(prefixRes.stdout.replace(/[\r\n]+$/, '')).replace(/^\.\//, '').replace(/\/+$/, '');
+    }
+    if (!repoRelPrefix) {
+      const relPrefixRaw = toPosix(path.relative(gitTopLevel, canonicalRoot)).replace(/^\.\//, '').replace(/\/+$/, '');
+      if (relPrefixRaw && relPrefixRaw !== '.' && !relPrefixRaw.startsWith('..')) {
+        repoRelPrefix = relPrefixRaw;
+      }
+    }
     const args = stagedOnly
       ? ['diff', '--cached', '--name-only', '--diff-filter=ACMR', '--relative', '-z']
       : ['ls-files', '-z'];
-    const res = runCmdSafe('git', args, rootDir, 8000, { trim: false });
+    const res = runCmdSafe('git', args, canonicalRoot, 8000, { trim: false });
     if (res.ok) {
       const files = res.stdout.split('\0').filter(Boolean).map(toPosix);
       if (!stagedOnly) {
         // Also include untracked non-ignored files so newly created files are audited pre-commit
-        const untracked = runCmdSafe('git', ['ls-files', '--others', '--exclude-standard', '-z'], rootDir, 8000, { trim: false });
+        const untracked = runCmdSafe('git', ['ls-files', '--others', '--exclude-standard', '-z'], canonicalRoot, 8000, { trim: false });
         if (untracked.ok && untracked.stdout) {
           for (const u of untracked.stdout.split('\0').filter(Boolean).map(toPosix)) {
             if (!files.includes(u)) files.push(u);
@@ -301,6 +439,8 @@ function chunkAuditLine(line, chunkSize = 8192, overlap = 256) {
   return chunks;
 }
 
+const UNIX_PATH_LEADING_DELIM_RE = /[\s"'`(=:]/;
+
 /**
  * Scans a single text file for machine fingerprints (OS user paths, hostnames, LAN IPs).
  */
@@ -309,19 +449,24 @@ export function scanTextForFingerprints(text, relPath, {
   currentHostname = '',
 } = {}) {
   const findings = [];
-  const lines = String(text || '').split(/\r?\n/);
+  const rawText = String(text || '');
+  const lines = rawText.split(/\r?\n/);
   const isTestFile = isTestOrFixtureFile(relPath);
-  const canMaskRegex = isJsOrTsFile(relPath);
+  const canMaskRegex = isJsOrTsFile(relPath) && rawText.includes('/');
+  const jsMaskState = canMaskRegex ? createJsRegexMaskState() : null;
   const normUser = String(currentUsername || '').trim().toLowerCase();
   const normHost = String(currentHostname || '').trim().toLowerCase();
   const checkHost = normHost.length >= 5 && !GENERIC_HOSTNAMES.has(normHost);
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
-    if (!line) continue;
+    if (!line) {
+      if (jsMaskState) advanceJsMaskEmptyLine(jsMaskState);
+      continue;
+    }
     const lineNum = i + 1;
     const seenOffsets = new Set();
-    const maskedLine = canMaskRegex ? maskRegexLiteralsInLine(line) : line;
+    const maskedLine = canMaskRegex ? maskRegexLiteralsInLine(line, jsMaskState) : line;
     const maskedChunks = maskedLine !== line ? chunkAuditLine(maskedLine) : null;
 
     const rawChunks = chunkAuditLine(line);
@@ -335,6 +480,7 @@ export function scanTextForFingerprints(text, relPath, {
       let m;
       while ((m = WIN_USER_PATH_RE.exec(chunk)) !== null) {
         if (hasMoreLine && m.index + m[0].length >= chunk.length) continue;
+        if (offset > 0 && m.index === 0 && /\w/.test(line[offset - 1])) continue;
         const userSeg = m[2];
         const matchesCurrentUser = normUser.length >= 3 && normalizeUserSegment(userSeg).toLowerCase() === normUser;
         const absPos = offset + m.index;
@@ -355,6 +501,7 @@ export function scanTextForFingerprints(text, relPath, {
         WIN_USER_PATH_RE.lastIndex = 0;
         while ((m = WIN_USER_PATH_RE.exec(maskedChunk)) !== null) {
           if (hasMoreLine && m.index + m[0].length >= maskedChunk.length) continue;
+          if (offset > 0 && m.index === 0 && /\w/.test(maskedLine[offset - 1])) continue;
           const userSeg = m[2];
           const absPos = offset + m.index;
           if (seenOffsets.has(`win:${absPos}`) || isPlaceholderUser(userSeg)) continue;
@@ -374,9 +521,11 @@ export function scanTextForFingerprints(text, relPath, {
       UNIX_HOME_PATH_RE.lastIndex = 0;
       while ((m = UNIX_HOME_PATH_RE.exec(chunk)) !== null) {
         if (hasMoreLine && m.index + m[0].length >= chunk.length) continue;
+        const startsAtSlash = m[0].startsWith('/');
+        if (offset > 0 && m.index === 0 && startsAtSlash && !UNIX_PATH_LEADING_DELIM_RE.test(line[offset - 1])) continue;
         const userSeg = m[2];
         const matchesCurrentUser = normUser.length >= 3 && normalizeUserSegment(userSeg).toLowerCase() === normUser;
-        const absPos = offset + m.index;
+        const absPos = offset + m.index + (startsAtSlash ? 0 : 1);
         if (seenOffsets.has(`unix:${absPos}`)) continue;
         if (matchesCurrentUser) {
           seenOffsets.add(`unix:${absPos}`);
@@ -394,8 +543,10 @@ export function scanTextForFingerprints(text, relPath, {
         UNIX_HOME_PATH_RE.lastIndex = 0;
         while ((m = UNIX_HOME_PATH_RE.exec(maskedChunk)) !== null) {
           if (hasMoreLine && m.index + m[0].length >= maskedChunk.length) continue;
+          const startsAtSlash = m[0].startsWith('/');
+          if (offset > 0 && m.index === 0 && startsAtSlash && !UNIX_PATH_LEADING_DELIM_RE.test(maskedLine[offset - 1])) continue;
           const userSeg = m[2];
-          const absPos = offset + m.index;
+          const absPos = offset + m.index + (startsAtSlash ? 0 : 1);
           if (seenOffsets.has(`unix:${absPos}`) || isPlaceholderUser(userSeg)) continue;
           seenOffsets.add(`unix:${absPos}`);
           findings.push({
@@ -441,6 +592,7 @@ export function scanTextForFingerprints(text, relPath, {
         LAN_IP_RE.lastIndex = 0;
         while ((m = LAN_IP_RE.exec(maskedChunk)) !== null) {
           if (hasMoreLine && m.index + m[0].length >= maskedChunk.length) continue;
+          if (offset > 0 && m.index === 0 && /\w/.test(maskedLine[offset - 1])) continue;
           const absPos = offset + m.index;
           if (seenOffsets.has(`lan:${absPos}`)) continue;
           seenOffsets.add(`lan:${absPos}`);
@@ -464,20 +616,28 @@ export function scanTextForFingerprints(text, relPath, {
  */
 export function scanTextForSecrets(text, relPath) {
   const findings = [];
-  const lines = String(text || '').split(/\r?\n/);
+  const rawText = String(text || '');
+  const lines = rawText.split(/\r?\n/);
   const isTestFile = isTestOrFixtureFile(relPath);
-  const canMaskRegex = isJsOrTsFile(relPath);
+  const canMaskRegex = isJsOrTsFile(relPath) && rawText.includes('/');
+  const jsMaskState = canMaskRegex ? createJsRegexMaskState() : null;
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
-    if (!line) continue;
+    if (!line) {
+      if (jsMaskState) advanceJsMaskEmptyLine(jsMaskState);
+      continue;
+    }
     const seenOffsets = new Set();
-    const scanLine = canMaskRegex ? maskRegexLiteralsInLine(line) : line;
+    const scanLine = canMaskRegex ? maskRegexLiteralsInLine(line, jsMaskState) : line;
     for (const { text: chunk, offset } of chunkAuditLine(scanLine)) {
+      const hasMoreLine = offset + chunk.length < scanLine.length;
       for (const rule of SECRET_RULES) {
         rule.re.lastIndex = 0;
         let m;
         while ((m = rule.re.exec(chunk)) !== null) {
+          if (hasMoreLine && m.index + m[0].length >= chunk.length) continue;
+          if (offset > 0 && m.index === 0 && rule.id !== 'private_key' && /\w/.test(scanLine[offset - 1])) continue;
           const absPos = offset + m.index;
           const dedupKey = `${rule.id}:${absPos}`;
           if (seenOffsets.has(dedupKey)) continue;
@@ -786,14 +946,17 @@ export function checkVersionAndDocsParity(rootDir) {
     findings.push(...checkMarkdownLinks(readme, 'README.md', rootDir));
 
     if (canonicalVersion) {
-      const headerMatch = /^#\s+[^\n]*?\bv(\d+\.\d+\.\d+)\b/m.exec(readme);
+      const firstH1 = findFirstMarkdownH1(readme);
+      const headerMatch = firstH1
+        ? /\bv(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)(?![0-9A-Za-z+-])/.exec(firstH1.text)
+        : null;
       if (headerMatch && headerMatch[1] !== canonicalVersion) {
         findings.push({
           severity: 'error',
           category: 'docs',
           ruleId: 'readme_version_mismatch',
           file: 'README.md',
-          line: 1,
+          line: firstH1.line,
           message: `README.md title version v${headerMatch[1]} does not match v${canonicalVersion}`,
         });
       }
@@ -865,8 +1028,9 @@ export function checkVersionAndDocsParity(rootDir) {
     const changelog = chRead.text;
     findings.push(...checkMarkdownLinks(changelog, chRel, rootDir));
     if (canonicalVersion) {
-      const escaped = canonicalVersion.replace(/\./g, '\\.');
-      const hasSection = new RegExp(`^##\\s+\\[?v?${escaped}\\]?\\b`, 'm').test(changelog);
+      const escaped = escapeRegExp(canonicalVersion);
+      const cleanChangelog = stripMarkdownFencedBlocks(changelog);
+      const hasSection = new RegExp(`^##\\s+(?:\\[v?${escaped}\\]|v?${escaped})(?=$|[\\s\\])—–:|,(])`, 'm').test(cleanChangelog);
       if (!hasSection) {
         findings.push({
           severity: 'warn',
@@ -950,11 +1114,92 @@ export function checkVersionAndDocsParity(rootDir) {
   return { findings, meta };
 }
 
+function escapeRegExp(str) {
+  return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function stripMarkdownFencedBlocks(text) {
+  const lines = stripBom(text).split(/\r?\n/);
+  const out = [];
+  let fenceChar = '';
+  let fenceLen = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (!fenceChar) {
+      const openMatch = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+      if (openMatch) {
+        const marker = openMatch[1];
+        const rest = openMatch[2] || '';
+        if (!(marker[0] === '`' && rest.includes(marker))) {
+          fenceChar = marker[0];
+          fenceLen = marker.length;
+        }
+        out.push('');
+        continue;
+      }
+      out.push(line);
+    } else {
+      const closeMatch = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
+      if (closeMatch && closeMatch[1][0] === fenceChar && closeMatch[1].length >= fenceLen) {
+        fenceChar = '';
+        fenceLen = 0;
+      }
+      out.push('');
+    }
+  }
+  return out.join('\n');
+}
+
+function findFirstMarkdownH1(text) {
+  const strippedLines = stripMarkdownFencedBlocks(text).split('\n');
+  for (let i = 0; i < strippedLines.length; i += 1) {
+    const m = /^#\s+(.*)$/.exec(strippedLines[i]);
+    if (m) return { line: i + 1, text: m[1] };
+  }
+  return null;
+}
+
+function sanitizeGitRemoteUrl(rawUrl) {
+  const raw = String(rawUrl || '').trim();
+  if (!raw) return { url: raw, hasCredentials: false };
+
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(raw)) {
+    try {
+      const parsed = new URL(raw);
+      const isPlainSshUser = parsed.protocol === 'ssh:' && !parsed.password;
+      const hasCredentials = Boolean(parsed.password || (parsed.username && !isPlainSshUser));
+      if (!hasCredentials) return { url: raw, hasCredentials: false };
+      parsed.username = '';
+      parsed.password = '';
+      return { url: parsed.toString(), hasCredentials: true };
+    } catch {
+      const schemeAuthRe = /^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s]+)@/;
+      const m = schemeAuthRe.exec(raw);
+      if (!m) return { url: raw, hasCredentials: false };
+      const scheme = m[1].toLowerCase();
+      const userinfo = m[2];
+      if (scheme === 'ssh://' && !userinfo.includes(':')) {
+        return { url: raw, hasCredentials: false };
+      }
+      return { url: raw.replace(schemeAuthRe, '$1***@'), hasCredentials: true };
+    }
+  }
+
+  // SCP-style SSH URL with embedded password: user:pass@host:org/repo.git (never flags normal git@host:org/repo.git)
+  const scpPassRe = /^([^/\s:@]+):([^/\s@]+)@([^/\s:]+:.*)$/;
+  if (scpPassRe.test(raw)) {
+    return { url: raw.replace(scpPassRe, '***@$3'), hasCredentials: true };
+  }
+
+  return { url: raw, hasCredentials: false };
+}
+
 /**
  * Optional remote check against origin branch and GitHub Releases via git/gh.
  */
 function checkRemoteSync(rootDir, canonicalVersion) {
   const findings = [];
+  const gitDir = realpathSafe(rootDir);
   const remoteInfo = {
     originUrl: null,
     ahead: 0,
@@ -963,9 +1208,20 @@ function checkRemoteSync(rootDir, canonicalVersion) {
     latestReleaseTag: null,
   };
 
-  const originRes = runCmdSafe('git', ['remote', 'get-url', 'origin'], rootDir);
+  const originRes = runCmdSafe('git', ['remote', 'get-url', 'origin'], gitDir);
   if (originRes.ok) {
-    remoteInfo.originUrl = originRes.stdout;
+    const sanitized = sanitizeGitRemoteUrl(originRes.stdout);
+    remoteInfo.originUrl = sanitized.url;
+    if (sanitized.hasCredentials) {
+      findings.push({
+        severity: 'warn',
+        category: 'privacy',
+        ruleId: 'remote_origin_credentials',
+        file: '.git/config',
+        line: 1,
+        message: 'Git remote "origin" URL contains embedded credentials (redacted from report)',
+      });
+    }
   } else {
     findings.push({
       severity: 'warn',
@@ -978,7 +1234,7 @@ function checkRemoteSync(rootDir, canonicalVersion) {
     return { findings, remoteInfo };
   }
 
-  const statusRes = runCmdSafe('git', ['status', '--porcelain'], rootDir, 8000, { trim: false });
+  const statusRes = runCmdSafe('git', ['status', '--porcelain'], gitDir, 8000, { trim: false });
   if (statusRes.ok && statusRes.stdout.trim()) {
     const lines = statusRes.stdout.split(/\r?\n/).filter((l) => l.trim().length > 0);
     remoteInfo.uncommittedCount = lines.length;
@@ -992,7 +1248,7 @@ function checkRemoteSync(rootDir, canonicalVersion) {
     });
   }
 
-  const abRes = runCmdSafe('git', ['rev-list', '--left-right', '--count', 'HEAD...@{u}'], rootDir);
+  const abRes = runCmdSafe('git', ['rev-list', '--left-right', '--count', 'HEAD...@{u}'], gitDir);
   if (abRes.ok && abRes.stdout) {
     const [ahead, behind] = abRes.stdout.split(/\s+/).map(Number);
     remoteInfo.ahead = Number.isFinite(ahead) ? ahead : 0;
@@ -1019,7 +1275,7 @@ function checkRemoteSync(rootDir, canonicalVersion) {
     }
   }
 
-  const ghRes = runCmdSafe('gh', ['release', 'list', '--limit', '1', '--json', 'tagName'], rootDir, 10000);
+  const ghRes = runCmdSafe('gh', ['release', 'list', '--limit', '1', '--json', 'tagName'], gitDir, 10000);
   if (ghRes.ok && ghRes.stdout) {
     try {
       const arr = JSON.parse(ghRes.stdout);
