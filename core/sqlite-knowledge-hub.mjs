@@ -102,6 +102,13 @@ function isSafeCcrRegex(pattern = '') {
       groupStack.push({ hasQuantifier: false, hasAlternation: false });
       hasAtom = false;
       prevAtomQuantified = false;
+      if (pattern[i + 1] === '?') {
+        if (pattern[i + 2] === ':') {
+          i += 2;
+        } else {
+          return false;
+        }
+      }
       continue;
     }
     if (ch === ')') {
@@ -350,13 +357,12 @@ export class SqliteKnowledgeHub {
       return null;
     }
 
-    const dir = dirname(this.dbPath);
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-
     const maxAttempts = 3;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       let db = null;
       try {
+        const dir = dirname(this.dbPath);
+        if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
         db = new DatabaseSyncCtor(this.dbPath);
         db.exec('PRAGMA busy_timeout = 750;');
         db.exec('PRAGMA journal_mode = WAL;');
@@ -370,10 +376,11 @@ export class SqliteKnowledgeHub {
         }
         db.exec(`
         CREATE TABLE IF NOT EXISTS repair_kv_snapshots (
-          bucket_key TEXT PRIMARY KEY,
           ws_key TEXT NOT NULL,
+          bucket_key TEXT NOT NULL,
           items_json TEXT NOT NULL,
-          updated_at INTEGER NOT NULL
+          updated_at INTEGER NOT NULL,
+          PRIMARY KEY (ws_key, bucket_key)
         );
         CREATE INDEX IF NOT EXISTS idx_repair_ws ON repair_kv_snapshots (ws_key, updated_at DESC);
 
@@ -454,6 +461,32 @@ export class SqliteKnowledgeHub {
         );
         CREATE INDEX IF NOT EXISTS idx_episodes_ws ON session_episodes (ws_key, updated_at DESC);
       `);
+        // Migrate legacy repair_kv_snapshots (global bucket_key PK) -> composite PRIMARY KEY (ws_key, bucket_key)
+        const repairCols = db.prepare('PRAGMA table_info(repair_kv_snapshots)').all();
+        const repairPkCols = repairCols.filter((c) => Number(c.pk) > 0).map((c) => String(c.name));
+        if (repairPkCols.length === 1 && repairPkCols[0] === 'bucket_key') {
+          db.exec('BEGIN IMMEDIATE;');
+          try {
+            db.exec(`
+              CREATE TABLE IF NOT EXISTS repair_kv_snapshots_v2 (
+                ws_key TEXT NOT NULL,
+                bucket_key TEXT NOT NULL,
+                items_json TEXT NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (ws_key, bucket_key)
+              );
+              INSERT OR REPLACE INTO repair_kv_snapshots_v2 (ws_key, bucket_key, items_json, updated_at)
+              SELECT ws_key, bucket_key, items_json, updated_at FROM repair_kv_snapshots;
+              DROP TABLE repair_kv_snapshots;
+              ALTER TABLE repair_kv_snapshots_v2 RENAME TO repair_kv_snapshots;
+              CREATE INDEX IF NOT EXISTS idx_repair_ws ON repair_kv_snapshots (ws_key, updated_at DESC);
+            `);
+            db.exec('COMMIT;');
+          } catch (migErr) {
+            try { db.exec('ROLLBACK;'); } catch {}
+            throw migErr;
+          }
+        }
         this._clearStmtCache();
         this.db = db;
         this._stmtCacheDb = db;
@@ -582,10 +615,9 @@ export class SqliteKnowledgeHub {
     if (db) {
       try {
         const stmt = this._prepare(db, `
-          INSERT INTO repair_kv_snapshots (bucket_key, ws_key, items_json, updated_at)
+          INSERT INTO repair_kv_snapshots (ws_key, bucket_key, items_json, updated_at)
           VALUES (?, ?, ?, ?)
-          ON CONFLICT(bucket_key) DO UPDATE SET
-            ws_key = excluded.ws_key,
+          ON CONFLICT(ws_key, bucket_key) DO UPDATE SET
             items_json = excluded.items_json,
             updated_at = excluded.updated_at
         `);
@@ -602,7 +634,7 @@ export class SqliteKnowledgeHub {
         db.exec('BEGIN IMMEDIATE;');
         try {
           for (const m of matched) {
-            stmt.run(m.bucketKey, wsKey, JSON.stringify(m.items), now);
+            stmt.run(wsKey, m.bucketKey, JSON.stringify(m.items), now);
           }
           pruneStmt.run(wsKey, wsKey, this.maxBucketsPerWs);
           db.exec('COMMIT;');
@@ -1466,7 +1498,7 @@ export class SqliteKnowledgeHub {
         if (isTransientSqliteBusy(err)) {
           return { ok: false, error: 'sqlite_busy', transient: true, items: [] };
         }
-        rawRows = [];
+        return { ok: false, error: asStr(err?.message, 'sqlite_error') || 'sqlite_error', items: [] };
       }
     } else if (this.backend !== 'json_fallback') {
       return { ok: false, error: 'sqlite_busy', transient: true, items: [] };
@@ -1615,16 +1647,17 @@ export class SqliteKnowledgeHub {
     const db = this._ensureDb();
     if (db) {
       try {
-        const rows = wsKey
-          ? this._prepare(db, "SELECT id, confidence, updated_at FROM project_instincts WHERE ws_key = ? AND promoted_skill = ''").all(wsKey)
-          : this._prepare(db, "SELECT id, confidence, updated_at FROM project_instincts WHERE promoted_skill = ''").all();
-        const delStmt = this._prepare(db, 'DELETE FROM project_instincts WHERE id = ?');
+        const selectStmt = wsKey
+          ? this._prepare(db, "SELECT id, confidence, updated_at FROM project_instincts WHERE ws_key = ? AND promoted_skill = ''")
+          : this._prepare(db, "SELECT id, confidence, updated_at FROM project_instincts WHERE promoted_skill = ''");
+        const delStmt = this._prepare(db, "DELETE FROM project_instincts WHERE id = ? AND promoted_skill = ''");
         db.exec('BEGIN IMMEDIATE;');
         try {
+          const rows = wsKey ? selectStmt.all(wsKey) : selectStmt.all();
           for (const r of rows) {
             if (this._computeDecayedConfidence(r.confidence, r.updated_at, now) < minKeep) {
-              delStmt.run(r.id);
-              removed++;
+              const info = delStmt.run(r.id);
+              removed += Number(info?.changes || 0);
             }
           }
           db.exec('COMMIT;');
@@ -1890,8 +1923,8 @@ export class SqliteKnowledgeHub {
       const regexDeadline = Date.now() + 40;
       for (let i = 0; i < totalLines; i++) {
         if (usingRegex && (i & 3) === 0 && Date.now() > regexDeadline) {
-          usingRegex = false;
-          matcher = substrMatcher;
+          truncated = true;
+          break;
         }
         if (matcher(lines[i])) {
           matchCount += 1;
@@ -2203,31 +2236,43 @@ export class SqliteKnowledgeHub {
         const rows = wsKey
           ? this._prepare(db, 'SELECT * FROM session_episodes WHERE ws_key = ? ORDER BY updated_at DESC LIMIT 120').all(wsKey)
           : this._prepare(db, 'SELECT * FROM session_episodes ORDER BY updated_at DESC LIMIT 120').all();
-        return rows.map((r) => this._normalizeEpisodeRow(r)).filter(Boolean);
-      } catch {
-        return [];
+        return { ok: true, items: rows.map((r) => this._normalizeEpisodeRow(r)).filter(Boolean) };
+      } catch (err) {
+        if (isTransientSqliteBusy(err)) {
+          return { ok: false, items: [], error: 'sqlite_busy', transient: true };
+        }
+        return { ok: false, items: [], error: asStr(err?.message, 'sqlite_error') || 'sqlite_error', transient: false };
       }
     }
     if (this.backend !== 'json_fallback') {
-      return [];
+      return { ok: false, items: [], error: 'sqlite_busy', transient: true };
     }
     const doc = this._readFallbackDoc();
     const rawList = wsKey
       ? (Array.isArray(doc.sessionEpisodes[wsKey]) ? doc.sessionEpisodes[wsKey] : [])
       : Object.values(doc.sessionEpisodes).flat().filter(Boolean);
-    return rawList
+    const items = rawList
       .map((r) => this._normalizeEpisodeRow(r))
       .filter(Boolean)
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, 120);
+    return { ok: true, items };
   }
 
   searchSessionEpisodes({ workspaceRoot = '', query = '', kind = '', limit = 8 } = {}) {
     const wsKey = normWsKey(workspaceRoot);
     const cleanKind = asStr(kind).trim().toLowerCase();
     const maxItems = clampInt(limit, 1, 50, 8);
-    const episodes = this._loadEpisodesForWorkspace(wsKey)
-      .filter((ep) => !cleanKind || ep.kind === cleanKind);
+    const loaded = this._loadEpisodesForWorkspace(wsKey);
+    if (!loaded.ok) {
+      return {
+        ok: false,
+        error: loaded.error,
+        ...(loaded.transient ? { transient: true } : {}),
+        items: [],
+      };
+    }
+    const episodes = loaded.items.filter((ep) => !cleanKind || ep.kind === cleanKind);
 
     const cleanQuery = asStr(query).trim();
     if (!cleanQuery) {
@@ -2266,7 +2311,18 @@ export class SqliteKnowledgeHub {
     const wsKey = normWsKey(workspaceRoot);
     const cleanAnchor = asStr(anchorId).trim();
     if (!cleanAnchor) return { ok: false, error: 'missing_anchor_id', items: [] };
-    const episodes = this._loadEpisodesForWorkspace(wsKey)
+    const loaded = this._loadEpisodesForWorkspace(wsKey);
+    if (!loaded.ok) {
+      return {
+        ok: false,
+        error: loaded.error,
+        ...(loaded.transient ? { transient: true } : {}),
+        anchorId: cleanAnchor,
+        items: [],
+      };
+    }
+    const episodes = loaded.items
+      .slice()
       .sort((a, b) => a.updatedAt - b.updatedAt || a.createdAt - b.createdAt);
     const idx = episodes.findIndex((ep) => ep.id === cleanAnchor || ep.id.startsWith(cleanAnchor));
     if (idx === -1) return { ok: false, error: 'anchor_not_found', anchorId: cleanAnchor, items: [] };
@@ -2288,7 +2344,16 @@ export class SqliteKnowledgeHub {
       .filter(Boolean)
       .slice(0, 20);
     if (targetIds.length === 0) return { ok: true, items: [] };
-    const episodes = this._loadEpisodesForWorkspace(wsKey);
+    const loaded = this._loadEpisodesForWorkspace(wsKey);
+    if (!loaded.ok) {
+      return {
+        ok: false,
+        error: loaded.error,
+        ...(loaded.transient ? { transient: true } : {}),
+        items: [],
+      };
+    }
+    const episodes = loaded.items;
     const items = [];
     for (const target of targetIds) {
       const hit = episodes.find((ep) => ep.id === target || ep.id.startsWith(target));

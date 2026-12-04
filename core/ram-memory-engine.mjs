@@ -101,6 +101,10 @@ function estimateSkeletonRecordBytes(record = {}) {
   return formattedBytes + 256;
 }
 
+function isOutsideWorkspaceRel(rel) {
+  return !rel || rel === '..' || rel.startsWith('../') || path.isAbsolute(rel);
+}
+
 /**
  * Deterministic FNV-1a bucket mapping for a relative file or directory path.
  * A given file always lands in the exact same RAM bucket.
@@ -403,6 +407,7 @@ export class RamMemoryEngine {
         lastAccessTs: Date.now(),
         totalBytes: 0,
         epoch: 0,
+        warmSeq: 0,
         _warmAsyncPromise: null,
         _wantWatcherOnWarm: false,
       };
@@ -445,7 +450,7 @@ export class RamMemoryEngine {
       }
       if (!realTarget) return null;
       const realRel = toRelPath(realWs, realTarget);
-      if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) {
+      if (isOutsideWorkspaceRel(realRel)) {
         return null;
       }
       return { realWs, realTarget, realRel };
@@ -495,7 +500,7 @@ export class RamMemoryEngine {
     const relCand = path.isAbsolute(raw)
       ? toRelPath(ws.absRoot, path.resolve(raw))
       : raw.replace(/\\/g, '/').replace(/^\.\//, '');
-    if (!relCand || relCand.startsWith('..') || path.isAbsolute(relCand)) return null;
+    if (isOutsideWorkspaceRel(relCand)) return null;
     const canonical = this._resolveCanonicalRel(ws, relCand);
     return ws.files.get(canonical) || null;
   }
@@ -914,7 +919,7 @@ export class RamMemoryEngine {
 
     let absPath = path.isAbsolute(filePath) ? path.resolve(filePath) : path.resolve(ws.absRoot, filePath);
     let relPath = toRelPath(ws.absRoot, absPath);
-    if (!relPath || relPath.startsWith('..') || path.isAbsolute(relPath)) return null;
+    if (isOutsideWorkspaceRel(relPath)) return null;
 
     const realInfo = this._resolveSafeRealPathInWorkspace(ws, absPath);
     if (!realInfo) {
@@ -962,7 +967,7 @@ export class RamMemoryEngine {
         const nativeTarget = fs.realpathSync.native ? fs.realpathSync.native(absPath) : fs.realpathSync(absPath);
         const nativeRoot = fs.realpathSync.native ? fs.realpathSync.native(ws.absRoot) : fs.realpathSync(ws.absRoot);
         const computed = toRelPath(nativeRoot, nativeTarget);
-        if (computed && !computed.startsWith('..') && !path.isAbsolute(computed)) {
+        if (!isOutsideWorkspaceRel(computed)) {
           diskRel = computed;
         }
       } catch {}
@@ -1310,7 +1315,7 @@ export class RamMemoryEngine {
             }
           } else {
             const childRel = toRelPath(ws.absRoot, fullPath);
-            if (childRel && !childRel.startsWith('..') && !path.isAbsolute(childRel)) {
+            if (!isOutsideWorkspaceRel(childRel)) {
               if (this.resolveWorkspaceEntry(ws, childRel)) {
                 this.removeEntry(ws, childRel);
               }
@@ -1543,9 +1548,19 @@ export class RamMemoryEngine {
       }
     }
 
-    // Prune files deleted from disk since last warm
+    // Prune files deleted or replaced by non-regular entries since last warm
+    const discoveryTruncated = discovered.size >= maxFiles;
     for (const existingRel of Array.from(ws.files.keys())) {
       if (!discovered.has(existingRel)) {
+        if (discoveryTruncated) {
+          let keepFile = false;
+          try {
+            keepFile = fs.lstatSync(path.join(ws.absRoot, existingRel)).isFile();
+          } catch {
+            keepFile = false;
+          }
+          if (keepFile) continue;
+        }
         this.removeEntry(ws, existingRel, { rebuildDeps: false });
       }
     }
@@ -1557,6 +1572,7 @@ export class RamMemoryEngine {
     }
     ws.warmedAt = Date.now();
     ws.partialLazyLoad = false;
+    ws.warmSeq = (ws.warmSeq || 0) + 1;
 
     let symbolsCount = 0;
     for (const e of ws.files.values()) symbolsCount += e.symbols.length;
@@ -1588,6 +1604,7 @@ export class RamMemoryEngine {
     }
 
     const startEpoch = ws.epoch;
+    const startWarmSeq = ws.warmSeq || 0;
     let warmSucceeded = false;
     const batchId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const runPromise = (async () => {
@@ -1640,61 +1657,85 @@ export class RamMemoryEngine {
 
       const filteredBatch = [];
       const stageKeys = [];
-      for (const f of changedFiles) {
-        if (!CODE_EXTENSIONS.has(f.ext) || f.stat.size > 1024 * 1024) continue;
-        const sha1 = computeBufSha1(f.buf);
-        f.sha1 = sha1;
-        const cached = cachedAstMap.get(f.relPath);
-        const isStaleGoCache = f.ext === '.go' && cached && (!Array.isArray(cached.meta?.imports) || cached.meta.imports.length === 0) && f.buf.includes('import');
-        if (cached && cached.sha1 === sha1 && cached.meta && !isStaleGoCache) {
-          metaByRel.set(f.relPath, cached.meta);
-          continue;
-        }
-        const stageKey = `\0stage:${batchId}:${f.relPath}`;
-        const stageSlice = ws.arena ? ws.arena.writeBuffer(stageKey, f.buf) : null;
-        if (stageSlice) {
-          stageKeys.push(stageKey);
-          const item = {
-            relPath: f.relPath,
-            ext: f.ext,
-            sab: stageSlice.sab,
-            byteOffset: stageSlice.byteOffset,
-            byteLength: stageSlice.byteLength,
-          };
-          if (!stageSlice.isShared) {
-            item.text = f.buf.toString('utf8');
+      let parsed = [];
+      try {
+        for (const f of changedFiles) {
+          if (!CODE_EXTENSIONS.has(f.ext) || f.stat.size > 1024 * 1024) continue;
+          const sha1 = computeBufSha1(f.buf);
+          f.sha1 = sha1;
+          const cached = cachedAstMap.get(f.relPath);
+          const isStaleGoCache = f.ext === '.go' && cached && (!Array.isArray(cached.meta?.imports) || cached.meta.imports.length === 0) && f.buf.includes('import');
+          if (cached && cached.sha1 === sha1 && cached.meta && !isStaleGoCache) {
+            metaByRel.set(f.relPath, cached.meta);
+            continue;
           }
-          filteredBatch.push(item);
-        } else {
-          filteredBatch.push({ relPath: f.relPath, ext: f.ext, text: f.buf.toString('utf8') });
+          const stageKey = `\0stage:${batchId}:${f.relPath}`;
+          const stageSlice = ws.arena ? ws.arena.writeBuffer(stageKey, f.buf) : null;
+          if (stageSlice) {
+            stageKeys.push(stageKey);
+            const item = {
+              relPath: f.relPath,
+              ext: f.ext,
+              sab: stageSlice.sab,
+              byteOffset: stageSlice.byteOffset,
+              byteLength: stageSlice.byteLength,
+            };
+            if (!stageSlice.isShared) {
+              item.text = f.buf.toString('utf8');
+            }
+            filteredBatch.push(item);
+          } else {
+            filteredBatch.push({ relPath: f.relPath, ext: f.ext, text: f.buf.toString('utf8') });
+          }
+        }
+
+        if (filteredBatch.length > 0) {
+          if (filteredBatch.some((p) => p.sab)) {
+            this.sotaStats.zeroCopyBatches += 1;
+          }
+          const { runCpuBatch } = await import('./cpu-worker-pool.mjs');
+          parsed = await runCpuBatch('parseMetadataBatch', filteredBatch, { minItemsForWorkers: 25 });
+        }
+      } finally {
+        for (const sk of stageKeys) {
+          ws.arena?.freeFile(sk);
         }
       }
 
+      if (this.workspaces.get(ws.wsKey) !== ws || ws.epoch !== startEpoch) {
+        return {
+          ok: false,
+          evicted: true,
+          workspace: ws.absRoot,
+          filesLoaded: 0,
+          symbolsCount: 0,
+          usedMb: 0,
+          budgetMb: this.budgetMb,
+          elapsedMs: Date.now() - startMs,
+        };
+      }
+
+      if ((ws.warmSeq || 0) !== startWarmSeq) {
+        if (startWatcher || ws._wantWatcherOnWarm) {
+          this.ensureWatcher(ws);
+        }
+        warmSucceeded = true;
+        let symbolsCount = 0;
+        for (const e of ws.files.values()) symbolsCount += e.symbols.length;
+        return {
+          ok: true,
+          workspace: ws.absRoot,
+          filesLoaded: ws.files.size,
+          symbolsCount,
+          trigramsIndexed: ws.trigramIndex.size,
+          parallelParsedCount: filteredBatch.length,
+          usedMb: Number((ws.totalBytes / (1024 * 1024)).toFixed(2)),
+          budgetMb: this.budgetMb,
+          elapsedMs: Date.now() - startMs,
+        };
+      }
+
       if (filteredBatch.length > 0) {
-        if (filteredBatch.some((p) => p.sab)) {
-          this.sotaStats.zeroCopyBatches += 1;
-        }
-        let parsed = [];
-        try {
-          const { runCpuBatch } = await import('./cpu-worker-pool.mjs');
-          parsed = await runCpuBatch('parseMetadataBatch', filteredBatch, { minItemsForWorkers: 25 });
-        } finally {
-          for (const sk of stageKeys) {
-            ws.arena?.freeFile(sk);
-          }
-        }
-        if (this.workspaces.get(ws.wsKey) !== ws || ws.epoch !== startEpoch) {
-          return {
-            ok: false,
-            evicted: true,
-            workspace: ws.absRoot,
-            filesLoaded: 0,
-            symbolsCount: 0,
-            usedMb: 0,
-            budgetMb: this.budgetMb,
-            elapsedMs: Date.now() - startMs,
-          };
-        }
         const newAstEntries = [];
         for (const item of parsed || []) {
           if (item?.relPath && item?.meta) {
@@ -1760,8 +1801,16 @@ export class RamMemoryEngine {
       }
 
       for (const existingRel of Array.from(ws.files.keys())) {
-        if (!discovered.has(existingRel) && !fs.existsSync(path.join(ws.absRoot, existingRel))) {
-          this.removeEntry(ws, existingRel, { rebuildDeps: false });
+        if (!discovered.has(existingRel)) {
+          let isRegularFile = false;
+          try {
+            isRegularFile = fs.lstatSync(path.join(ws.absRoot, existingRel)).isFile();
+          } catch {
+            isRegularFile = false;
+          }
+          if (!isRegularFile) {
+            this.removeEntry(ws, existingRel, { rebuildDeps: false });
+          }
         }
       }
 
@@ -1772,6 +1821,7 @@ export class RamMemoryEngine {
       }
       ws.warmedAt = Date.now();
       ws.partialLazyLoad = false;
+      ws.warmSeq = (ws.warmSeq || 0) + 1;
       warmSucceeded = true;
 
       let symbolsCount = 0;
@@ -1884,7 +1934,7 @@ export class RamMemoryEngine {
 
     const absTarget = path.isAbsolute(filePath) ? path.resolve(filePath) : path.resolve(ws.absRoot, filePath);
     const relPath = toRelPath(ws.absRoot, absTarget);
-    if (!relPath || relPath.startsWith('..') || path.isAbsolute(relPath)) {
+    if (isOutsideWorkspaceRel(relPath)) {
       return { ok: false, formatted: 'Access denied: filePath is outside the workspace boundary.' };
     }
     const realInfo = this._resolveSafeRealPathInWorkspace(ws, absTarget);
@@ -2246,7 +2296,7 @@ export class RamMemoryEngine {
         ? path.resolve(rawPath)
         : path.resolve(ws.absRoot, rawPath);
       const rel = toRelPath(ws.absRoot, absTarget);
-      if (!rel || rel.startsWith('..')) continue;
+      if (isOutsideWorkspaceRel(rel)) continue;
       const canon = this._resolveCanonicalRel(ws, rel);
       ws.trajectoryAnchorQueue.add(canon);
       addedAnchors.push(canon);
