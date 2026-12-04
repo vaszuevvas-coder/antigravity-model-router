@@ -19,6 +19,84 @@ const SECRET_FAULT_FILENAME_RE =
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = join(__dirname, '..');
 const MAX_TRACKER_TASKS = 64;
+const MAX_FAULT_FRAME_CHARS = 650;
+const CONSUMPTION_LOCK_WAIT_MS = 300;
+const FAULT_FRAME_HEADER_PATH_RE = /^🔬 \[Fault Frame: (.+?):L\d+-L\d+\]/;
+
+function isPlainObject(val) {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
+function normalizeEditedMap(rawEdited) {
+  if (!isPlainObject(rawEdited)) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(rawEdited)) {
+    if (!k || UNSAFE_KEYS.has(k.toLowerCase())) continue;
+    if (isPlainObject(v)) {
+      out[k] = {
+        verifyOk: Boolean(v.verifyOk),
+        ts: Number.isFinite(Number(v.ts)) ? Number(v.ts) : 0,
+      };
+    } else {
+      out[k] = { verifyOk: false, ts: 0 };
+    }
+  }
+  return out;
+}
+
+function normalizeStringList(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  return rawList.filter((item) => typeof item === 'string' && item.trim().length > 0);
+}
+
+function normalizeTaskRecord(rawTask) {
+  if (!isPlainObject(rawTask)) return null;
+  const brokenDependentsByProvider = {};
+  if (isPlainObject(rawTask.brokenDependentsByProvider)) {
+    for (const [k, v] of Object.entries(rawTask.brokenDependentsByProvider)) {
+      if (!k || UNSAFE_KEYS.has(k.toLowerCase()) || !Array.isArray(v)) continue;
+      brokenDependentsByProvider[k] = v.filter((d) => typeof d === 'string' && d.trim().length > 0);
+    }
+  }
+  const brokenAlertsByProvider = {};
+  if (isPlainObject(rawTask.brokenAlertsByProvider)) {
+    for (const [k, v] of Object.entries(rawTask.brokenAlertsByProvider)) {
+      if (!k || UNSAFE_KEYS.has(k.toLowerCase()) || typeof v !== 'string') continue;
+      const trimmed = v.trim();
+      if (trimmed) brokenAlertsByProvider[k] = v;
+    }
+  }
+  return {
+    ...rawTask,
+    edited: normalizeEditedMap(rawTask.edited),
+    pendingDependents: normalizeStringList(rawTask.pendingDependents),
+    brokenDependentsByProvider,
+    brokenAlertsByProvider,
+    brokenContractAlert: typeof rawTask.brokenContractAlert === 'string' ? rawTask.brokenContractAlert : '',
+    faultFrame: typeof rawTask.faultFrame === 'string' ? rawTask.faultFrame : '',
+    faultFrameFile: typeof rawTask.faultFrameFile === 'string' ? rawTask.faultFrameFile : '',
+    faultFrameSourceFile: typeof rawTask.faultFrameSourceFile === 'string' ? rawTask.faultFrameSourceFile : '',
+    dirty: Boolean(rawTask.dirty),
+    ts: Number.isFinite(Number(rawTask.ts)) ? Number(rawTask.ts) : 0,
+    workspaceRoot: typeof rawTask.workspaceRoot === 'string' ? rawTask.workspaceRoot : '',
+    goal: typeof rawTask.goal === 'string' ? rawTask.goal : '',
+    inspectedFiles: normalizeStringList(rawTask.inspectedFiles),
+    activeContracts: normalizeStringList(rawTask.activeContracts),
+    invariants: normalizeStringList(rawTask.invariants),
+    hadBarrier: Boolean(rawTask.hadBarrier),
+    barrierActive: Boolean(rawTask.barrierActive),
+    failedFiles: normalizeStringList(rawTask.failedFiles),
+    lastBarrierSummary: typeof rawTask.lastBarrierSummary === 'string' ? rawTask.lastBarrierSummary : '',
+    crysSignaled: Boolean(rawTask.crysSignaled),
+  };
+}
+
+function extractFaultFrameRelPath(frameText = '', root = '') {
+  if (typeof frameText !== 'string' || !frameText) return '';
+  const m = FAULT_FRAME_HEADER_PATH_RE.exec(frameText);
+  if (!m || !m[1]) return '';
+  return root ? canonicalizeTrackedRelPath(m[1], root) : m[1].replace(/\\/g, '/');
+}
 
 function getCacheDir() {
   return resolveTunnelCacheDir(PLUGIN_ROOT);
@@ -368,10 +446,20 @@ export function extractFaultFrame(errorText = '', workspaceRoot = '') {
 
       const relPath = relFromRealRoot.replace(/\\/g, '/');
 
-      const header = `🔬 [Fault Frame: ${relPath}:L${start}-L${end}]`;
-      const codeBlock = `\`\`\`\n${framedLines.join('\n')}\n\`\`\``;
-      const result = redactSecretsInText(`${header}\n${codeBlock}`);
-      return result.length > 650 ? result.slice(0, 647) + '...' : result;
+      const rawHeader = redactSecretsInText(`🔬 [Fault Frame: ${relPath}:L${start}-L${end}]`);
+      const rawBody = redactSecretsInText(framedLines.join('\n'));
+      const fenceOpen = '\n```\n';
+      const fenceClose = '\n```';
+      const fenceOverhead = fenceOpen.length + fenceClose.length;
+      const maxHeaderChars = MAX_FAULT_FRAME_CHARS - fenceOverhead - 16;
+      const header = rawHeader.length > maxHeaderChars
+        ? `${rawHeader.slice(0, Math.max(0, maxHeaderChars - 3))}...`
+        : rawHeader;
+      const maxBodyChars = Math.max(0, MAX_FAULT_FRAME_CHARS - header.length - fenceOverhead);
+      const body = rawBody.length > maxBodyChars
+        ? (maxBodyChars >= 3 ? `${rawBody.slice(0, maxBodyChars - 3)}...` : rawBody.slice(0, maxBodyChars))
+        : rawBody;
+      return `${header}${fenceOpen}${body}${fenceClose}`;
     } catch {
       // Continue to next trace line
     }
@@ -459,13 +547,16 @@ export function recordTaskStep({
       rawExistingTask.workspaceRoot &&
       !sameWorkspaceRoot(workspaceRoot, rawExistingTask.workspaceRoot)
         ? null
-        : rawExistingTask;
+        : normalizeTaskRecord(rawExistingTask);
     const task = existingTask || {
       edited: {},
       pendingDependents: [],
       brokenDependentsByProvider: {},
+      brokenAlertsByProvider: {},
       brokenContractAlert: '',
       faultFrame: '',
+      faultFrameFile: '',
+      faultFrameSourceFile: '',
       dirty: false,
       ts: now,
       workspaceRoot: workspaceRoot || '',
@@ -479,19 +570,9 @@ export function recordTaskStep({
       lastBarrierSummary: '',
       crysSignaled: false,
     };
-    if (!task.edited || typeof task.edited !== 'object' || Array.isArray(task.edited)) task.edited = {};
-    if (!Array.isArray(task.pendingDependents)) task.pendingDependents = [];
-    if (!Array.isArray(task.activeContracts)) task.activeContracts = [];
-    if (!Array.isArray(task.inspectedFiles)) task.inspectedFiles = [];
-    if (!Array.isArray(task.invariants)) task.invariants = [];
-    if (!Array.isArray(task.failedFiles)) task.failedFiles = [];
-    if (!task.brokenDependentsByProvider || typeof task.brokenDependentsByProvider !== 'object' || Array.isArray(task.brokenDependentsByProvider)) {
-      task.brokenDependentsByProvider = {};
-    }
-    if (typeof task.goal !== 'string') task.goal = '';
-    if (typeof task.lastBarrierSummary !== 'string') task.lastBarrierSummary = '';
 
     const hasErrorText = typeof errorText === 'string' ? errorText.trim().length > 0 : Boolean(errorText);
+    const redactedAlert = redactSecretsInText(typeof brokenContractAlert === 'string' ? brokenContractAlert : '').trim();
     let currentRelFile = '';
     if (filePath) {
       const normSlash = String(filePath).replace(/\\/g, '/').toLowerCase();
@@ -522,14 +603,24 @@ export function recordTaskStep({
       if (ownedKey !== relFile) {
         delete task.brokenDependentsByProvider[ownedKey];
       }
+      for (const prevAlertKey of Object.keys(task.brokenAlertsByProvider)) {
+        if (prevAlertKey !== relFile && sameTrackedPath(prevAlertKey, relFile)) {
+          delete task.brokenAlertsByProvider[prevAlertKey];
+        }
+      }
       for (const [provKey, depArr] of Object.entries(task.brokenDependentsByProvider)) {
         if (!Array.isArray(depArr)) {
           delete task.brokenDependentsByProvider[provKey];
+          delete task.brokenAlertsByProvider[provKey];
           continue;
         }
         const filtered = depArr.filter((d) => !sameTrackedPath(d, relFile));
-        if (filtered.length > 0) task.brokenDependentsByProvider[provKey] = filtered;
-        else delete task.brokenDependentsByProvider[provKey];
+        if (filtered.length > 0) {
+          task.brokenDependentsByProvider[provKey] = filtered;
+        } else {
+          delete task.brokenDependentsByProvider[provKey];
+          delete task.brokenAlertsByProvider[provKey];
+        }
       }
 
       // Only add dependents that actually have broken import contracts to pendingDependents
@@ -547,6 +638,11 @@ export function recordTaskStep({
         task.brokenDependentsByProvider[relFile] = nextOwned;
       } else {
         delete task.brokenDependentsByProvider[relFile];
+      }
+      if (redactedAlert) {
+        task.brokenAlertsByProvider[relFile] = redactedAlert;
+      } else {
+        delete task.brokenAlertsByProvider[relFile];
       }
 
       const rebuiltPending = (task.pendingDependents || []).filter(
@@ -575,8 +671,22 @@ export function recordTaskStep({
       }
     }
 
-    if (filePath || brokenContractAlert) {
-      task.brokenContractAlert = redactSecretsInText(brokenContractAlert || '');
+    if (filePath) {
+      const activeProviderAlerts = [];
+      for (const alertText of Object.values(task.brokenAlertsByProvider)) {
+        if (alertText && !activeProviderAlerts.includes(alertText)) {
+          activeProviderAlerts.push(alertText);
+        }
+      }
+      if (activeProviderAlerts.length > 0) {
+        task.brokenContractAlert = activeProviderAlerts.join('\n');
+      } else if (redactedAlert) {
+        task.brokenContractAlert = redactedAlert;
+      } else if (task.pendingDependents.length === 0) {
+        task.brokenContractAlert = '';
+      }
+    } else if (redactedAlert) {
+      task.brokenContractAlert = redactedAlert;
     }
 
     const hasBrokenDeps = Array.isArray(brokenDependents) && brokenDependents.length > 0;
@@ -599,14 +709,43 @@ export function recordTaskStep({
       if (rawErrLine) {
         task.lastBarrierSummary = rawErrLine.slice(0, 90);
       }
-    } else if (verifyOk === true && !hasErrorText && !hasBrokenDeps && !task.brokenContractAlert) {
+    } else if (
+      verifyOk === true &&
+      !hasErrorText &&
+      !hasBrokenDeps &&
+      !task.brokenContractAlert &&
+      task.pendingDependents.length === 0
+    ) {
       task.barrierActive = false;
     }
 
     if (hasErrorText || !verifyOk) {
-      task.faultFrame = redactSecretsInText(extractFaultFrame(errorText, workspaceRoot) || '');
-    } else {
-      task.faultFrame = '';
+      const nextFrame = hasErrorText ? redactSecretsInText(extractFaultFrame(errorText, workspaceRoot) || '') : '';
+      if (nextFrame) {
+        task.faultFrame = nextFrame;
+        task.faultFrameFile = extractFaultFrameRelPath(nextFrame, root) || currentRelFile;
+        task.faultFrameSourceFile = currentRelFile;
+      }
+    } else if (task.faultFrame) {
+      const trackedFrameFile = task.faultFrameFile || extractFaultFrameRelPath(task.faultFrame, root);
+      const trackedSourceFile = task.faultFrameSourceFile || '';
+      const clearByFileMatch = Boolean(
+        currentRelFile && (
+          (trackedFrameFile && sameTrackedPath(currentRelFile, trackedFrameFile)) ||
+          (trackedSourceFile && sameTrackedPath(currentRelFile, trackedSourceFile))
+        )
+      );
+      const clearByFilelessClean = Boolean(
+        !currentRelFile && (
+          !trackedFrameFile ||
+          Object.entries(task.edited).every(([k, st]) => !sameTrackedPath(k, trackedFrameFile) || Boolean(st?.verifyOk))
+        )
+      );
+      if (clearByFileMatch || clearByFilelessClean) {
+        task.faultFrame = '';
+        task.faultFrameFile = '';
+        task.faultFrameSourceFile = '';
+      }
     }
 
     task.dirty = true;
@@ -630,6 +769,19 @@ export function recordTaskStep({
 export function consumeTaskExecutionHint({ workspaceRoot = '', conversationId = '' } = {}) {
   const trackerFile = getTrackerFile();
   if (!existsSync(trackerFile)) return '';
+
+  // Read-only fast-path: skip lock acquisition & rewrite when no dirty task needs consumption
+  const preState = normalizeTrackerState(safeReadJsonSync(trackerFile, createInitialState, { selfHeal: false }));
+  const preNow = Date.now();
+  const preKey = resolveTaskKeyInState(preState.tasks, conversationId, workspaceRoot);
+  const preTask = Object.hasOwn(preState.tasks, preKey) ? normalizeTaskRecord(preState.tasks[preKey]) : null;
+  if (!preTask || !preTask.dirty || preNow - preTask.ts > TTL_MS) {
+    return '';
+  }
+  if (workspaceRoot && preTask.workspaceRoot && !sameWorkspaceRoot(workspaceRoot, preTask.workspaceRoot)) {
+    return '';
+  }
+
   let hint = '';
 
   updateJsonAtomicSync(trackerFile, createInitialState, (rawState) => {
@@ -638,7 +790,8 @@ export function consumeTaskExecutionHint({ workspaceRoot = '', conversationId = 
     state.tasks = pruneTrackerTasks(state.tasks, now);
 
     const scopeKey = resolveTaskKeyInState(state.tasks, conversationId, workspaceRoot);
-    const task = Object.hasOwn(state.tasks, scopeKey) ? state.tasks[scopeKey] : null;
+    const rawTask = Object.hasOwn(state.tasks, scopeKey) ? state.tasks[scopeKey] : null;
+    const task = normalizeTaskRecord(rawTask);
     if (!task || !task.dirty) return state;
 
     if (workspaceRoot && task.workspaceRoot && !sameWorkspaceRoot(workspaceRoot, task.workspaceRoot)) {
@@ -647,13 +800,13 @@ export function consumeTaskExecutionHint({ workspaceRoot = '', conversationId = 
 
     const lines = [];
 
-    const editedEntries = Object.entries(task.edited || {});
+    const editedEntries = Object.entries(task.edited);
     if (editedEntries.length > 0) {
       const verifiedList = editedEntries
         .slice(-5)
-        .map(([f, st]) => `${f}(${st.verifyOk ? '✓' : '✗'})`)
+        .map(([f, st]) => `${f}(${st?.verifyOk ? '✓' : '✗'})`)
         .join(', ');
-      const pendingStr = task.pendingDependents?.length
+      const pendingStr = task.pendingDependents.length > 0
         ? ` | Broken dependents to fix: ${task.pendingDependents.slice(0, 4).join(', ')}`
         : ' | Contracts intact ✓';
       lines.push(`📋 [Task Progress] Edited: ${verifiedList}${pendingStr}`);
@@ -666,16 +819,19 @@ export function consumeTaskExecutionHint({ workspaceRoot = '', conversationId = 
     if (task.faultFrame) {
       lines.push(task.faultFrame);
       task.faultFrame = ''; // Cleared after single consumption
+      task.faultFrameFile = '';
+      task.faultFrameSourceFile = '';
     }
 
     task.dirty = false; // Emit once per edit/error event, do not spam on read_file steps
+    state.tasks[scopeKey] = task;
 
     if (lines.length > 0) {
       hint = lines.join('\n');
     }
 
     return state;
-  }, { spaces: 0 });
+  }, { spaces: 0, maxWaitMs: CONSUMPTION_LOCK_WAIT_MS });
 
   return hint;
 }
@@ -715,13 +871,16 @@ export function updateTaskBlackboard({
       rawExistingTask.workspaceRoot &&
       !sameWorkspaceRoot(workspaceRoot, rawExistingTask.workspaceRoot)
         ? null
-        : rawExistingTask;
+        : normalizeTaskRecord(rawExistingTask);
     const task = existingTask || {
       edited: {},
       pendingDependents: [],
       brokenDependentsByProvider: {},
+      brokenAlertsByProvider: {},
       brokenContractAlert: '',
       faultFrame: '',
+      faultFrameFile: '',
+      faultFrameSourceFile: '',
       dirty: false,
       ts: now,
       workspaceRoot: workspaceRoot || '',
@@ -735,14 +894,6 @@ export function updateTaskBlackboard({
       lastBarrierSummary: '',
       crysSignaled: false,
     };
-    if (!task.edited || typeof task.edited !== 'object' || Array.isArray(task.edited)) task.edited = {};
-    if (!Array.isArray(task.pendingDependents)) task.pendingDependents = [];
-    if (!task.brokenDependentsByProvider || typeof task.brokenDependentsByProvider !== 'object' || Array.isArray(task.brokenDependentsByProvider)) {
-      task.brokenDependentsByProvider = {};
-    }
-    if (!Array.isArray(task.activeContracts)) task.activeContracts = [];
-    if (!Array.isArray(task.inspectedFiles)) task.inspectedFiles = [];
-    if (!Array.isArray(task.invariants)) task.invariants = [];
 
     if (goal && typeof goal === 'string') {
       const cleanGoal = sanitizeBlackboardText(goal, 200);
@@ -818,7 +969,7 @@ export function formatBlackboardForSubagent(opts = {}) {
   } = opts && typeof opts === 'object' ? opts : {};
   const trackerFile = getTrackerFile();
   if (!existsSync(trackerFile)) return '';
-  const state = normalizeTrackerState(safeReadJsonSync(trackerFile, createInitialState));
+  const state = normalizeTrackerState(safeReadJsonSync(trackerFile, createInitialState, { selfHeal: false }));
   if (!state.tasks) return '';
 
   const now = Date.now();
@@ -834,16 +985,24 @@ export function formatBlackboardForSubagent(opts = {}) {
   let task = null;
   if (hasExplicitConvo || canCrossChat) {
     const scopeKey = resolveTaskKeyInState(state.tasks, conversationId, workspaceRoot);
-    task = Object.hasOwn(state.tasks, scopeKey) ? state.tasks[scopeKey] : null;
+    const direct = Object.hasOwn(state.tasks, scopeKey) ? normalizeTaskRecord(state.tasks[scopeKey]) : null;
+    if (
+      direct &&
+      now - direct.ts <= effectiveTtlMs &&
+      (!workspaceRoot || !direct.workspaceRoot || sameWorkspaceRoot(workspaceRoot, direct.workspaceRoot))
+    ) {
+      task = direct;
+    }
   }
   // Cross-chat workspace fallback is permitted ONLY for subagent / swarm_worker (never fresh standalone chats)
   if (!task && canCrossChat && workspaceRoot) {
     let latestTs = 0;
-    for (const candidate of Object.values(state.tasks)) {
-      if (!candidate || now - (candidate.ts || 0) > effectiveTtlMs) continue;
+    for (const rawCandidate of Object.values(state.tasks)) {
+      const candidate = normalizeTaskRecord(rawCandidate);
+      if (!candidate || now - candidate.ts > effectiveTtlMs) continue;
       if (candidate.workspaceRoot && sameWorkspaceRoot(candidate.workspaceRoot, workspaceRoot)) {
-        if ((candidate.ts || 0) > latestTs) {
-          latestTs = candidate.ts || 0;
+        if (candidate.ts > latestTs) {
+          latestTs = candidate.ts;
           task = candidate;
         }
       }
@@ -851,17 +1010,10 @@ export function formatBlackboardForSubagent(opts = {}) {
   }
   if (!task) return '';
 
-  if (now - (task.ts || 0) > effectiveTtlMs) return '';
-  if (workspaceRoot && task.workspaceRoot && !sameWorkspaceRoot(workspaceRoot, task.workspaceRoot)) return '';
-
-  const editedEntries = Object.entries(task.edited || {});
+  const editedEntries = Object.entries(task.edited);
   const safeGoal = sanitizeBlackboardText(task.goal || '', 200);
-  const safeContracts = Array.isArray(task.activeContracts)
-    ? task.activeContracts.map((c) => sanitizeBlackboardText(c)).filter(Boolean)
-    : [];
-  const safeInvariants = Array.isArray(task.invariants)
-    ? task.invariants.map((inv) => sanitizeBlackboardText(inv)).filter(Boolean)
-    : [];
+  const safeContracts = task.activeContracts.map((c) => sanitizeBlackboardText(c)).filter(Boolean);
+  const safeInvariants = task.invariants.map((inv) => sanitizeBlackboardText(inv)).filter(Boolean);
   const hasGoal = Boolean(safeGoal);
   const hasEdited = editedEntries.length > 0;
   const hasContracts = safeContracts.length > 0;
@@ -879,7 +1031,7 @@ export function formatBlackboardForSubagent(opts = {}) {
   if (hasEdited) {
     const verified = editedEntries
       .slice(-4)
-      .map(([f, st]) => `${f}(${st.verifyOk ? '✓' : '✗'})`)
+      .map(([f, st]) => `${f}(${st?.verifyOk ? '✓' : '✗'})`)
       .join(', ');
     lines.push(`- Edited: ${verified}`);
   }
@@ -907,6 +1059,42 @@ export function formatBlackboardForSubagent(opts = {}) {
  * @param {boolean} [options.consume=false] If true, marks barrier crystallization signal as consumed so it emits once per overcome barrier.
  * @returns {{ overcameBarrier: boolean, verifiedFilesCount: number, recoveredFilesCount: number, editedFiles: string[], lastBarrierSummary: string }}
  */
+function evaluateTaskCrystallization(rawTask, now, workspaceRoot = '') {
+  const task = normalizeTaskRecord(rawTask);
+  if (!task || now - task.ts > TTL_MS) return null;
+  if (workspaceRoot && task.workspaceRoot && !sameWorkspaceRoot(workspaceRoot, task.workspaceRoot)) {
+    return null;
+  }
+
+  const editedEntries = Object.entries(task.edited);
+  const verifiedFiles = editedEntries.filter(([, st]) => Boolean(st?.verifyOk)).map(([f]) => f);
+  const allVerified =
+    editedEntries.length > 0 &&
+    verifiedFiles.length === editedEntries.length &&
+    !task.barrierActive &&
+    task.pendingDependents.length === 0 &&
+    !task.brokenContractAlert;
+
+  const recoveredFilesCount = task.failedFiles.filter((f) =>
+    editedEntries.some(([k, st]) => Boolean(st?.verifyOk) && sameTrackedPath(f, k))
+  ).length;
+
+  const overcame = Boolean(
+    task.hadBarrier &&
+      !task.crysSignaled &&
+      allVerified &&
+      (verifiedFiles.length >= 2 || recoveredFilesCount >= 1)
+  );
+
+  return {
+    overcameBarrier: overcame,
+    verifiedFilesCount: verifiedFiles.length,
+    recoveredFilesCount,
+    editedFiles: verifiedFiles,
+    lastBarrierSummary: task.lastBarrierSummary || '',
+  };
+}
+
 export function getTaskCrystallizationSignals({
   workspaceRoot = '',
   conversationId = '',
@@ -922,54 +1110,39 @@ export function getTaskCrystallizationSignals({
   const trackerFile = getTrackerFile();
   if (!existsSync(trackerFile)) return empty;
 
+  const preState = normalizeTrackerState(safeReadJsonSync(trackerFile, createInitialState, { selfHeal: false }));
+  const preNow = Date.now();
+  const preKey = resolveTaskKeyInState(preState.tasks, conversationId, workspaceRoot);
+  const preTask = Object.hasOwn(preState.tasks, preKey) ? preState.tasks[preKey] : null;
+  const preResult = evaluateTaskCrystallization(preTask, preNow, workspaceRoot) || empty;
+
+  if (!consume || !preResult.overcameBarrier) {
+    return preResult;
+  }
+
   let result = empty;
 
   updateJsonAtomicSync(trackerFile, createInitialState, (rawState) => {
     const state = normalizeTrackerState(rawState);
     const now = Date.now();
     const scopeKey = resolveTaskKeyInState(state.tasks, conversationId, workspaceRoot);
-    const task = Object.hasOwn(state.tasks, scopeKey) ? state.tasks[scopeKey] : null;
-    if (!task || now - (task.ts || 0) > TTL_MS) return state;
-    if (workspaceRoot && task.workspaceRoot && !sameWorkspaceRoot(workspaceRoot, task.workspaceRoot)) {
+    const rawTask = Object.hasOwn(state.tasks, scopeKey) ? state.tasks[scopeKey] : null;
+    const evaluated = evaluateTaskCrystallization(rawTask, now, workspaceRoot);
+    if (!evaluated) {
+      result = empty;
       return state;
     }
 
-    const editedEntries = Object.entries(task.edited || {});
-    const verifiedFiles = editedEntries.filter(([, st]) => st && st.verifyOk).map(([f]) => f);
-    const allVerified =
-      editedEntries.length > 0 &&
-      verifiedFiles.length === editedEntries.length &&
-      !task.barrierActive &&
-      (!Array.isArray(task.pendingDependents) || task.pendingDependents.length === 0) &&
-      !task.brokenContractAlert;
+    result = evaluated;
 
-    const failedList = Array.isArray(task.failedFiles) ? task.failedFiles : [];
-    const recoveredFilesCount = failedList.filter((f) =>
-      editedEntries.some(([k, st]) => st && st.verifyOk && sameTrackedPath(f, k))
-    ).length;
-
-    const overcame = Boolean(
-      task.hadBarrier &&
-        !task.crysSignaled &&
-        allVerified &&
-        (verifiedFiles.length >= 2 || recoveredFilesCount >= 1)
-    );
-
-    result = {
-      overcameBarrier: overcame,
-      verifiedFilesCount: verifiedFiles.length,
-      recoveredFilesCount,
-      editedFiles: verifiedFiles,
-      lastBarrierSummary: task.lastBarrierSummary || '',
-    };
-
-    if (consume && overcame) {
+    if (evaluated.overcameBarrier) {
+      const task = normalizeTaskRecord(rawTask);
       task.crysSignaled = true;
       state.tasks[scopeKey] = task;
     }
 
     return state;
-  }, { spaces: 0 });
+  }, { spaces: 0, maxWaitMs: CONSUMPTION_LOCK_WAIT_MS });
 
   return result;
 }
@@ -986,9 +1159,10 @@ export function getEditedFilesForConversation(rawOpts = {}) {
   if (!existsSync(trackerFile)) return [];
   const state = normalizeTrackerState(safeReadJsonSync(trackerFile, createInitialState, { selfHeal: false }));
   const scopeKey = resolveTaskKeyInState(state.tasks, conversationId, workspaceRoot);
-  const task = state.tasks && Object.hasOwn(state.tasks, scopeKey) ? state.tasks[scopeKey] : null;
-  if (!task || !task.edited || typeof task.edited !== 'object') return [];
-  if (Date.now() - (task.ts || 0) > TTL_MS) return [];
+  const rawTask = state.tasks && Object.hasOwn(state.tasks, scopeKey) ? state.tasks[scopeKey] : null;
+  const task = normalizeTaskRecord(rawTask);
+  if (!task) return [];
+  if (Date.now() - task.ts > TTL_MS) return [];
   if (workspaceRoot && task.workspaceRoot && !sameWorkspaceRoot(workspaceRoot, task.workspaceRoot)) {
     return [];
   }

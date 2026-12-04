@@ -15,6 +15,25 @@ const PLUGIN_ROOT = join(__dirname, '..');
 
 export const STALE_LOCK_AGE_MS = 5 * 60 * 1000;
 export const ORPHAN_WORKTREE_AGE_MS = 24 * 60 * 60 * 1000;
+const MAX_DATE_MS = 8.64e15;
+
+function parseValidNowMs(raw) {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw > 0 && raw <= MAX_DATE_MS ? raw : null;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const asNum = Number(trimmed);
+    return Number.isFinite(asNum) && asNum > 0 && asNum <= MAX_DATE_MS ? asNum : null;
+  }
+  return null;
+}
+
+function resolveNowMs(raw) {
+  const parsed = parseValidNowMs(raw);
+  return parsed !== null ? parsed : Date.now();
+}
 export const ALLOWED_FIX_ACTIONS = new Set([
   'clean_stale_locks',
   'prune_orphan_worktrees',
@@ -152,7 +171,7 @@ function findOrphanWorktrees(worktrees = [], nowMs = Date.now()) {
  */
 export function diagnoseRuntimeHealth(opts = {}) {
   const safeOpts = opts && typeof opts === 'object' ? opts : {};
-  const nowMs = Number.isFinite(Number(safeOpts.nowMs)) ? Number(safeOpts.nowMs) : Date.now();
+  const nowMs = resolveNowMs(safeOpts.nowMs);
   const state = safeOpts.state && typeof safeOpts.state === 'object' ? safeOpts.state : {};
   const cacheDir = typeof safeOpts.cacheDir === 'string' && safeOpts.cacheDir.trim()
     ? resolve(safeOpts.cacheDir.trim())
@@ -217,18 +236,54 @@ export function diagnoseRuntimeHealth(opts = {}) {
   }
 
   const vramFit = gpuStatus?.vramFit || null;
-  if (gpuEnabled && vramFit && vramFit.selectedChatFits === false && vramFit.bestFallbackChatModel) {
-    issues.push({
-      id: 'vram_mismatch',
-      severity: 'warn',
-      fixAction: 'apply_vram_fallback',
-      canAutoFix: true,
-      titleRu: `Модель не помещается в лимит VRAM → ${vramFit.bestFallbackChatModel}`,
-      titleEn: `Model exceeds VRAM cap → ${vramFit.bestFallbackChatModel}`,
-      detailRu: `Рекомендуется переключить чат-модель на ${vramFit.bestFallbackChatModel}`,
-      detailEn: `Recommended switch to ${vramFit.bestFallbackChatModel}`,
-      meta: { fallbackModel: String(vramFit.bestFallbackChatModel) },
-    });
+  if (gpuEnabled && vramFit && vramFit.selectedChatFits === false) {
+    const fallbackModel = typeof vramFit.bestFallbackChatModel === 'string'
+      ? vramFit.bestFallbackChatModel.trim()
+      : '';
+    if (fallbackModel) {
+      issues.push({
+        id: 'vram_mismatch',
+        severity: 'warn',
+        fixAction: 'apply_vram_fallback',
+        canAutoFix: true,
+        titleRu: `Модель не помещается в лимит VRAM → ${fallbackModel}`,
+        titleEn: `Model exceeds VRAM cap → ${fallbackModel}`,
+        detailRu: `Рекомендуется переключить чат-модель на ${fallbackModel}`,
+        detailEn: `Recommended switch to ${fallbackModel}`,
+        meta: { fallbackModel },
+      });
+    } else {
+      const pullModel = typeof vramFit.recommendedPullModel === 'string'
+        ? vramFit.recommendedPullModel.trim()
+        : '';
+      const reasonRu = typeof vramFit.reasonRu === 'string' ? vramFit.reasonRu.trim() : '';
+      const reasonEn = typeof vramFit.reasonEn === 'string' ? vramFit.reasonEn.trim() : '';
+      issues.push({
+        id: 'vram_mismatch',
+        severity: 'warn',
+        fixAction: '',
+        canAutoFix: false,
+        titleRu: pullModel
+          ? `Модель не помещается в лимит VRAM (требуется ${pullModel})`
+          : 'Модель не помещается в лимит VRAM',
+        titleEn: pullModel
+          ? `Model exceeds VRAM cap (install ${pullModel})`
+          : 'Model exceeds VRAM cap',
+        detailRu: reasonRu
+          || (pullModel
+            ? `Установите компактную модель в Ollama, например ${pullModel}`
+            : 'Подходящая компактная модель не установлена в Ollama'),
+        detailEn: reasonEn
+          || (pullModel
+            ? `Install a smaller compatible model in Ollama, e.g. ${pullModel}`
+            : 'No compatible fallback model is installed in Ollama'),
+        meta: {
+          fallbackModel: '',
+          needsModelDownload: Boolean(vramFit.needsModelDownload),
+          recommendedPullModel: pullModel,
+        },
+      });
+    }
   }
 
   const ramEnabled = state?.ramCacheEnabled !== false;
@@ -289,8 +344,9 @@ export async function applyHealthDoctorFix(opts = {}) {
     return { ok: false, error: `Unsupported fixAction: ${fixAction || 'empty'}`, applied: 0, log: [] };
   }
 
-  const hasExplicitNowMs = safeOpts.nowMs !== undefined && safeOpts.nowMs !== null && Number.isFinite(Number(safeOpts.nowMs));
-  const nowMs = hasExplicitNowMs ? Number(safeOpts.nowMs) : Date.now();
+  const parsedNowMs = parseValidNowMs(safeOpts.nowMs);
+  const hasExplicitNowMs = parsedNowMs !== null;
+  const nowMs = hasExplicitNowMs ? parsedNowMs : Date.now();
   const state = safeOpts.state && typeof safeOpts.state === 'object' ? safeOpts.state : {};
   const cacheDir = typeof safeOpts.cacheDir === 'string' && safeOpts.cacheDir.trim()
     ? resolve(safeOpts.cacheDir.trim())
@@ -301,7 +357,9 @@ export async function applyHealthDoctorFix(opts = {}) {
   const workspaceRoot = typeof safeOpts.workspaceRoot === 'string' ? safeOpts.workspaceRoot : '';
 
   const targets = fixAction === 'fix_all'
-    ? diagnoseRuntimeHealth({ workspaceRoot, state, cacheDir, gpuStatus, ramStatus, worktrees, nowMs }).issues.map((i) => i.fixAction)
+    ? diagnoseRuntimeHealth({ workspaceRoot, state, cacheDir, gpuStatus, ramStatus, worktrees, nowMs }).issues
+      .filter((i) => i.canAutoFix && i.fixAction)
+      .map((i) => i.fixAction)
     : [fixAction];
 
   const log = [];
@@ -358,7 +416,7 @@ export async function applyHealthDoctorFix(opts = {}) {
       let failed = 0;
       for (const item of stale) {
         try {
-          const res = removeItem(item);
+          const res = await removeItem(item);
           if (res !== false) removed += 1;
         } catch (err) {
           if (err?.code === 'ENOENT') {
@@ -389,32 +447,46 @@ export async function applyHealthDoctorFix(opts = {}) {
     } else if (act === 'prune_orphan_worktrees') {
       const orphans = findOrphanWorktrees(worktrees, nowMs);
       let pruned = 0;
+      let failed = 0;
       let errMsg = '';
       if (orphans.length > 0) {
         if (typeof safeOpts.pruneWorktreesFn !== 'function') {
+          failed = orphans.length;
           errMsg = 'pruneWorktreesFn handler unavailable';
         } else {
           try {
             const res = await safeOpts.pruneWorktreesFn(orphans);
             const rawPruned = Number(res?.pruned);
             pruned = Number.isFinite(rawPruned) ? Math.max(0, Math.floor(rawPruned)) : 0;
+            failed = Math.max(0, orphans.length - pruned);
+            const resErr = String(res?.error || '').trim();
             if (pruned === 0) {
-              errMsg = String(res?.error || '').trim() || 'no orphaned worktrees could be pruned';
+              errMsg = resErr || 'no orphaned worktrees could be pruned';
+            } else if (resErr || failed > 0) {
+              errMsg = resErr || `${failed} orphaned worktree(s) could not be pruned`;
             }
           } catch (err) {
+            failed = orphans.length;
             errMsg = err?.message || 'prune failed';
           }
         }
       }
       if (pruned > 0) applied += 1;
+      const ok = failed === 0 && !errMsg;
       log.push({
         action: act,
-        ok: !errMsg,
-        messageRu: errMsg
-          ? `Ошибка очистки сиротских песочниц: ${errMsg}`
+        ok,
+        pruned,
+        failed,
+        messageRu: !ok
+          ? (pruned > 0
+            ? `Частично очищено сиротских песочниц: ${pruned}, не удалось: ${failed}${errMsg ? ` (${errMsg})` : ''}`
+            : `Ошибка очистки сиротских песочниц: ${errMsg}`)
           : (pruned > 0 ? `Очищено сиротских песочниц: ${pruned}` : 'Сиротских песочниц не найдено'),
-        messageEn: errMsg
-          ? `Failed to prune orphaned worktrees: ${errMsg}`
+        messageEn: !ok
+          ? (pruned > 0
+            ? `Partially pruned orphaned worktrees: ${pruned}, failed: ${failed}${errMsg ? ` (${errMsg})` : ''}`
+            : `Failed to prune orphaned worktrees: ${errMsg}`)
           : (pruned > 0 ? `Pruned orphaned worktrees: ${pruned}` : 'No orphaned worktrees found'),
       });
     } else if (act === 'start_ollama') {
