@@ -16,6 +16,7 @@ const DEFAULT_IDLE_UNLOAD_MS = 10 * 60 * 1000;
 const DEFAULT_INIT_TIMEOUT_MS = 10 * 1000;
 const DISCOVERY_CACHE_TTL_MS = 30 * 1000;
 const MAX_OPEN_DOCS = 128;
+const MAX_HEADER_BUFFER_BYTES = 256 * 1024;
 const HEADER_DELIM_CRLF = Buffer.from('\r\n\r\n', 'ascii');
 const HEADER_DELIM_LF = Buffer.from('\n\n', 'ascii');
 
@@ -30,6 +31,8 @@ function asStr(val, fallback = '') {
 }
 
 function clampNum(val, min, max, fallback) {
+  if (val === null || val === undefined || typeof val === 'boolean') return fallback;
+  if (typeof val === 'string' && val.trim() === '') return fallback;
   const n = Number(val);
   if (!Number.isFinite(n)) return fallback;
   return Math.max(min, Math.min(max, Math.floor(n)));
@@ -111,7 +114,17 @@ export class LspFrameDecoder {
         sepIdx = lfIdx;
         sepLen = 2;
       }
-      if (sepIdx === -1) break;
+      if (sepIdx === -1) {
+        if (this.buffer.length > MAX_HEADER_BUFFER_BYTES) {
+          // Bound memory on non-LSP stdout noise while preserving any partial header or split \r\n\r\n boundary
+          const tailStart = Math.max(0, this.buffer.length - 1024);
+          const tailStr = this.buffer.subarray(tailStart).toString('ascii');
+          const clMatch = /content-length\s*:/i.exec(tailStr);
+          const keepFrom = clMatch ? (tailStart + clMatch.index) : (this.buffer.length - 3);
+          this.buffer = Buffer.from(this.buffer.subarray(keepFrom));
+        }
+        break;
+      }
 
       const headerStr = this.buffer.subarray(0, sepIdx).toString('ascii');
       const lenMatch = /content-length:\s*(\d+)/i.exec(headerStr);
@@ -658,15 +671,18 @@ class LspSession {
           ? this.initTimeoutMs
           : Math.max(this.initTimeoutMs, (Number(timeoutMs) || 0) + 1000));
 
-    this.initPromise = (async () => {
-      let spawnedProc = null;
+    let initFailedSync = false;
+    let spawnedProc = null;
+    let initTask = null;
+    initTask = (async () => {
       try {
         const rawCmd = String(this.serverCmd.command || '');
         const rawArgs = Array.isArray(this.serverCmd.args) ? this.serverCmd.args : [];
         const hasWinShell = process.platform === 'win32' && Boolean(this.serverCmd.shell);
         const batBadButRe = /[&|<>^%\r\n"!]|\\$/;
         if (hasWinShell && (batBadButRe.test(rawCmd) || rawArgs.some((a) => batBadButRe.test(String(a ?? ''))))) {
-          this.initPromise = null;
+          initFailedSync = true;
+          if (initTask && this.initPromise === initTask) this.initPromise = null;
           return false;
         }
         const useWinCmd = hasWinShell;
@@ -688,20 +704,37 @@ class LspSession {
         try { proc?.stderr?.on?.('error', noopStreamErr); } catch {}
         if (!proc || !proc.stdin || !proc.stdout) {
           if (proc) this._terminateProc(proc);
-          this.initPromise = null;
+          initFailedSync = true;
+          if (initTask && this.initPromise === initTask) this.initPromise = null;
           return false;
         }
         spawnedProc = proc;
         this.proc = proc;
         if (typeof proc.unref === 'function') proc.unref();
 
-        proc.stdout.on('data', (chunk) => this._handleStdoutChunk(chunk));
+        proc.stdout.on('data', (chunk) => {
+          if (this.proc !== proc) return;
+          this._handleStdoutChunk(chunk);
+        });
         proc.stderr?.on('data', () => {});
         proc.on('exit', () => {
           this._exitedProcs.add(proc);
-          this._handleProcessExit();
+          if (this.shuttingDown) {
+            if (this.proc === proc) {
+              for (const [, entry] of this.pending.entries()) {
+                clearTimeout(entry.timer);
+                entry.reject(new Error('LSP exited'));
+              }
+              this.pending.clear();
+            }
+            return;
+          }
+          this._handleProcessExit(proc);
         });
-        proc.on('error', () => this._handleProcessExit());
+        proc.on('error', () => {
+          if (this.shuttingDown) return;
+          this._handleProcessExit(proc);
+        });
 
         const initRes = await this.sendRequest(
           'initialize',
@@ -728,9 +761,17 @@ class LspSession {
           },
           initBudgetMs
         );
-        if (!initRes || this.disposed) {
-          if (spawnedProc) this._terminateProc(spawnedProc);
-          this._handleProcessExit();
+        if (this.shuttingDown) {
+          if (initTask && this.initPromise === initTask) this.initPromise = null;
+          return false;
+        }
+        if (!initRes || this.disposed || this.proc !== spawnedProc) {
+          if (this.proc === spawnedProc) {
+            this._handleProcessExit(spawnedProc);
+          } else {
+            if (spawnedProc) this._terminateProc(spawnedProc);
+            if (initTask && this.initPromise === initTask) this.initPromise = null;
+          }
           return false;
         }
         this.sendNotification('initialized', {});
@@ -738,13 +779,26 @@ class LspSession {
         this._touchIdle();
         return true;
       } catch {
-        if (spawnedProc) this._terminateProc(spawnedProc);
-        this._handleProcessExit();
+        initFailedSync = true;
+        if (this.shuttingDown) {
+          if (initTask && this.initPromise === initTask) this.initPromise = null;
+          return false;
+        }
+        if (spawnedProc && this.proc === spawnedProc) {
+          this._handleProcessExit(spawnedProc);
+        } else {
+          if (spawnedProc) this._terminateProc(spawnedProc);
+          if (initTask && this.initPromise === initTask) this.initPromise = null;
+        }
         return false;
       }
     })();
 
-    return await this._raceTimeout(this.initPromise, timeoutMs, false);
+    if (!initFailedSync && !this.disposed && spawnedProc && this.proc === spawnedProc) {
+      this.initPromise = initTask;
+    }
+
+    return await this._raceTimeout(initTask, timeoutMs, false);
   }
 
   _raceTimeout(promise, ms, fallbackVal) {
@@ -809,13 +863,22 @@ class LspSession {
           }
         }
       } else if (msg.id !== undefined && msg.method) {
-        // Answer server-initiated requests (e.g. workspace/configuration) gracefully
-        this._writeFrame({ jsonrpc: '2.0', id: msg.id, result: null });
+        // Answer server-initiated requests per LSP JSON-RPC contracts
+        let result = null;
+        if (msg.method === 'workspace/workspaceFolders') {
+          result = this.rootUri ? [{ uri: this.rootUri, name: 'workspace' }] : [];
+        } else if (msg.method === 'workspace/configuration') {
+          result = Array.isArray(msg.params?.items) ? msg.params.items.map(() => null) : [];
+        }
+        this._writeFrame({ jsonrpc: '2.0', id: msg.id, result });
       }
     }
   }
 
-  _handleProcessExit() {
+  _handleProcessExit(expectedProc = null) {
+    if (expectedProc && this.proc !== expectedProc) {
+      return;
+    }
     this.initialized = false;
     const prevProc = this.proc;
     this.proc = null;
@@ -1155,10 +1218,11 @@ export class LspBridgeManager {
       initTimeoutMs: safeOpts.initTimeoutMs,
     });
     if (!ready) {
+      const isWarming = Boolean(session.initPromise) && !session.disposed;
       return {
-        ok: true,
-        available: true,
-        warming: true,
+        ok: isWarming,
+        available: isWarming,
+        ...(isWarming ? { warming: true } : { startFailed: true }),
         language: langInfo.languageId,
         serverName: session.serverName,
         filePath: relPath,
@@ -1247,7 +1311,18 @@ export class LspBridgeManager {
     const ready = await session.ensureStarted(Math.max(80, Math.floor(timeoutMs * 0.6)), {
       initTimeoutMs: safeOpts.initTimeoutMs,
     });
-    if (!ready) return { ok: false, available: true, warming: true, filePath: relPath, hover: '', definitions: [], references: [] };
+    if (!ready) {
+      const isWarming = Boolean(session.initPromise) && !session.disposed;
+      return {
+        ok: false,
+        available: isWarming,
+        ...(isWarming ? { warming: true } : { startFailed: true }),
+        filePath: relPath,
+        hover: '',
+        definitions: [],
+        references: [],
+      };
+    }
 
     const docText = this._readTargetText(absFile, safeOpts.contentText);
     const synced = session.syncDocument(absFile, langInfo.languageId, docText);
@@ -1317,7 +1392,17 @@ export class LspBridgeManager {
     const ready = await session.ensureStarted(Math.max(80, Math.floor(timeoutMs * 0.6)), {
       initTimeoutMs: safeOpts.initTimeoutMs,
     });
-    if (!ready) return { ok: false, available: true, warming: true, filePath: relPath, actions: [], appliedText: '' };
+    if (!ready) {
+      const isWarming = Boolean(session.initPromise) && !session.disposed;
+      return {
+        ok: false,
+        available: isWarming,
+        ...(isWarming ? { warming: true } : { startFailed: true }),
+        filePath: relPath,
+        actions: [],
+        appliedText: '',
+      };
+    }
 
     const docText = this._readTargetText(absFile, safeOpts.contentText);
     const synced = session.syncDocument(absFile, langInfo.languageId, docText);

@@ -43,6 +43,9 @@ const DEFAULT_PLUGIN_ROOT = resolve(__dirname, '..');
 export const DEFAULT_GITHUB_REPO = 'vaszuevvas-coder/antigravity-model-router';
 export const UPDATE_CHECK_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 export const MAX_UPDATE_ARCHIVE_BYTES = 80 * 1024 * 1024;
+export const MAX_UPDATE_ARCHIVE_ENTRIES = 5000;
+export const MAX_UPDATE_UNCOMPRESSED_BYTES = 256 * 1024 * 1024;
+const MAX_CHECKSUM_MANIFEST_BYTES = 256 * 1024;
 
 export const ALLOWED_GITHUB_HOSTS = new Set([
   'github.com',
@@ -1158,12 +1161,44 @@ export function validateZipArchivePreExtract(zipPath) {
     /^[A-Za-z]:/.test(name) ||
     name.split(/[\\/]/).includes('..')
   );
+  const inspectZipExtraFields = (extraBuf, entryName, headerLabel) => {
+    let off = 0;
+    while (off < extraBuf.length) {
+      if (off + 4 > extraBuf.length) {
+        throw new Error(`Truncated ZIP ${headerLabel} extra field for entry: ${entryName}`);
+      }
+      const headerId = extraBuf.readUInt16LE(off);
+      const dataSize = extraBuf.readUInt16LE(off + 2);
+      const dataStart = off + 4;
+      const dataEnd = dataStart + dataSize;
+      if (dataEnd > extraBuf.length) {
+        throw new Error(`Truncated ZIP ${headerLabel} extra field payload for entry: ${entryName}`);
+      }
+      // Info-ZIP Unicode Path Extra Field (0x7075): honored over header filenames by POSIX unzip/bsdtar
+      if (headerId === 0x7075) {
+        if (dataSize < 5) {
+          throw new Error(`Malformed ZIP Unicode Path extra field for entry: ${entryName}`);
+        }
+        const version = extraBuf.readUInt8(dataStart);
+        if (version !== 1) {
+          throw new Error(`Unsupported ZIP Unicode Path extra field version for entry: ${entryName}`);
+        }
+        const unicodePath = extraBuf.subarray(dataStart + 5, dataEnd).toString('utf8');
+        if (isUnsafeEntryPath(unicodePath) || unicodePath !== entryName) {
+          throw new Error(`Unsafe or mismatched ZIP Unicode Path extra field: ${unicodePath}`);
+        }
+      }
+      off = dataEnd;
+    }
+  };
   const fd = openSync(zipPath, 'r');
   try {
     const tailLen = Math.min(fileSize, 65557);
     const tailOffset = fileSize - tailLen;
     const tailBuf = Buffer.allocUnsafe(tailLen);
-    readSync(fd, tailBuf, 0, tailLen, tailOffset);
+    if (readSync(fd, tailBuf, 0, tailLen, tailOffset) !== tailLen) {
+      throw new Error('Failed to read ZIP End of Central Directory');
+    }
 
     let eocdPos = -1;
     for (let i = tailLen - 22; i >= 0; i--) {
@@ -1186,9 +1221,12 @@ export function validateZipArchivePreExtract(zipPath) {
     }
 
     const cdBuf = Buffer.allocUnsafe(cdSize);
-    readSync(fd, cdBuf, 0, cdSize, cdOffset);
+    if (readSync(fd, cdBuf, 0, cdSize, cdOffset) !== cdSize) {
+      throw new Error('Failed to read ZIP Central Directory');
+    }
     let pos = 0;
     let entryCount = 0;
+    let totalUncompressedBytes = 0;
     const lfhHeaderBuf = Buffer.allocUnsafe(30);
     while (pos < cdBuf.length) {
       if (pos + 46 > cdBuf.length || cdBuf.readUInt32LE(pos) !== 0x02014b50) {
@@ -1196,6 +1234,8 @@ export function validateZipArchivePreExtract(zipPath) {
       }
       const versionMadeBy = cdBuf.readUInt16LE(pos + 4);
       const gpFlags = cdBuf.readUInt16LE(pos + 8);
+      const compressedSize = cdBuf.readUInt32LE(pos + 20);
+      const uncompressedSize = cdBuf.readUInt32LE(pos + 24);
       const nameLen = cdBuf.readUInt16LE(pos + 28);
       const extraLen = cdBuf.readUInt16LE(pos + 30);
       const commentLen = cdBuf.readUInt16LE(pos + 32);
@@ -1211,25 +1251,51 @@ export function validateZipArchivePreExtract(zipPath) {
       if (isUnsafeEntryPath(entryName)) {
         throw new Error(`Unsafe archive entry path: ${entryName}`);
       }
+      if (
+        compressedSize === 0xffffffff ||
+        uncompressedSize === 0xffffffff ||
+        localHeaderOffset === 0xffffffff
+      ) {
+        throw new Error(`Unsupported ZIP64 entry size or offset for entry: ${entryName}`);
+      }
+      if (extraLen > 0) {
+        const cdExtraBuf = cdBuf.subarray(pos + 46 + nameLen, pos + 46 + nameLen + extraLen);
+        inspectZipExtraFields(cdExtraBuf, entryName, 'Central Directory');
+      }
       if (localHeaderOffset + 30 > fileSize) {
         throw new Error(`Invalid ZIP Local File Header offset for entry: ${entryName}`);
       }
-      readSync(fd, lfhHeaderBuf, 0, 30, localHeaderOffset);
+      if (readSync(fd, lfhHeaderBuf, 0, 30, localHeaderOffset) !== 30) {
+        throw new Error(`Failed to read ZIP Local File Header for entry: ${entryName}`);
+      }
       if (lfhHeaderBuf.readUInt32LE(0) !== 0x04034b50) {
         throw new Error(`Corrupted ZIP Local File Header signature for entry: ${entryName}`);
       }
       const lfhFlags = lfhHeaderBuf.readUInt16LE(6);
+      const lfhCompressedSize = lfhHeaderBuf.readUInt32LE(18);
+      const lfhUncompressedSize = lfhHeaderBuf.readUInt32LE(22);
       const lfhNameLen = lfhHeaderBuf.readUInt16LE(26);
-      if (localHeaderOffset + 30 + lfhNameLen > fileSize) {
-        throw new Error(`Truncated ZIP Local File Header name for entry: ${entryName}`);
+      const lfhExtraLen = lfhHeaderBuf.readUInt16LE(28);
+      if (lfhCompressedSize === 0xffffffff || lfhUncompressedSize === 0xffffffff) {
+        throw new Error(`Unsupported ZIP64 Local File Header size for entry: ${entryName}`);
+      }
+      if (localHeaderOffset + 30 + lfhNameLen + lfhExtraLen > fileSize) {
+        throw new Error(`Truncated ZIP Local File Header metadata for entry: ${entryName}`);
       }
       const lfhNameBuf = Buffer.allocUnsafe(lfhNameLen);
-      if (lfhNameLen > 0) {
-        readSync(fd, lfhNameBuf, 0, lfhNameLen, localHeaderOffset + 30);
+      if (lfhNameLen > 0 && readSync(fd, lfhNameBuf, 0, lfhNameLen, localHeaderOffset + 30) !== lfhNameLen) {
+        throw new Error(`Failed to read ZIP Local File Header name for entry: ${entryName}`);
       }
       const lfhName = lfhNameBuf.toString((lfhFlags & 0x0800) ? 'utf8' : 'latin1');
       if (isUnsafeEntryPath(lfhName) || lfhName !== entryName) {
         throw new Error(`Unsafe or mismatched ZIP Local File Header path: ${lfhName}`);
+      }
+      if (lfhExtraLen > 0) {
+        const lfhExtraBuf = Buffer.allocUnsafe(lfhExtraLen);
+        if (readSync(fd, lfhExtraBuf, 0, lfhExtraLen, localHeaderOffset + 30 + lfhNameLen) !== lfhExtraLen) {
+          throw new Error(`Failed to read ZIP Local File Header extra field for entry: ${entryName}`);
+        }
+        inspectZipExtraFields(lfhExtraBuf, entryName, 'Local File Header');
       }
 
       const hostOs = versionMadeBy >>> 8;
@@ -1239,6 +1305,13 @@ export function validateZipArchivePreExtract(zipPath) {
         throw new Error(`Unsafe symlink in update archive: ${entryName}`);
       }
       entryCount += 1;
+      if (entryCount > MAX_UPDATE_ARCHIVE_ENTRIES) {
+        throw new Error(`Update archive exceeds maximum entry count (${MAX_UPDATE_ARCHIVE_ENTRIES})`);
+      }
+      totalUncompressedBytes += Math.max(uncompressedSize, lfhUncompressedSize);
+      if (totalUncompressedBytes > MAX_UPDATE_UNCOMPRESSED_BYTES) {
+        throw new Error(`Update archive uncompressed size exceeds ${MAX_UPDATE_UNCOMPRESSED_BYTES} bytes`);
+      }
       pos = recEnd;
     }
     if (entryCount === 0) {
@@ -1309,6 +1382,17 @@ async function downloadUpdateArchive(
     ? AbortSignal.timeout(Math.max(2000, Number(timeoutMs) || 45000))
     : undefined;
 
+  const runFallbackDownload = async () => {
+    try { if (existsSync(destZipPath)) unlinkSync(destZipPath); } catch {}
+    if (typeof fallbackDownloadFn === 'function') {
+      return await fallbackDownloadFn(urlStr, destZipPath, currentVersion, { timeoutMs, onProgress });
+    }
+    if (useRealNetwork) {
+      return await defaultFallbackDownloadFile(urlStr, destZipPath, currentVersion, { timeoutMs, onProgress });
+    }
+    return null;
+  };
+
   let res;
   try {
     res = await fetchImpl(urlStr, {
@@ -1318,16 +1402,13 @@ async function downloadUpdateArchive(
     });
   } catch (err) {
     if (isRetryableNetworkError(err)) {
-      if (typeof fallbackDownloadFn === 'function') {
-        return await fallbackDownloadFn(urlStr, destZipPath, currentVersion, { timeoutMs, onProgress });
-      }
-      if (useRealNetwork) {
-        return await defaultFallbackDownloadFile(urlStr, destZipPath, currentVersion, { timeoutMs, onProgress });
-      }
+      const fbLen = await runFallbackDownload();
+      if (fbLen !== null) return fbLen;
     }
     throw err;
   }
 
+  // Security, HTTP status, and content-length checks are non-retryable and must fail closed
   if (res && typeof res.url === 'string' && res.url && !isAllowedGitHubUrl(res.url)) {
     throw new Error(`Untrusted redirect target: ${res.url}`);
   }
@@ -1342,47 +1423,61 @@ async function downloadUpdateArchive(
 
   const reportProgress = typeof onProgress === 'function' ? onProgress : null;
   let buf;
-  if (res.body && typeof res.body.getReader === 'function') {
-    const reader = res.body.getReader();
-    const chunks = [];
-    let receivedBytes = 0;
-    let lastEmitAt = 0;
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (!value || value.byteLength === 0) continue;
-        receivedBytes += value.byteLength;
-        if (receivedBytes > MAX_UPDATE_ARCHIVE_BYTES) {
-          try { await reader.cancel(); } catch {}
-          throw new Error(`Update archive exceeds ${MAX_UPDATE_ARCHIVE_BYTES} bytes`);
+  let nonRetryableBodyError = false;
+  try {
+    if (res.body && typeof res.body.getReader === 'function') {
+      const reader = res.body.getReader();
+      const chunks = [];
+      let receivedBytes = 0;
+      let lastEmitAt = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+          receivedBytes += value.byteLength;
+          if (receivedBytes > MAX_UPDATE_ARCHIVE_BYTES) {
+            nonRetryableBodyError = true;
+            try { await reader.cancel(); } catch {}
+            throw new Error(`Update archive exceeds ${MAX_UPDATE_ARCHIVE_BYTES} bytes`);
+          }
+          chunks.push(Buffer.from(value));
+          const now = Date.now();
+          if (reportProgress && (now - lastEmitAt >= 120 || (totalBytes > 0 && receivedBytes >= totalBytes))) {
+            lastEmitAt = now;
+            try { reportProgress(receivedBytes, totalBytes); } catch {}
+          }
         }
-        chunks.push(Buffer.from(value));
-        const now = Date.now();
-        if (reportProgress && (now - lastEmitAt >= 120 || (totalBytes > 0 && receivedBytes >= totalBytes))) {
-          lastEmitAt = now;
-          try { reportProgress(receivedBytes, totalBytes); } catch {}
-        }
+      } catch (readErr) {
+        try { await reader.cancel(); } catch {}
+        throw readErr;
+      } finally {
+        try { reader.releaseLock?.(); } catch {}
       }
-    } finally {
-      try { reader.releaseLock?.(); } catch {}
+      buf = Buffer.concat(chunks);
+      if (reportProgress && buf.length > 0) {
+        try { reportProgress(buf.length, totalBytes || buf.length); } catch {}
+      }
+    } else if (typeof res.arrayBuffer === 'function') {
+      buf = Buffer.from(await res.arrayBuffer());
+      if (reportProgress && buf.length > 0) {
+        try { reportProgress(buf.length, totalBytes || buf.length); } catch {}
+      }
+    } else if (typeof res.text === 'function') {
+      buf = Buffer.from(await res.text(), 'binary');
+      if (reportProgress && buf.length > 0) {
+        try { reportProgress(buf.length, totalBytes || buf.length); } catch {}
+      }
+    } else {
+      nonRetryableBodyError = true;
+      throw new Error('Archive response unreadable');
     }
-    buf = Buffer.concat(chunks);
-    if (reportProgress && buf.length > 0) {
-      try { reportProgress(buf.length, totalBytes || buf.length); } catch {}
+  } catch (err) {
+    if (!nonRetryableBodyError && isRetryableNetworkError(err)) {
+      const fbLen = await runFallbackDownload();
+      if (fbLen !== null) return fbLen;
     }
-  } else if (typeof res.arrayBuffer === 'function') {
-    buf = Buffer.from(await res.arrayBuffer());
-    if (reportProgress && buf.length > 0) {
-      try { reportProgress(buf.length, totalBytes || buf.length); } catch {}
-    }
-  } else if (typeof res.text === 'function') {
-    buf = Buffer.from(await res.text(), 'binary');
-    if (reportProgress && buf.length > 0) {
-      try { reportProgress(buf.length, totalBytes || buf.length); } catch {}
-    }
-  } else {
-    throw new Error('Archive response unreadable');
+    throw err;
   }
   if (buf.length === 0) {
     throw new Error('Downloaded update archive is empty');
@@ -1799,7 +1894,13 @@ export async function applyPluginUpdate(options = {}) {
 
   let effectiveDownloadUrl = typeof downloadUrl === 'string' ? downloadUrl.trim() : '';
   let effectiveVersion = typeof targetVersion === 'string' ? (parseSemver(targetVersion)?.version || targetVersion.trim()) : '';
+  const hasProvidedExpectedSha256 =
+    expectedSha256 !== '' &&
+    expectedSha256 !== null &&
+    expectedSha256 !== undefined &&
+    (typeof expectedSha256 !== 'string' || expectedSha256.trim() !== '');
   let effectiveExpectedSha256 = parseSha256Hex(typeof expectedSha256 === 'string' ? expectedSha256 : '');
+  const hasInvalidExpectedSha256 = hasProvidedExpectedSha256 && !effectiveExpectedSha256;
   let effectiveChecksumUrl = typeof checksumUrl === 'string' ? checksumUrl.trim() : '';
 
   const now = Date.now();
@@ -1914,6 +2015,13 @@ export async function applyPluginUpdate(options = {}) {
     let rollbackDir = '';
     let keepRollbackDir = false;
     try {
+      if (hasInvalidExpectedSha256) {
+        throw new Error(
+          isEn
+            ? 'Invalid expected SHA-256 checksum format'
+            : 'Некорректный формат ожидаемой контрольной суммы SHA-256'
+        );
+      }
       if (!effectiveDownloadUrl) {
         const checkRes = await checkForPluginUpdate({
           pluginRoot: root,
@@ -1946,7 +2054,15 @@ export async function applyPluginUpdate(options = {}) {
         effectiveDownloadUrl = checkRes.downloadUrl;
         effectiveVersion = checkRes.latestVersion || effectiveVersion;
         if (!effectiveExpectedSha256 && checkRes.expectedSha256) {
-          effectiveExpectedSha256 = parseSha256Hex(checkRes.expectedSha256);
+          const parsedCheckSha = parseSha256Hex(checkRes.expectedSha256);
+          if (!parsedCheckSha) {
+            throw new Error(
+              isEn
+                ? 'Invalid expected SHA-256 checksum from release metadata'
+                : 'Некорректная контрольная сумма SHA-256 в метаданных релиза'
+            );
+          }
+          effectiveExpectedSha256 = parsedCheckSha;
         }
         if (!effectiveChecksumUrl && checkRes.checksumUrl) {
           effectiveChecksumUrl = checkRes.checksumUrl;
@@ -2045,13 +2161,31 @@ export async function applyPluginUpdate(options = {}) {
             }
           }
         }
-        if (!csRes || !csRes.ok || typeof csRes.text !== 'function') {
+        if (csRes && typeof csRes.url === 'string' && csRes.url && !isAllowedGitHubUrl(csRes.url)) {
+          try { if (existsSync(zipPath)) unlinkSync(zipPath); } catch {}
+          throw new Error(
+            isEn
+              ? `Untrusted checksum redirect target: ${csRes.url}`
+              : `Отклонён недоверенный редирект манифеста контрольной суммы: ${csRes.url}`
+          );
+        }
+        const canStreamCs = Boolean(csRes?.body && typeof csRes.body.getReader === 'function');
+        if (!csRes || !csRes.ok || (!canStreamCs && typeof csRes.text !== 'function')) {
           try { if (existsSync(zipPath)) unlinkSync(zipPath); } catch {}
           const csReason = csRes ? `HTTP ${csRes.status}` : compactUpdateError(csFetchErr || 'network error');
           throw new Error(
             isEn
               ? `Failed to fetch SHA-256 checksum manifest (${csReason})`
               : `Не удалось загрузить манифест контрольной суммы SHA-256 (${csReason})`
+          );
+        }
+        const csContentLen = Number(csRes.headers?.get?.('content-length') || csRes.headers?.['content-length'] || 0);
+        if (Number.isFinite(csContentLen) && csContentLen > MAX_CHECKSUM_MANIFEST_BYTES) {
+          try { if (existsSync(zipPath)) unlinkSync(zipPath); } catch {}
+          throw new Error(
+            isEn
+              ? `Checksum manifest exceeds ${MAX_CHECKSUM_MANIFEST_BYTES} bytes`
+              : `Размер манифеста контрольных сумм превышает ${MAX_CHECKSUM_MANIFEST_BYTES} байт`
           );
         }
         const archiveName = (() => {
@@ -2061,7 +2195,43 @@ export async function applyPluginUpdate(options = {}) {
             return '';
           }
         })();
-        const manifestText = await csRes.text();
+        let manifestText = '';
+        if (canStreamCs) {
+          const csReader = csRes.body.getReader();
+          const csChunks = [];
+          let csReceived = 0;
+          try {
+            while (true) {
+              const { done, value } = await csReader.read();
+              if (done) break;
+              if (!value || value.byteLength === 0) continue;
+              csReceived += value.byteLength;
+              if (csReceived > MAX_CHECKSUM_MANIFEST_BYTES) {
+                try { await csReader.cancel(); } catch {}
+                try { if (existsSync(zipPath)) unlinkSync(zipPath); } catch {}
+                throw new Error(
+                  isEn
+                    ? `Checksum manifest exceeds ${MAX_CHECKSUM_MANIFEST_BYTES} bytes`
+                    : `Размер манифеста контрольных сумм превышает ${MAX_CHECKSUM_MANIFEST_BYTES} байт`
+                );
+              }
+              csChunks.push(Buffer.from(value));
+            }
+          } finally {
+            try { csReader.releaseLock?.(); } catch {}
+          }
+          manifestText = Buffer.concat(csChunks).toString('utf8');
+        } else {
+          manifestText = await csRes.text();
+          if (Buffer.byteLength(manifestText, 'utf8') > MAX_CHECKSUM_MANIFEST_BYTES) {
+            try { if (existsSync(zipPath)) unlinkSync(zipPath); } catch {}
+            throw new Error(
+              isEn
+                ? `Checksum manifest exceeds ${MAX_CHECKSUM_MANIFEST_BYTES} bytes`
+                : `Размер манифеста контрольных сумм превышает ${MAX_CHECKSUM_MANIFEST_BYTES} байт`
+            );
+          }
+        }
         effectiveExpectedSha256 = extractChecksumFromManifestText(manifestText, archiveName);
         if (!effectiveExpectedSha256) {
           try { if (existsSync(zipPath)) unlinkSync(zipPath); } catch {}

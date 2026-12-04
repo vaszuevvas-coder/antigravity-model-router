@@ -148,7 +148,7 @@ function parseTranscriptStepTs(obj) {
   return 0;
 }
 
-function peekTranscriptCompactionTailTs(transcriptPath = '') {
+export function peekTranscriptCompactionTailTs(transcriptPath = '', ioOpts = null) {
   if (!transcriptPath || typeof transcriptPath !== 'string' || !existsSync(transcriptPath)) {
     return 0;
   }
@@ -161,11 +161,14 @@ function peekTranscriptCompactionTailTs(transcriptPath = '') {
   if (!stat.size) return 0;
 
   const tailBytes = Math.min(stat.size, 32768);
-  const buf = Buffer.allocUnsafe(tailBytes);
+  const allocFn = typeof ioOpts?.allocBufFn === 'function' ? ioOpts.allocBufFn : Buffer.alloc;
+  const readFn = typeof ioOpts?.readSyncFn === 'function' ? ioOpts.readSyncFn : readSync;
+  const buf = allocFn(tailBytes);
+  let bytesRead = 0;
   let fd = null;
   try {
     fd = openSync(transcriptPath, 'r');
-    readSync(fd, buf, 0, tailBytes, stat.size - tailBytes);
+    bytesRead = readFn(fd, buf, 0, tailBytes, stat.size - tailBytes);
   } catch {
     return 0;
   } finally {
@@ -173,8 +176,11 @@ function peekTranscriptCompactionTailTs(transcriptPath = '') {
       try { closeSync(fd); } catch {}
     }
   }
+  if (!Number.isFinite(bytesRead) || bytesRead <= 0) {
+    return 0;
+  }
 
-  const tailText = buf.toString('utf-8');
+  const tailText = buf.subarray(0, bytesRead).toString('utf-8');
   if (
     !tailText.includes('<CONTEXT_SUMMARY>') &&
     !tailText.includes('CHECKPOINT') &&
@@ -473,6 +479,28 @@ export function checkAndRecordRead(opts = {}) {
         (e) => e.convoKey === convoKey && e.normPath === normPath
       );
       const entry = existingIdx >= 0 ? entries[existingIdx] : null;
+
+      // Guard unlocked meta fast-path against concurrent edit/invalidation before lock acquisition
+      if (rawContent === null) {
+        const fastPathStillValid =
+          Boolean(entry) &&
+          !entry.editedSinceRead &&
+          entry.sha1 === sha1 &&
+          entry.mtimeMs === stat.mtimeMs &&
+          entry.fileSize === stat.size &&
+          Number(entry.totalLines) === totalLines;
+        if (!fastPathStillValid) {
+          result = {
+            allow: true,
+            duplicate: false,
+            savedBytes: 0,
+            sha1: '',
+            reason: ''
+          };
+          return state;
+        }
+      }
+
       const entryCtx = entry ? getDedupContext() : null;
 
       const withinTimeWindow = Boolean(entry) && (curTime - (entry.ts || 0)) <= entryCtx.activeWindowMs;
