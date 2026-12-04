@@ -181,6 +181,46 @@ export function getArchitectureClustersImpl(engine, rootDir, { maxClusters = 8, 
   };
 }
 
+function resolveTargetRelInWs(ws, raw) {
+  const clean = String(raw || '').trim();
+  if (!ws || !clean) return '';
+  if (ws.files.has(clean)) return clean;
+  const posix = clean.replace(/\\/g, '/').replace(/^\.\//, '');
+  if (ws.files.has(posix)) return posix;
+  let candidate = posix;
+  if (path.isAbsolute(clean)) {
+    const relAbs = toRelPath(ws.absRoot, path.resolve(clean));
+    if (!relAbs || relAbs === '..' || relAbs.startsWith('../') || path.isAbsolute(relAbs)) {
+      return '';
+    }
+    if (ws.files.has(relAbs)) return relAbs;
+    candidate = relAbs;
+  }
+  const low = candidate.toLowerCase();
+  for (const k of ws.files.keys()) {
+    if (k.toLowerCase() === low) return k;
+  }
+  const suffixHits = [];
+  const baseHits = [];
+  for (const k of ws.files.keys()) {
+    const kLow = k.toLowerCase();
+    if (kLow.endsWith(`/${low}`)) suffixHits.push(k);
+    else if (path.posix.basename(kLow) === low) baseHits.push(k);
+  }
+  if (suffixHits.length === 1) return suffixHits[0];
+  if (suffixHits.length === 0 && baseHits.length === 1) return baseHits[0];
+  return '';
+}
+
+function normalizeGraphEndpoint(ws, raw) {
+  const clean = String(raw || '').trim();
+  if (!clean) return '';
+  if (path.isAbsolute(clean) || clean.includes('/') || clean.includes('\\') || clean.includes('.')) {
+    return resolveTargetRelInWs(ws, clean) || clean;
+  }
+  return clean;
+}
+
 export function findGraphPathImpl(engine, rootDir, from, to, { maxDepth = 5, direction = 'both', startWatcher } = {}) {
   const t0 = performance.now();
   const ws = engine.ensureWarm(rootDir, startWatcher !== undefined ? { startWatcher } : undefined);
@@ -201,7 +241,9 @@ export function findGraphPathImpl(engine, rootDir, from, to, { maxDepth = 5, dir
   if (!ws.docRefGraph) {
     ws.docRefGraph = buildDocConfigReferenceGraph(ws.files);
   }
-  const res = findShortestGraphPath(symbolGraph, from, to, {
+  const normFrom = normalizeGraphEndpoint(ws, from);
+  const normTo = normalizeGraphEndpoint(ws, to);
+  const res = findShortestGraphPath(symbolGraph, normFrom, normTo, {
     maxDepth,
     direction,
     forwardDeps: ws.forwardDeps,
@@ -210,7 +252,7 @@ export function findGraphPathImpl(engine, rootDir, from, to, { maxDepth = 5, dir
   });
   const latencyMs = Number((performance.now() - t0).toFixed(2));
   engine.recordCompletedOp('ram_graph_query', {
-    target: `${String(from || '')} -> ${String(to || '')}`,
+    target: `${normFrom} -> ${normTo}`,
     latencyMs: res.elapsedMs || latencyMs,
   });
   return res;
@@ -253,35 +295,7 @@ export function queryKnowledgeGraphImpl(
   };
   const elapsedNow = () => Number((performance.now() - t0).toFixed(2));
 
-  const resolveTargetRel = (raw) => {
-    const clean = String(raw || '').trim();
-    if (!clean) return '';
-    if (ws.files.has(clean)) return clean;
-    const posix = clean.replace(/\\/g, '/').replace(/^\.\//, '');
-    if (ws.files.has(posix)) return posix;
-    let candidate = posix;
-    if (path.isAbsolute(clean)) {
-      const relAbs = toRelPath(ws.absRoot, path.resolve(clean));
-      if (ws.files.has(relAbs)) return relAbs;
-      if (relAbs && !relAbs.startsWith('..') && !path.isAbsolute(relAbs)) {
-        candidate = relAbs;
-      }
-    }
-    const low = candidate.toLowerCase();
-    for (const k of ws.files.keys()) {
-      if (k.toLowerCase() === low) return k;
-    }
-    const suffixHits = [];
-    const baseHits = [];
-    for (const k of ws.files.keys()) {
-      const kLow = k.toLowerCase();
-      if (kLow.endsWith(`/${low}`)) suffixHits.push(k);
-      else if (path.posix.basename(kLow) === low) baseHits.push(k);
-    }
-    if (suffixHits.length === 1) return suffixHits[0];
-    if (suffixHits.length === 0 && baseHits.length === 1) return baseHits[0];
-    return '';
-  };
+  const resolveTargetRel = (raw) => resolveTargetRelInWs(ws, raw);
 
   if (qMode === 'path') {
     const srcStr = String(from || '').trim();
@@ -558,12 +572,6 @@ export function queryKnowledgeGraphImpl(
       if (lower) symMatches = Array.from(lower).sort();
     }
     if (symMatches.length > 0 && activeSymGraph) {
-      const primary = symMatches[0];
-      const defs = activeSymGraph.definedSymbols?.get(primary) || [];
-      const defsInRel = hasScopedFile ? defs.filter((d) => d.file === rel) : defs;
-      const inRelFileSymbols = hasScopedFile
-        ? Boolean((ws.files.get(rel)?.symbols || []).some((s) => s?.name === primary))
-        : false;
       const calleeBucketHasCallerFile = (bucket, targetRel) => {
         if (!bucket || !targetRel) return false;
         const iter = bucket instanceof Map ? bucket.values() : (Array.isArray(bucket) || bucket instanceof Set ? bucket : []);
@@ -572,9 +580,33 @@ export function queryKnowledgeGraphImpl(
         }
         return false;
       };
-      const inRelGraphRefs = hasScopedFile
-        ? calleeBucketHasCallerFile(activeSymGraph.calleesOf?.get(primary), rel)
-        : false;
+      const inspectScopedCandidate = (cand) => {
+        const candDefs = activeSymGraph.definedSymbols?.get(cand) || [];
+        const candDefsInRel = hasScopedFile ? candDefs.filter((d) => d.file === rel) : candDefs;
+        const candInRelSymbols = hasScopedFile
+          ? Boolean((ws.files.get(rel)?.symbols || []).some((s) => s?.name === cand))
+          : false;
+        const candInRelRefs = hasScopedFile
+          ? calleeBucketHasCallerFile(activeSymGraph.calleesOf?.get(cand), rel)
+          : false;
+        return {
+          cand,
+          defs: candDefs,
+          defsInRel: candDefsInRel,
+          inRelFileSymbols: candInRelSymbols,
+          inRelGraphRefs: candInRelRefs,
+        };
+      };
+      let selected = inspectScopedCandidate(symMatches[0]);
+      if (hasScopedFile && symMatches.length > 1) {
+        const inspected = [selected, ...symMatches.slice(1).map(inspectScopedCandidate)];
+        selected =
+          inspected.find((c) => c.defsInRel.length > 0) ||
+          inspected.find((c) => c.inRelFileSymbols) ||
+          inspected.find((c) => c.inRelGraphRefs) ||
+          selected;
+      }
+      const { cand: primary, defs, defsInRel, inRelFileSymbols, inRelGraphRefs } = selected;
       if (hasScopedFile && defsInRel.length === 0 && !inRelFileSymbols && !inRelGraphRefs) {
         return {
           ok: true,
@@ -805,7 +837,7 @@ export function getFastBlastRadiusImpl(engine, rootDir, targetFilePath) {
 
 export function verifyContractsInRamImpl(engine, rootDir, editedFilePath) {
   const ws = engine.getOrCreateWorkspace(rootDir);
-  if (!ws || ws.files.size === 0 || typeof editedFilePath !== 'string' || !editedFilePath) {
+  if (!ws || ws.files.size === 0 || ws.partialLazyLoad || typeof editedFilePath !== 'string' || !editedFilePath) {
     return { ok: false, valid: true, alert: '', brokenImports: [], semanticIssues: [], cloneWarning: '' };
   }
   const absEdited = path.isAbsolute(editedFilePath) ? path.resolve(editedFilePath) : path.resolve(ws.absRoot, editedFilePath);
@@ -881,25 +913,27 @@ export function verifyContractsInRamImpl(engine, rootDir, editedFilePath) {
         if (isTestOrScratchFile) {
           ws.simHashIndex?.delete(relEdited);
         } else {
-          if (!ws.simHashIndex) {
+          if (!ws.simHashIndex && ws.files.size <= 1500) {
             ws.simHashIndex = buildWorkspaceSimHashIndex(ws.files);
           }
-          const curHashes = computeFileSimHashes({
-            relPath: relEdited,
-            ext: path.extname(relEdited).toLowerCase(),
-            text: editedText,
-          });
-          if (curHashes.length > 0) {
-            ws.simHashIndex.set(relEdited, curHashes);
-            const cloneRes = findNearDuplicateFunctions(ws.simHashIndex, relEdited, editedText);
-            if (cloneRes?.formattedHint) {
-              cloneWarning = cloneRes.formattedHint;
-              try {
-                recordCpuCompressionSaving({ kind: 'simhash', savedChars: 900, latencyMs: 0.6 });
-              } catch {}
+          if (ws.simHashIndex) {
+            const curHashes = computeFileSimHashes({
+              relPath: relEdited,
+              ext: path.extname(relEdited).toLowerCase(),
+              text: editedText,
+            });
+            if (curHashes.length > 0) {
+              ws.simHashIndex.set(relEdited, curHashes);
+              const cloneRes = findNearDuplicateFunctions(ws.simHashIndex, relEdited, editedText);
+              if (cloneRes?.formattedHint) {
+                cloneWarning = cloneRes.formattedHint;
+                try {
+                  recordCpuCompressionSaving({ kind: 'simhash', savedChars: 900, latencyMs: 0.6 });
+                } catch {}
+              }
+            } else {
+              ws.simHashIndex.delete(relEdited);
             }
-          } else {
-            ws.simHashIndex.delete(relEdited);
           }
         }
       } else {

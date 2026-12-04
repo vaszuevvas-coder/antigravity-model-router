@@ -9,7 +9,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { collectAndDetectStack } from '../skills/deep-stress-auditor/scripts/lib/stack-detector.mjs';
+import { collectAndDetectStack, inspectBufferEncoding } from '../skills/deep-stress-auditor/scripts/lib/stack-detector.mjs';
 import { normalizeLang } from './i18n.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -27,13 +27,196 @@ function stripBom(raw = '') {
   return typeof raw === 'string' && raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
 }
 
+const IGNORED_MANIFEST_DIR_RE =
+  /(?:^|\/)(?:docs?|docs_src|examples?|tutorials?|playground|__fixtures__|test-fixtures|fixtures?|testdata)\//i;
+const IGNORED_UI_DIR_RE =
+  /(?:^|\/)(?:docs?|docs_src|examples?|tutorials?|playground|__fixtures__|test-fixtures|fixtures?|testdata|coverage|\.github|dist|build)\//i;
+
 function readTextSafe(filePath, maxBytes = 128_000) {
   try {
     if (!filePath || !existsSync(filePath)) return '';
-    return stripBom(readFileSync(filePath, 'utf8')).slice(0, maxBytes);
+    const st = statSync(filePath);
+    if (!st.isFile() || st.size === 0 || st.size > 2 * 1024 * 1024) return '';
+    const buf = readFileSync(filePath);
+    return stripBom(inspectBufferEncoding(buf).text).slice(0, maxBytes);
   } catch {
     return '';
   }
+}
+
+function isIgnoredManifestPath(rootDir, manifestPath) {
+  const rel = rootDir
+    ? relative(rootDir, manifestPath).replace(/\\/g, '/').toLowerCase()
+    : String(manifestPath).replace(/\\/g, '/').toLowerCase();
+  return IGNORED_MANIFEST_DIR_RE.test(rel);
+}
+
+function isActualTestFile(relPath = '') {
+  const norm = String(relPath || '').replace(/\\/g, '/').toLowerCase();
+  if (!norm) return false;
+  if (/(?:^|\/)(?:playground|__fixtures__|test-fixtures|fixtures?|testdata)\//.test(norm)) {
+    return false;
+  }
+  if (/(?:^|\/)(?:tests?|__tests__|specs?)\//.test(norm)) return true;
+  if (/\.(?:test|spec)\.[^./]+$/.test(norm)) return true;
+  if (/(?:^|\/)test_[^/]+\.py$/.test(norm)) return true;
+  if (/_test\.(?:go|py|rs)$/.test(norm)) return true;
+  return false;
+}
+
+function stripTomlLineComment(line) {
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inDouble) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inDouble = false;
+    } else if (inSingle) {
+      if (ch === "'") inSingle = false;
+    } else if (ch === '"') {
+      inDouble = true;
+    } else if (ch === "'") {
+      inSingle = true;
+    } else if (ch === '#') {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
+function deltaBracketBalance(str) {
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  let delta = 0;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (inDouble) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inDouble = false;
+    } else if (inSingle) {
+      if (ch === "'") inSingle = false;
+    } else if (ch === '"') {
+      inDouble = true;
+    } else if (ch === "'") {
+      inSingle = true;
+    } else if (ch === '[' || ch === '{') {
+      delta++;
+    } else if (ch === ']' || ch === '}') {
+      delta--;
+    }
+  }
+  return delta;
+}
+
+function extractTomlDependencyText(rawText) {
+  const out = [];
+  let inDepSection = false;
+  let depValueBalance = 0;
+  let tripleQuote = '';
+  for (const rawLine of String(rawText || '').split(/\r?\n/)) {
+    if (tripleQuote) {
+      if (rawLine.includes(tripleQuote)) tripleQuote = '';
+      continue;
+    }
+    const line = stripTomlLineComment(rawLine).trim();
+    if (!line) continue;
+    const tqMatch = line.match(/("""|''')/);
+    if (tqMatch) {
+      const delim = tqMatch[1];
+      const firstIdx = line.indexOf(delim);
+      if (line.indexOf(delim, firstIdx + 3) === -1) {
+        tripleQuote = delim;
+        continue;
+      }
+    }
+    const secMatch = line.match(/^\[{1,2}\s*([^\]]+?)\s*\]{1,2}$/);
+    if (secMatch) {
+      depValueBalance = 0;
+      const secName = secMatch[1].trim().toLowerCase();
+      inDepSection =
+        secName === 'dependency-groups' ||
+        /(?:^|\.)(?:dev-|build-|optional-|extra-)?dependencies$/.test(secName);
+      const subPkgMatch = secName.match(/(?:^|\.)(?:dev-|build-|optional-|extra-)?dependencies\.([^.\]]+)$/);
+      if (subPkgMatch) {
+        inDepSection = true;
+        out.push(subPkgMatch[1].replace(/^["']|["']$/g, ''));
+      }
+      continue;
+    }
+    if (inDepSection) {
+      out.push(line);
+      continue;
+    }
+    if (depValueBalance > 0) {
+      out.push(line);
+      depValueBalance = Math.max(0, depValueBalance + deltaBracketBalance(line));
+      continue;
+    }
+    const depKeyMatch = line.match(/^(?:dependencies|dev-dependencies|optional-dependencies|extra-dependencies)\s*=\s*(.*)$/i);
+    if (depKeyMatch) {
+      const rhs = depKeyMatch[1];
+      out.push(rhs);
+      depValueBalance = Math.max(0, deltaBracketBalance(rhs));
+    }
+  }
+  return out.join('\n');
+}
+
+function extractRequirementsText(rawText) {
+  const out = [];
+  for (const rawLine of String(rawText || '').split(/\r?\n/)) {
+    const noComment = rawLine.includes('://')
+      ? rawLine.replace(/(?:^|\s)#.*$/, '')
+      : rawLine.replace(/#.*$/, '');
+    const line = noComment.trim();
+    if (!line) continue;
+    if (/^-(?:-?[rc]|-?(?:index-url|extra-index-url|find-links|trusted-host|constraint|requirement))\b/i.test(line)) {
+      continue;
+    }
+    out.push(line);
+  }
+  return out.join('\n');
+}
+
+function extractGoModDependencyText(rawText) {
+  const out = [];
+  let inRequireBlock = false;
+  for (const rawLine of String(rawText || '').split(/\r?\n/)) {
+    const line = rawLine.replace(/\/\/.*$/, '').trim();
+    if (!line) continue;
+    if (!inRequireBlock) {
+      const blockStart = line.match(/^require\s*\((.*)$/);
+      if (blockStart) {
+        const rest = blockStart[1];
+        const closeIdx = rest.indexOf(')');
+        if (closeIdx >= 0) {
+          const inner = rest.slice(0, closeIdx).trim();
+          if (inner) out.push(inner);
+        } else {
+          if (rest.trim()) out.push(rest.trim());
+          inRequireBlock = true;
+        }
+        continue;
+      }
+      const singleReq = line.match(/^require\s+(.+)$/);
+      if (singleReq) out.push(singleReq[1].trim());
+    } else {
+      const closeIdx = line.indexOf(')');
+      if (closeIdx >= 0) {
+        const before = line.slice(0, closeIdx).trim();
+        if (before) out.push(before);
+        inRequireBlock = false;
+      } else {
+        out.push(line);
+      }
+    }
+  }
+  return out.join('\n');
 }
 
 function collectDependencySignals(stackRes) {
@@ -54,21 +237,41 @@ function collectDependencySignals(stackRes) {
   for (const pkgPath of manifests.packageJsonPaths || []) {
     if (subChecked >= 25) break;
     if (stackRes?.rootDir && resolve(pkgPath) === join(stackRes.rootDir, 'package.json')) continue;
-    const relPkg = stackRes?.rootDir
-      ? relative(stackRes.rootDir, pkgPath).replace(/\\/g, '/').toLowerCase()
-      : String(pkgPath).replace(/\\/g, '/').toLowerCase();
-    if (/^(?:docs?|docs_src|examples?|playground|__fixtures__|test-fixtures)\/|\/(?:docs?|docs_src|examples?|playground|__fixtures__|test-fixtures)\//.test(relPkg)) continue;
+    if (isIgnoredManifestPath(stackRes?.rootDir, pkgPath)) continue;
     subChecked++;
     try {
       if (statSync(pkgPath).size > 2 * 1024 * 1024) continue;
-      const txt = stripBom(readFileSync(pkgPath, 'utf8'));
+      const txt = stripBom(inspectBufferEncoding(readFileSync(pkgPath)).text);
       if (txt) addPkgDeps(JSON.parse(txt));
     } catch {}
   }
-  for (const p of [...(manifests.pyprojectPaths || []), ...(manifests.requirementsPaths || []), ...(manifests.goModPaths || []), ...(manifests.cargoTomlPaths || [])]) {
-    const txt = readTextSafe(p, 64_000).toLowerCase();
-    for (const token of ['playwright', 'posthog', 'pytest', 'fastapi', 'django', 'flask', 'sqlalchemy', 'prisma', 'supabase', 'remotion', 'gsap']) {
-      if (new RegExp(`(?:^|[\\s"',=\\[<])${token}\\b`).test(txt)) deps.add(token);
+  const nonJsTokens = ['playwright', 'posthog', 'pytest', 'fastapi', 'django', 'flask', 'sqlalchemy', 'prisma', 'supabase'];
+  const nonJsGroups = [
+    { paths: manifests.pyprojectPaths || [], kind: 'toml' },
+    { paths: manifests.cargoTomlPaths || [], kind: 'toml' },
+    { paths: manifests.requirementsPaths || [], kind: 'requirements' },
+    { paths: manifests.goModPaths || [], kind: 'gomod' },
+  ];
+  for (const group of nonJsGroups) {
+    let checked = 0;
+    for (const p of group.paths) {
+      if (checked >= 25) break;
+      if (isIgnoredManifestPath(stackRes?.rootDir, p)) continue;
+      checked++;
+      const raw = readTextSafe(p, 64_000);
+      if (!raw) continue;
+      const scoped = (
+        group.kind === 'toml'
+          ? extractTomlDependencyText(raw)
+          : group.kind === 'gomod'
+            ? extractGoModDependencyText(raw)
+            : extractRequirementsText(raw)
+      ).toLowerCase();
+      if (!scoped) continue;
+      const prefixClass = group.kind === 'gomod' ? '[\\s"\',=\\[<\\/]' : '[\\s"\',=\\[<]';
+      for (const token of nonJsTokens) {
+        if (new RegExp(`(?:^|${prefixClass})${token}\\b`).test(scoped)) deps.add(token);
+      }
     }
   }
   return deps;
@@ -114,16 +317,17 @@ export function recommendProjectSetup(opts = {}) {
   const fwSet = new Set(stack.frameworks || []);
   const traitSet = new Set(stack.traits || []);
 
-  const hasTests = files.some((f) => f.isTestFile) || Boolean(scan.rootPkg?.scripts?.test);
+  const rawTestScript = typeof scan.rootPkg?.scripts?.test === 'string' ? scan.rootPkg.scripts.test.trim() : '';
+  const hasRealTestScript = Boolean(rawTestScript) && !/no test specified/i.test(rawTestScript);
+  const hasTests = files.some((f) => isActualTestFile(f.relPath)) || hasRealTestScript || deps.has('pytest');
   const nonDocUiFiles = files.filter(
     (f) =>
       /\.(?:css|scss|html?|jsx|tsx|vue|svelte)$/i.test(f.relPath || '') &&
-      !/^(?:docs?|docs_src|examples?|tutorials?|coverage|\.github|dist|build)\//i.test(f.relPath || '')
+      !IGNORED_UI_DIR_RE.test(f.relPath || '')
   );
   const backendFilesCount = files.filter((f) => /\.(?:go|py|rs|java|c|cpp|h|hpp)$/i.test(f.relPath || '')).length;
   const hasExplicitUiFramework =
-    traitSet.has('jsx') ||
-    traitSet.has('tsx') ||
+    nonDocUiFiles.some((f) => /\.[jt]sx$/i.test(f.relPath || '')) ||
     fwSet.has('react') ||
     fwSet.has('next') ||
     fwSet.has('vue') ||
@@ -138,7 +342,14 @@ export function recommendProjectSetup(opts = {}) {
 
   const hasTypedOrSystemsLang =
     langSet.has('typescript') || langSet.has('rust') || langSet.has('go') || langSet.has('c_cpp') || langSet.has('java');
-  const hasEnvFiles = files.some((f) => /(?:^|\/)\.env(?:\.|$)/i.test(f.relPath || '')) || existsSync(join(absRoot, '.env'));
+  const hasEnvFiles =
+    files.some(
+      (f) =>
+        /(?:^|\/)\.env(?:\.|$)/i.test(f.relPath || '') &&
+        !/(?:^|\/)\.env\.(?:example|sample|template|dist)$/i.test(f.relPath || '')
+    ) ||
+    existsSync(join(absRoot, '.env')) ||
+    existsSync(join(absRoot, '.env.local'));
 
   const hasDesignMd = existsSync(join(absRoot, 'DESIGN.md'));
   const hasGatesMd = existsSync(join(absRoot, 'GATES.md'));
@@ -261,7 +472,18 @@ export function recommendProjectSetup(opts = {}) {
       command: 'npx @posthog/wizard mcp add',
     });
   }
-  if (fwSet.has('react') || fwSet.has('next') || deps.has('prisma') || deps.has('@prisma/client') || deps.has('@supabase/supabase-js')) {
+  if (
+    fwSet.has('react') ||
+    fwSet.has('next') ||
+    deps.has('prisma') ||
+    deps.has('@prisma/client') ||
+    deps.has('@supabase/supabase-js') ||
+    deps.has('supabase') ||
+    deps.has('fastapi') ||
+    deps.has('django') ||
+    deps.has('flask') ||
+    deps.has('sqlalchemy')
+  ) {
     externalIntegrations.push({
       id: 'context7',
       kind: 'installed_mcp',
