@@ -597,29 +597,34 @@ export async function readResponseBufferLimited(res, maxBytes, opts = {}) {
     const chunks = [];
     let total = 0;
     let timedOut = false;
+    let abortedBySignal = false;
     let timer = null;
-    const onAbort = () => {
+    const onTimeout = () => {
       timedOut = true;
       void reader.cancel().catch(() => {});
     };
-    if (externalSignal) {
-      if (externalSignal.aborted) {
-        await reader.cancel().catch(() => {});
-        const err = new Error('Response body read aborted');
-        err.name = 'AbortError';
-        throw err;
-      }
-      externalSignal.addEventListener('abort', onAbort, { once: true });
-    }
-    if (timeoutMs > 0) {
-      timer = setTimeout(onAbort, timeoutMs);
-      if (typeof timer.unref === 'function') timer.unref();
-    }
+    const onAbort = () => {
+      abortedBySignal = true;
+      void reader.cancel().catch(() => {});
+    };
     try {
+      if (externalSignal) {
+        if (externalSignal.aborted) {
+          await reader.cancel().catch(() => {});
+          const err = new Error('Response body read aborted');
+          err.name = 'AbortError';
+          throw err;
+        }
+        externalSignal.addEventListener('abort', onAbort, { once: true });
+      }
+      if (timeoutMs > 0) {
+        timer = setTimeout(onTimeout, timeoutMs);
+        if (typeof timer.unref === 'function') timer.unref();
+      }
       while (true) {
         const { done, value } = await reader.read();
-        if (timedOut) {
-          const err = new Error('Response body read timed out');
+        if (abortedBySignal || timedOut) {
+          const err = new Error(abortedBySignal ? 'Response body read aborted' : 'Response body read timed out');
           err.name = 'AbortError';
           throw err;
         }
@@ -630,8 +635,8 @@ export async function readResponseBufferLimited(res, maxBytes, opts = {}) {
           await reader.cancel().catch(() => {});
           break;
         }
-        if (value.byteLength > remaining) {
-          chunks.push(Buffer.from(value.subarray(0, remaining)));
+        if (value.byteLength >= remaining) {
+          chunks.push(Buffer.from(value.byteLength === remaining ? value : value.subarray(0, remaining)));
           total += remaining;
           await reader.cancel().catch(() => {});
           break;
@@ -647,16 +652,35 @@ export async function readResponseBufferLimited(res, maxBytes, opts = {}) {
     return Buffer.concat(chunks, total);
   }
 
-  let timer = null;
-  let readPromise;
-  if (typeof res?.arrayBuffer === 'function') {
-    readPromise = Promise.resolve(res.arrayBuffer()).then((ab) => Buffer.from(ab));
-  } else if (typeof res?.text === 'function') {
-    readPromise = Promise.resolve(res.text()).then((txt) => Buffer.from(String(txt ?? ''), 'utf8'));
-  } else {
+  const hasArrayBuffer = typeof res?.arrayBuffer === 'function';
+  const hasText = typeof res?.text === 'function';
+  if (!hasArrayBuffer && !hasText) {
     throw new TypeError('Response does not provide body, arrayBuffer(), or text()');
   }
+  if (externalSignal?.aborted) {
+    const err = new Error('Response body read aborted');
+    err.name = 'AbortError';
+    throw err;
+  }
+  let timer = null;
+  let onSignalAbort = null;
+  const readPromise = hasArrayBuffer
+    ? Promise.resolve(res.arrayBuffer()).then((ab) => Buffer.from(ab))
+    : Promise.resolve(res.text()).then((txt) => Buffer.from(String(txt ?? ''), 'utf8'));
+  void readPromise.catch(() => {});
   const raceList = [readPromise];
+  if (externalSignal) {
+    raceList.push(
+      new Promise((_, reject) => {
+        onSignalAbort = () => {
+          const err = new Error('Response body read aborted');
+          err.name = 'AbortError';
+          reject(err);
+        };
+        externalSignal.addEventListener('abort', onSignalAbort, { once: true });
+      })
+    );
+  }
   if (timeoutMs > 0) {
     raceList.push(
       new Promise((_, reject) => {
@@ -677,6 +701,7 @@ export async function readResponseBufferLimited(res, maxBytes, opts = {}) {
     return buf;
   } finally {
     if (timer) clearTimeout(timer);
+    if (externalSignal && onSignalAbort) externalSignal.removeEventListener('abort', onSignalAbort);
   }
 }
 
@@ -684,8 +709,29 @@ export async function readResponseJsonLimited(res, maxBytes = 2 * 1024 * 1024, o
   if (!res?.body && typeof res?.arrayBuffer !== 'function' && typeof res?.text !== 'function' && typeof res?.json === 'function') {
     const safeOpts = opts && typeof opts === 'object' ? opts : {};
     const timeoutMs = normalizePositiveTimeoutMs(safeOpts.timeoutMs, 60_000);
+    const externalSignal = safeOpts.signal || null;
+    if (externalSignal?.aborted) {
+      const err = new Error('JSON response read aborted');
+      err.name = 'AbortError';
+      throw err;
+    }
     let timer = null;
-    const race = [Promise.resolve(res.json())];
+    let onSignalAbort = null;
+    const jsonPromise = Promise.resolve(res.json());
+    void jsonPromise.catch(() => {});
+    const race = [jsonPromise];
+    if (externalSignal) {
+      race.push(
+        new Promise((_, reject) => {
+          onSignalAbort = () => {
+            const err = new Error('JSON response read aborted');
+            err.name = 'AbortError';
+            reject(err);
+          };
+          externalSignal.addEventListener('abort', onSignalAbort, { once: true });
+        })
+      );
+    }
     if (timeoutMs > 0) {
       race.push(
         new Promise((_, reject) => {
@@ -702,6 +748,7 @@ export async function readResponseJsonLimited(res, maxBytes = 2 * 1024 * 1024, o
       return await Promise.race(race);
     } finally {
       if (timer) clearTimeout(timer);
+      if (externalSignal && onSignalAbort) externalSignal.removeEventListener('abort', onSignalAbort);
     }
   }
   const buf = await readResponseBufferLimited(res, maxBytes + 1, opts);
@@ -1154,14 +1201,22 @@ function resolveSafeCacheImagePath(cacheDir, rawImageFile) {
   return resolvedImg;
 }
 
+const CACHE_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.avif']);
+
+function normalizeCachePathKey(filePath) {
+  const resolved = path.resolve(String(filePath || ''));
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
 export function loadCachedReference(cacheDir, url, ttlMs, lang = 'en') {
   try {
-    if (ttlMs <= 0) return null;
+    if (!Number.isFinite(ttlMs) || ttlMs <= 0) return null;
     const key = sha1Key(`${lang || 'en'}|${url}`);
     const metaPath = path.join(cacheDir, `${key}.json`);
     if (!fs.existsSync(metaPath)) return null;
     const data = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-    if (!data || !data.cachedAt || Date.now() - Number(data.cachedAt) >= ttlMs) return null;
+    const cachedAt = Number(data?.cachedAt);
+    if (!data || !Number.isFinite(cachedAt) || cachedAt <= 0 || Date.now() - cachedAt >= ttlMs) return null;
     const imgPath = resolveSafeCacheImagePath(cacheDir, data.cachedImageFile);
     if (!imgPath || !fs.existsSync(imgPath)) return null;
     return { data, imgPath };
@@ -1171,6 +1226,7 @@ export function loadCachedReference(cacheDir, url, ttlMs, lang = 'en') {
 }
 
 const MAX_CACHE_ENTRIES = 60;
+const STALE_CACHE_TMP_MS = 30_000;
 
 function atomicWriteFileSync(destPath, data, encoding = undefined) {
   const tmpPath = `${destPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
@@ -1187,7 +1243,10 @@ function atomicWriteFileSync(destPath, data, encoding = undefined) {
   }
 }
 
-export function pruneWebRefCache(cacheDir, { ttlMs = DEFAULT_CACHE_TTL_MS, maxEntries = MAX_CACHE_ENTRIES } = {}) {
+export function pruneWebRefCache(
+  cacheDir,
+  { ttlMs = DEFAULT_CACHE_TTL_MS, maxEntries = MAX_CACHE_ENTRIES, staleTmpMs = STALE_CACHE_TMP_MS } = {}
+) {
   try {
     if (!fs.existsSync(cacheDir)) return;
     const entries = fs.readdirSync(cacheDir, { withFileTypes: true });
@@ -1198,11 +1257,12 @@ export function pruneWebRefCache(cacheDir, { ttlMs = DEFAULT_CACHE_TTL_MS, maxEn
       const metaPath = path.join(cacheDir, ent.name);
       try {
         const data = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-        const cachedAt = Number(data?.cachedAt || 0);
+        const cachedAt = Number(data?.cachedAt);
         const rawImgFile = data?.cachedImageFile;
         const imgFile = rawImgFile ? resolveSafeCacheImagePath(cacheDir, rawImgFile) : '';
         const hasUnsafeImgRef = Boolean(rawImgFile) && !imgFile;
-        if (!cachedAt || !imgFile || hasUnsafeImgRef || (ttlMs > 0 && now - cachedAt >= ttlMs) || !fs.existsSync(imgFile)) {
+        const isExpired = !Number.isFinite(ttlMs) || ttlMs <= 0 || now - cachedAt >= ttlMs;
+        if (!Number.isFinite(cachedAt) || cachedAt <= 0 || !imgFile || hasUnsafeImgRef || isExpired || !fs.existsSync(imgFile)) {
           try { fs.unlinkSync(metaPath); } catch {}
           if (imgFile) {
             try { fs.unlinkSync(imgFile); } catch {}
@@ -1214,9 +1274,12 @@ export function pruneWebRefCache(cacheDir, { ttlMs = DEFAULT_CACHE_TTL_MS, maxEn
         try { fs.unlinkSync(metaPath); } catch {}
       }
     }
+    let kept = valid;
     if (valid.length > maxEntries) {
       valid.sort((a, b) => a.cachedAt - b.cachedAt);
-      const toEvict = valid.slice(0, valid.length - maxEntries);
+      const evictCount = valid.length - maxEntries;
+      const toEvict = valid.slice(0, evictCount);
+      kept = valid.slice(evictCount);
       for (const item of toEvict) {
         try { fs.unlinkSync(item.metaPath); } catch {}
         if (item.imgFile) {
@@ -1224,16 +1287,44 @@ export function pruneWebRefCache(cacheDir, { ttlMs = DEFAULT_CACHE_TTL_MS, maxEn
         }
       }
     }
+    const referencedImages = new Set(kept.map((item) => normalizeCachePathKey(item.imgFile)));
+    const safeStaleTmpMs = Number.isFinite(staleTmpMs) && staleTmpMs >= 0 ? staleTmpMs : STALE_CACHE_TMP_MS;
+    for (const ent of entries) {
+      if (!ent.isFile() || ent.name.endsWith('.json')) continue;
+      const fullPath = path.join(cacheDir, ent.name);
+      if (ent.name.endsWith('.tmp')) {
+        try {
+          const st = fs.statSync(fullPath);
+          if (now - st.mtimeMs >= safeStaleTmpMs) {
+            fs.unlinkSync(fullPath);
+          }
+        } catch {}
+        continue;
+      }
+      const ext = path.extname(ent.name).toLowerCase();
+      if (CACHE_IMAGE_EXTS.has(ext) && !referencedImages.has(normalizeCachePathKey(fullPath))) {
+        try { fs.unlinkSync(fullPath); } catch {}
+      }
+    }
   } catch {}
 }
 
 function saveCachedReference(cacheDir, url, card, localImagePath, lang = 'en', ttlMs = DEFAULT_CACHE_TTL_MS) {
   try {
+    if (!Number.isFinite(ttlMs) || ttlMs <= 0) return;
     fs.mkdirSync(cacheDir, { recursive: true });
     const key = sha1Key(`${lang || 'en'}|${url}`);
     const ext = path.extname(localImagePath) || '.png';
     const cachedImageFile = `${key}${ext}`;
     const imgDest = path.join(cacheDir, cachedImageFile);
+    const metaPath = path.join(cacheDir, `${key}.json`);
+    let prevImgPath = '';
+    try {
+      if (fs.existsSync(metaPath)) {
+        const prevData = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+        prevImgPath = resolveSafeCacheImagePath(cacheDir, prevData?.cachedImageFile);
+      }
+    } catch {}
     const tmpImg = `${imgDest}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
     try {
       fs.copyFileSync(localImagePath, tmpImg);
@@ -1242,7 +1333,6 @@ function saveCachedReference(cacheDir, url, card, localImagePath, lang = 'en', t
       try { if (fs.existsSync(tmpImg)) fs.unlinkSync(tmpImg); } catch {}
       throw err;
     }
-    const metaPath = path.join(cacheDir, `${key}.json`);
     atomicWriteFileSync(
       metaPath,
       JSON.stringify({
@@ -1257,6 +1347,9 @@ function saveCachedReference(cacheDir, url, card, localImagePath, lang = 'en', t
       }, null, 2),
       'utf8'
     );
+    if (prevImgPath && normalizeCachePathKey(prevImgPath) !== normalizeCachePathKey(imgDest)) {
+      try { fs.unlinkSync(prevImgPath); } catch {}
+    }
     pruneWebRefCache(cacheDir, { ttlMs });
   } catch {}
 }
@@ -1333,19 +1426,30 @@ export async function fetchWebReferencesBatch(urls = [], rawOpts = {}) {
       if (cached) {
         const ext = path.extname(cached.imgPath) || '.png';
         const outImgPath = path.join(artifactDir, `ref-${idx}${ext}`);
-        fs.copyFileSync(cached.imgPath, outImgPath);
-        cacheHits++;
-        cards.push({
-          id: String(idx),
-          title: cached.data.title || valid.host,
-          host: cached.data.host || valid.host,
-          sourceUrl: cached.data.sourceUrl || valid.url,
-          imagePath: outImgPath,
-          fromCache: true,
-          tokens: cached.data.tokens || {},
-          notesSummary: cached.data.notesSummary || '',
-        });
-        continue;
+        let copiedFromCache = false;
+        try {
+          fs.copyFileSync(cached.imgPath, outImgPath);
+          copiedFromCache = true;
+        } catch (err) {
+          const code = err?.code;
+          if (code !== 'ENOENT' && code !== 'EBUSY' && code !== 'EPERM') {
+            throw err;
+          }
+        }
+        if (copiedFromCache) {
+          cacheHits++;
+          cards.push({
+            id: String(idx),
+            title: cached.data.title || valid.host,
+            host: cached.data.host || valid.host,
+            sourceUrl: cached.data.sourceUrl || valid.url,
+            imagePath: outImgPath,
+            fromCache: true,
+            tokens: cached.data.tokens || {},
+            notesSummary: cached.data.notesSummary || '',
+          });
+          continue;
+        }
       }
     }
 
@@ -1551,7 +1655,7 @@ export async function fetchWebReferencesBatch(urls = [], rawOpts = {}) {
       notesSummary: notesSummary || extracted.meta.description?.slice(0, 180) || '',
     };
 
-    if (!noCache) {
+    if (!noCache && cacheTtlMs > 0) {
       saveCachedReference(cacheDir, valid.url, card, savedImgPath, batchLang, cacheTtlMs);
     }
     cards.push(card);
@@ -1620,22 +1724,57 @@ if (isMain) {
   const urls = [];
   const opts = {};
 
+  const failCliArg = (error) => {
+    console.log(JSON.stringify({ ok: false, error }));
+    process.exit(1);
+  };
+
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
+    const readNextValue = (flag) => {
+      const next = args[i + 1];
+      if (!next || next.startsWith('-')) {
+        failCliArg(`Missing value for ${flag}`);
+      }
+      i += 1;
+      return next;
+    };
     if (a === '--help' || a === '-h') {
       console.log(
         'Usage: node fetch-web-refs.mjs <url...> [--artifact-dir <dir>] [--limit N] [--timeout ms] [--title str] [--lang en|ru] [--no-cache] [--fast-png] [--no-headless] [--build-showroom] [--open] [--gpu-distill]'
       );
       process.exit(0);
-    } else if (a === '--artifact-dir' && args[i + 1]) opts.artifactDir = args[++i];
-    else if (a.startsWith('--artifact-dir=')) opts.artifactDir = a.slice('--artifact-dir='.length);
-    else if (a === '--cache-dir' && args[i + 1]) opts.cacheDir = args[++i];
-    else if (a === '--limit' && args[i + 1]) opts.limit = Number(args[++i]);
-    else if (a === '--timeout' && args[i + 1]) opts.timeoutMs = Number(args[++i]);
-    else if (a === '--title' && args[i + 1]) opts.title = args[++i];
-    else if (a === '--lang' && args[i + 1]) opts.lang = args[++i];
-    else if (a.startsWith('--lang=')) opts.lang = a.slice('--lang='.length);
-    else if (a === '--no-cache') opts.noCache = true;
+    } else if (a === '--artifact-dir') opts.artifactDir = readNextValue('--artifact-dir');
+    else if (a.startsWith('--artifact-dir=')) {
+      const val = a.slice('--artifact-dir='.length);
+      if (!val) failCliArg('Missing value for --artifact-dir');
+      opts.artifactDir = val;
+    } else if (a === '--cache-dir') opts.cacheDir = readNextValue('--cache-dir');
+    else if (a.startsWith('--cache-dir=')) {
+      const val = a.slice('--cache-dir='.length);
+      if (!val) failCliArg('Missing value for --cache-dir');
+      opts.cacheDir = val;
+    } else if (a === '--limit') opts.limit = Number(readNextValue('--limit'));
+    else if (a.startsWith('--limit=')) {
+      const val = a.slice('--limit='.length);
+      if (!val) failCliArg('Missing value for --limit');
+      opts.limit = Number(val);
+    } else if (a === '--timeout') opts.timeoutMs = Number(readNextValue('--timeout'));
+    else if (a.startsWith('--timeout=')) {
+      const val = a.slice('--timeout='.length);
+      if (!val) failCliArg('Missing value for --timeout');
+      opts.timeoutMs = Number(val);
+    } else if (a === '--title') opts.title = readNextValue('--title');
+    else if (a.startsWith('--title=')) {
+      const val = a.slice('--title='.length);
+      if (!val) failCliArg('Missing value for --title');
+      opts.title = val;
+    } else if (a === '--lang') opts.lang = readNextValue('--lang');
+    else if (a.startsWith('--lang=')) {
+      const val = a.slice('--lang='.length);
+      if (!val) failCliArg('Missing value for --lang');
+      opts.lang = val;
+    } else if (a === '--no-cache') opts.noCache = true;
     else if (a === '--fast-png') opts.fastPng = true;
     else if (a === '--no-headless') opts.allowHeadlessFallback = false;
     else if (a === '--build-showroom') opts.buildShowroom = true;
@@ -1646,4 +1785,5 @@ if (isMain) {
 
   const res = await fetchWebReferencesBatch(urls, opts);
   console.log(JSON.stringify(res));
+  if (!res.ok) process.exit(1);
 }

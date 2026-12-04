@@ -28,7 +28,10 @@ function escapeRegex(str) {
 
 function collectFiles(dirOrFile, extensions, acc = []) {
   try {
-    const stat = fs.statSync(dirOrFile);
+    const stat = fs.lstatSync(dirOrFile);
+    if (stat.isSymbolicLink()) {
+      return acc;
+    }
     if (stat.isFile()) {
       const ext = path.extname(dirOrFile).toLowerCase();
       if (extensions.includes(ext)) {
@@ -106,11 +109,9 @@ export function runCodemod(options = {}) {
     }
 
     const {
-      rootDir = process.cwd(),
       find = '',
       replace = '',
       isRegex = false,
-      extensions = DEFAULT_EXTS,
       dryRun = false,
       wordBoundary = false,
       fsImpl = null,
@@ -121,14 +122,29 @@ export function runCodemod(options = {}) {
       return { ok: false, error: 'Target pattern (find) is required', scannedFiles: 0, modifiedFiles: [], syntaxVerified: 0, rolledBack: [] };
     }
 
-    const targetDir = typeof rootDir === 'string' ? path.resolve(rootDir) : process.cwd();
+    const hasExplicitRootDir = options.rootDir !== undefined;
+    if (hasExplicitRootDir && (typeof options.rootDir !== 'string' || !options.rootDir.trim())) {
+      return { ok: false, error: 'Invalid rootDir', scannedFiles: 0, modifiedFiles: [], syntaxVerified: 0, rolledBack: [] };
+    }
+    const targetDir = hasExplicitRootDir ? path.resolve(options.rootDir) : process.cwd();
     if (!fs.existsSync(targetDir)) {
       return { ok: false, error: `Directory not found: ${targetDir}`, scannedFiles: 0, modifiedFiles: [], syntaxVerified: 0, rolledBack: [] };
     }
 
-    const validExts = Array.isArray(extensions)
-      ? extensions.map((e) => (typeof e === 'string' ? (e.startsWith('.') ? e : `.${e}`).toLowerCase() : '')).filter(Boolean)
+    const hasExplicitExtensions = options.extensions !== undefined;
+    const validExts = hasExplicitExtensions
+      ? (Array.isArray(options.extensions)
+        ? Array.from(new Set(
+          options.extensions
+            .map((e) => (typeof e === 'string' ? e.trim().toLowerCase() : ''))
+            .map((e) => (e ? (e.startsWith('.') ? e : `.${e}`) : ''))
+            .filter((e) => e.length > 1 && !/^\.+$/.test(e))
+        ))
+        : [])
       : DEFAULT_EXTS;
+    if (hasExplicitExtensions && validExts.length === 0) {
+      return { ok: false, error: 'At least one valid extension is required', scannedFiles: 0, modifiedFiles: [], syntaxVerified: 0, rolledBack: [] };
+    }
 
     let searchPattern;
     try {
@@ -206,7 +222,7 @@ export function runCodemod(options = {}) {
     // Persist backup snapshot BEFORE mutating any target files on disk
     if (!dryRun && pendingWrites.length > 0) {
       try {
-        const baseBackupDir = fs.statSync(targetDir).isFile() ? path.dirname(targetDir) : targetDir;
+        const baseBackupDir = fs.lstatSync(targetDir).isFile() ? path.dirname(targetDir) : targetDir;
         const cacheDir = path.join(baseBackupDir, '.cache');
         fs.mkdirSync(cacheDir, { recursive: true });
         atomicWriteJsonSync(path.join(cacheDir, 'codemod-backup.json'), backupSnapshot);
@@ -277,10 +293,12 @@ if (isMain) {
   let rootDirSet = false;
   let find = '';
   let replace = '';
+  let replaceSet = false;
   let isRegex = false;
   let wordBoundary = false;
   let dryRun = false;
   let extensions = DEFAULT_EXTS;
+  let extensionsSet = false;
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -299,12 +317,14 @@ if (isMain) {
       find = args[++i];
     } else if (arg.startsWith('--replace=')) {
       replace = arg.slice('--replace='.length);
+      replaceSet = true;
     } else if (arg === '--replace') {
       if (i + 1 >= args.length) {
         console.log(JSON.stringify({ ok: false, error: 'Missing value for --replace' }, null, 2));
         process.exit(1);
       }
       replace = args[++i];
+      replaceSet = true;
     } else if (arg === '--regex') {
       isRegex = true;
     } else if (arg === '--word') {
@@ -313,12 +333,14 @@ if (isMain) {
       dryRun = true;
     } else if (arg.startsWith('--ext=')) {
       extensions = arg.slice('--ext='.length).split(',').map((s) => s.trim()).filter(Boolean);
+      extensionsSet = true;
     } else if (arg === '--ext') {
       if (i + 1 >= args.length) {
         console.log(JSON.stringify({ ok: false, error: 'Missing value for --ext' }, null, 2));
         process.exit(1);
       }
       extensions = args[++i].split(',').map((s) => s.trim()).filter(Boolean);
+      extensionsSet = true;
     } else if (arg.startsWith('-')) {
       console.log(JSON.stringify({ ok: false, error: `Unknown flag: ${arg}` }, null, 2));
       process.exit(1);
@@ -332,7 +354,20 @@ if (isMain) {
     }
   }
 
-  const result = runCodemod({ rootDir, find, replace, isRegex, extensions, dryRun, wordBoundary });
+  if (!replaceSet) {
+    console.log(JSON.stringify({ ok: false, error: 'Missing required flag: --replace' }, null, 2));
+    process.exit(1);
+  }
+
+  const result = runCodemod({
+    rootDir,
+    find,
+    replace,
+    isRegex,
+    ...(extensionsSet ? { extensions } : {}),
+    dryRun,
+    wordBoundary,
+  });
   console.log(JSON.stringify(result, null, 2));
   process.exit(result.ok ? 0 : 1);
 }

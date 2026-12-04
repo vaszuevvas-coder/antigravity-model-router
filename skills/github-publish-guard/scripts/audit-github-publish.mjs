@@ -76,7 +76,7 @@ const SECRET_RULES = [
 
 // Match Windows / macOS / Linux absolute home directories
 const WIN_USER_PATH_RE = /\b([A-Za-z]:[\\/]+Users[\\/]+)([^\\/\s"'`<>|;,)\]}]+)/gi;
-const UNIX_HOME_PATH_RE = /(?:^|[\s"'`(=:])(\/(?:Users|home)\/)([A-Za-z0-9._-]+)/g;
+const UNIX_HOME_PATH_RE = /(?:^|[\s"'`(=:]|\b[Ff][Ii][Ll][Ee]:\/\/)(\/(?:Users|home)\/)([A-Za-z0-9._-]+)/g;
 const LAN_IP_RE = /\b(?:192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b/g;
 
 function toPosix(p) {
@@ -522,10 +522,17 @@ export function scanTextForFingerprints(text, relPath, {
       while ((m = UNIX_HOME_PATH_RE.exec(chunk)) !== null) {
         if (hasMoreLine && m.index + m[0].length >= chunk.length) continue;
         const startsAtSlash = m[0].startsWith('/');
-        if (offset > 0 && m.index === 0 && startsAtSlash && !UNIX_PATH_LEADING_DELIM_RE.test(line[offset - 1])) continue;
+        if (
+          offset > 0
+          && m.index === 0
+          && startsAtSlash
+          && !UNIX_PATH_LEADING_DELIM_RE.test(line[offset - 1])
+          && !/\bfile:\/\/$/i.test(line.slice(Math.max(0, offset - 8), offset))
+        ) continue;
         const userSeg = m[2];
         const matchesCurrentUser = normUser.length >= 3 && normalizeUserSegment(userSeg).toLowerCase() === normUser;
-        const absPos = offset + m.index + (startsAtSlash ? 0 : 1);
+        const prefixLen = m[0].length - m[1].length - m[2].length;
+        const absPos = offset + m.index + prefixLen;
         if (seenOffsets.has(`unix:${absPos}`)) continue;
         if (matchesCurrentUser) {
           seenOffsets.add(`unix:${absPos}`);
@@ -544,9 +551,16 @@ export function scanTextForFingerprints(text, relPath, {
         while ((m = UNIX_HOME_PATH_RE.exec(maskedChunk)) !== null) {
           if (hasMoreLine && m.index + m[0].length >= maskedChunk.length) continue;
           const startsAtSlash = m[0].startsWith('/');
-          if (offset > 0 && m.index === 0 && startsAtSlash && !UNIX_PATH_LEADING_DELIM_RE.test(maskedLine[offset - 1])) continue;
+          if (
+            offset > 0
+            && m.index === 0
+            && startsAtSlash
+            && !UNIX_PATH_LEADING_DELIM_RE.test(maskedLine[offset - 1])
+            && !/\bfile:\/\/$/i.test(maskedLine.slice(Math.max(0, offset - 8), offset))
+          ) continue;
           const userSeg = m[2];
-          const absPos = offset + m.index + (startsAtSlash ? 0 : 1);
+          const prefixLen = m[0].length - m[1].length - m[2].length;
+          const absPos = offset + m.index + prefixLen;
           if (seenOffsets.has(`unix:${absPos}`) || isPlaceholderUser(userSeg)) continue;
           seenOffsets.add(`unix:${absPos}`);
           findings.push({
@@ -702,10 +716,11 @@ export function checkMarkdownLinks(text, relPath, rootDir, opts = {}) {
     let m;
     while ((m = linkRe.exec(cleanLine)) !== null) {
       const target = m[1].trim();
+      const isWinDrivePath = /^[a-z]:[\\/]/i.test(target);
       if (
         !target
         || target.startsWith('#')
-        || /^[a-z][a-z0-9+.-]*:/i.test(target)
+        || (!isWinDrivePath && /^[a-z][a-z0-9+.-]+:/i.test(target))
         || target.startsWith('//')
       ) {
         continue;
@@ -722,7 +737,8 @@ export function checkMarkdownLinks(text, relPath, rootDir, opts = {}) {
         ? path.resolve(absRoot, cleanPath.replace(/^\/+/, ''))
         : path.resolve(baseDir, cleanPath);
       const relFromRoot = path.relative(absRoot, absTarget);
-      const escapesRepo = relFromRoot === '..'
+      const escapesRepo = isWinDrivePath
+        || relFromRoot === '..'
         || relFromRoot.startsWith(`..${path.sep}`)
         || path.isAbsolute(relFromRoot);
       const targetExists = !escapesRepo && (pathExists ? pathExists(toPosix(relFromRoot)) : fs.existsSync(absTarget));
