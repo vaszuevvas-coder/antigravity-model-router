@@ -22,6 +22,39 @@ const ALLOWED_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.svg', '.
 const ALLOWED_AUDIO_EXTS = new Set(['.mp3', '.wav', '.ogg', '.flac', '.m4a', '.aac', '.webm']);
 const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif', 'image/svg+xml']);
 const ALLOWED_AUDIO_MIMES = new Set(['audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/x-wav', 'audio/wave', 'audio/ogg', 'audio/flac', 'audio/x-flac', 'audio/mp4', 'audio/aac', 'audio/webm']);
+const IMAGE_MIME_TO_EXT = Object.freeze({
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+  'image/svg+xml': '.svg',
+});
+const AUDIO_MIME_TO_EXT = Object.freeze({
+  'audio/mpeg': '.mp3',
+  'audio/mp3': '.mp3',
+  'audio/wav': '.wav',
+  'audio/x-wav': '.wav',
+  'audio/wave': '.wav',
+  'audio/ogg': '.ogg',
+  'audio/flac': '.flac',
+  'audio/x-flac': '.flac',
+  'audio/mp4': '.m4a',
+  'audio/aac': '.aac',
+  'audio/webm': '.webm',
+});
+
+function sanitizeCreditText(raw, fallback, { stripHtml = false, maxLen = 0 } = {}) {
+  let text = String(raw ?? '');
+  if (stripHtml) {
+    text = text
+      .replace(/<(?:br\s*\/?|\/(?:p|div|li|tr|h[1-6]))>/gi, ' ')
+      .replace(/<[^>]+>/g, '');
+  }
+  text = text.replace(/\s+/g, ' ').trim();
+  if (maxLen > 0) text = text.slice(0, maxLen).trim();
+  return text || fallback;
+}
 
 function slugifyFilePart(raw = '', fallback = 'media') {
   const clean = String(raw || '')
@@ -75,10 +108,10 @@ export function normalizeOpenverseResults(payload = {}, mediaType = 'images') {
     if (!row || typeof row !== 'object') continue;
     const urlCheck = validatePublicRefUrl(row.url || '');
     if (!urlCheck.ok) continue;
-    const license = String(row.license || 'cc-by').toUpperCase();
-    const creator = String(row.creator || 'Unknown creator').trim();
-    const title = String(row.title || 'Untitled').trim();
-    const source = String(row.source || 'Openverse').trim();
+    const license = sanitizeCreditText(row.license, 'cc-by').toUpperCase();
+    const creator = sanitizeCreditText(row.creator, 'Unknown creator');
+    const title = sanitizeCreditText(row.title, 'Untitled');
+    const source = sanitizeCreditText(row.source, 'Openverse');
     const attributionLine = `${title} by ${creator} (${license}, via ${source})`;
     out.push({
       id: String(row.id || ''),
@@ -107,11 +140,16 @@ export function formatCreditsFooterLine(items = []) {
   if (list.length === 0) {
     return { footerLine: '', creditsMarkdown: '' };
   }
-  const footerLine = `Media credits: ${list.slice(0, 6).map((x) => x.attributionLine).join(' · ')}`;
+  const footerLine = `Media credits: ${list.slice(0, 6).map((x) => sanitizeCreditText(x.attributionLine, '')).filter(Boolean).join(' · ')}`;
   const creditsMarkdown = [
     '# Media Credits',
     '',
-    ...list.map((x) => `- **${x.title}** — ${x.creator} (${x.license}${x.licenseUrl ? `, [license](${x.licenseUrl})` : ''}) · ${x.url}`),
+    ...list.map((x) => {
+      const safeTitle = sanitizeCreditText(x.title, 'Untitled');
+      const safeCreator = sanitizeCreditText(x.creator, 'Unknown creator');
+      const safeLicense = sanitizeCreditText(x.license, 'CC');
+      return `- **${safeTitle}** — ${safeCreator} (${safeLicense}${x.licenseUrl ? `, [license](${x.licenseUrl})` : ''}) · ${x.url}`;
+    }),
   ].join('\n');
   return { footerLine, creditsMarkdown };
 }
@@ -152,23 +190,30 @@ async function releaseGuard(guard) {
 function inferMediaExt(rawUrl = '', contentType = '', mediaType = 'images') {
   const isAudio = mediaType === 'audio';
   const allowExts = isAudio ? ALLOWED_AUDIO_EXTS : ALLOWED_IMAGE_EXTS;
+  const mimeMap = isAudio ? AUDIO_MIME_TO_EXT : IMAGE_MIME_TO_EXT;
+  const ct = String(contentType || '').split(';')[0].trim().toLowerCase();
+  if (ct && ct !== 'application/octet-stream') {
+    if (Object.hasOwn(mimeMap, ct)) return mimeMap[ct];
+    if (!isAudio) {
+      if (ct.includes('png')) return '.png';
+      if (ct.includes('webp')) return '.webp';
+      if (ct.includes('svg')) return '.svg';
+      if (ct.includes('gif')) return '.gif';
+      if (ct.includes('jpeg') || ct.includes('jpg')) return '.jpg';
+    } else {
+      if (ct.includes('flac')) return '.flac';
+      if (ct.includes('wav')) return '.wav';
+      if (ct.includes('ogg')) return '.ogg';
+      if (ct.includes('mp4')) return '.m4a';
+      if (ct.includes('aac')) return '.aac';
+      if (ct.includes('webm')) return '.webm';
+      if (ct.includes('mpeg') || ct.includes('mp3')) return '.mp3';
+    }
+  }
   try {
     const ext = path.extname(new URL(rawUrl).pathname).toLowerCase();
     if (allowExts.has(ext)) return ext;
   } catch {}
-  const ct = String(contentType || '').split(';')[0].trim().toLowerCase();
-  if (ct.includes('png')) return '.png';
-  if (ct.includes('webp')) return '.webp';
-  if (ct.includes('svg')) return '.svg';
-  if (ct.includes('gif')) return '.gif';
-  if (ct.includes('jpeg') || ct.includes('jpg')) return '.jpg';
-  if (ct.includes('flac')) return '.flac';
-  if (ct.includes('wav')) return '.wav';
-  if (ct.includes('ogg')) return '.ogg';
-  if (ct.includes('mp4')) return '.m4a';
-  if (ct.includes('aac')) return '.aac';
-  if (ct.includes('webm')) return '.webm';
-  if (ct.includes('mpeg') || ct.includes('mp3')) return '.mp3';
   return isAudio ? '.mp3' : '.jpg';
 }
 
@@ -230,10 +275,10 @@ async function fetchWikimediaFallbackImages({ query, limit = 6, license = '', fe
     if (infoMime && !ALLOWED_IMAGE_MIMES.has(infoMime)) continue;
     if (!infoMime && !isAllowedMediaContentType(urlCheck.url, '', 'images')) continue;
     const meta = info?.extmetadata || {};
-    const itemLicense = String(meta.LicenseShortName?.value || 'CC').replace(/<[^>]+>/g, '').trim();
+    const itemLicense = sanitizeCreditText(meta.LicenseShortName?.value, 'CC', { stripHtml: true });
     if (!matchesRequestedWikimediaLicense(itemLicense, license)) continue;
-    const creator = String(meta.Artist?.value || 'Wikimedia Contributor').replace(/<[^>]+>/g, '').trim().slice(0, 80);
-    const title = String(p?.title || 'Media').replace(/^File:/i, '').trim();
+    const creator = sanitizeCreditText(meta.Artist?.value, 'Wikimedia Contributor', { stripHtml: true, maxLen: 80 });
+    const title = sanitizeCreditText(String(p?.title || '').replace(/^File:/i, ''), 'Media');
     out.push({
       id: String(p?.pageid || out.length + 1),
       mediaType: 'images',
@@ -269,6 +314,7 @@ export async function searchOpenMedia(opts = {}) {
     timeoutMs = 8000,
   } = safe;
   const cleanQuery = String(query || '').trim();
+  const cleanOutDir = String(outDir || '').trim();
   const safeLimit = clampInt(limit, 1, 20, 6);
   const safeTimeoutMs = clampInt(timeoutMs, 500, 60_000, 8000);
   if (!cleanQuery) {
@@ -276,6 +322,19 @@ export async function searchOpenMedia(opts = {}) {
   }
   if (typeof fetchImpl !== 'function') {
     return { ok: false, error: 'fetch_unavailable', source: 'none', query: cleanQuery, items: [], downloadedFiles: [], footerLine: '', creditsMarkdown: '' };
+  }
+  if (download && !cleanOutDir) {
+    return {
+      ok: false,
+      error: 'missing_out_dir',
+      source: 'none',
+      query: cleanQuery,
+      mediaType: mediaType === 'audio' ? 'audio' : 'images',
+      items: [],
+      downloadedFiles: [],
+      footerLine: '',
+      creditsMarkdown: '',
+    };
   }
 
   const searchUrl = buildOpenverseSearchUrl({ query: cleanQuery, mediaType, license, pageSize: safeLimit, aspectRatio });
@@ -327,73 +386,86 @@ export async function searchOpenMedia(opts = {}) {
 
   const downloadedFiles = [];
   const downloadErrors = [];
-  if (download && outDir && items.length > 0) {
-    const absOut = path.resolve(outDir);
-    fs.mkdirSync(absOut, { recursive: true });
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i];
-      let assetGuard = null;
-      try {
-        assetGuard = await safeFetchWithRedirectGuard(item.url, { fetchImpl, timeoutMs: safeTimeoutMs });
-        if (!assetGuard.ok || !assetGuard.res?.ok) {
+  let fsError = '';
+  if (download && cleanOutDir && items.length > 0) {
+    let absOut = '';
+    try {
+      absOut = path.resolve(cleanOutDir);
+      fs.mkdirSync(absOut, { recursive: true });
+    } catch (err) {
+      fsError = `out_dir_error:${err?.code || err?.message || 'mkdir_failed'}`;
+    }
+    if (!fsError) {
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        let assetGuard = null;
+        try {
+          assetGuard = await safeFetchWithRedirectGuard(item.url, { fetchImpl, timeoutMs: safeTimeoutMs });
+          if (!assetGuard.ok || !assetGuard.res?.ok) {
+            downloadErrors.push({
+              url: item.url,
+              reason: !assetGuard.ok
+                ? (assetGuard.reason || 'fetch_failed')
+                : `http_${assetGuard.status || assetGuard.res?.status || 'error'}`,
+            });
+            await releaseGuard(assetGuard);
+            continue;
+          }
+          const ct = String(assetGuard.res.headers?.get?.('content-type') || '').toLowerCase();
+          const resolvedUrl = assetGuard.finalUrl || item.url;
+          if (!isAllowedMediaContentType(resolvedUrl, ct, mediaType)) {
+            downloadErrors.push({
+              url: item.url,
+              reason: `disallowed_content_type:${ct || 'unknown'}`,
+            });
+            await releaseGuard(assetGuard);
+            continue;
+          }
+          const buf = await readResponseBufferLimited(assetGuard.res, MAX_MEDIA_BYTES + 1, {
+            timeoutMs: assetGuard.remainingTimeoutMs || safeTimeoutMs,
+            signal: assetGuard.signal,
+          });
+          if (buf.length === 0 || buf.length > MAX_MEDIA_BYTES) {
+            downloadErrors.push({
+              url: item.url,
+              reason: buf.length === 0 ? 'empty_response' : 'size_limit_exceeded',
+            });
+            continue;
+          }
+          const ext = inferMediaExt(resolvedUrl, ct, mediaType);
+          const fileName = `${String(i + 1).padStart(2, '0')}-${slugifyFilePart(item.title, 'asset')}${ext}`;
+          const destPath = path.join(absOut, fileName);
+          fs.writeFileSync(destPath, buf);
+          item.localPath = destPath;
+          downloadedFiles.push(destPath);
+        } catch (err) {
           downloadErrors.push({
             url: item.url,
-            reason: !assetGuard.ok
-              ? (assetGuard.reason || 'fetch_failed')
-              : `http_${assetGuard.status || assetGuard.res?.status || 'error'}`,
+            reason: err?.message || 'download_error',
           });
-          await releaseGuard(assetGuard);
-          continue;
+        } finally {
+          assetGuard?.clearDeadline?.();
         }
-        const ct = String(assetGuard.res.headers?.get?.('content-type') || '').toLowerCase();
-        const resolvedUrl = assetGuard.finalUrl || item.url;
-        if (!isAllowedMediaContentType(resolvedUrl, ct, mediaType)) {
-          downloadErrors.push({
-            url: item.url,
-            reason: `disallowed_content_type:${ct || 'unknown'}`,
-          });
-          await releaseGuard(assetGuard);
-          continue;
-        }
-        const buf = await readResponseBufferLimited(assetGuard.res, MAX_MEDIA_BYTES + 1, {
-          timeoutMs: assetGuard.remainingTimeoutMs || safeTimeoutMs,
-          signal: assetGuard.signal,
-        });
-        if (buf.length === 0 || buf.length > MAX_MEDIA_BYTES) {
-          downloadErrors.push({
-            url: item.url,
-            reason: buf.length === 0 ? 'empty_response' : 'size_limit_exceeded',
-          });
-          continue;
-        }
-        const ext = inferMediaExt(resolvedUrl, ct, mediaType);
-        const fileName = `${String(i + 1).padStart(2, '0')}-${slugifyFilePart(item.title, 'asset')}${ext}`;
-        const destPath = path.join(absOut, fileName);
-        fs.writeFileSync(destPath, buf);
-        item.localPath = destPath;
-        downloadedFiles.push(destPath);
-      } catch (err) {
-        downloadErrors.push({
-          url: item.url,
-          reason: err?.message || 'download_error',
-        });
-      } finally {
-        assetGuard?.clearDeadline?.();
       }
     }
   }
 
-  const creditItems = download && outDir ? items.filter((x) => x.localPath) : items;
+  const creditItems = download && cleanOutDir ? items.filter((x) => x.localPath) : items;
   const credits = formatCreditsFooterLine(creditItems);
-  if (download && outDir && downloadedFiles.length > 0 && credits.creditsMarkdown) {
-    fs.writeFileSync(path.join(path.resolve(outDir), 'CREDITS.md'), credits.creditsMarkdown, 'utf8');
+  if (download && cleanOutDir && !fsError && downloadedFiles.length > 0 && credits.creditsMarkdown) {
+    try {
+      fs.writeFileSync(path.join(path.resolve(cleanOutDir), 'CREDITS.md'), credits.creditsMarkdown, 'utf8');
+    } catch (err) {
+      fsError = `credits_write_error:${err?.code || err?.message || 'write_failed'}`;
+    }
   }
 
-  const downloadFailedAll = Boolean(download && outDir && items.length > 0 && downloadedFiles.length === 0);
-  const ok = items.length > 0 && !downloadFailedAll;
-  const error = downloadFailedAll
-    ? 'all_downloads_failed'
-    : (items.length === 0 && providerErrors.length > 0 ? providerErrors.join('; ') : '');
+  const downloadFailedAll = Boolean(download && cleanOutDir && !fsError && items.length > 0 && downloadedFiles.length === 0);
+  const ok = items.length > 0 && !downloadFailedAll && !fsError;
+  const error = fsError
+    || (downloadFailedAll
+      ? 'all_downloads_failed'
+      : (items.length === 0 && providerErrors.length > 0 ? providerErrors.join('; ') : ''));
 
   return {
     ok,

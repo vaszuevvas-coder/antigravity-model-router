@@ -229,6 +229,24 @@ export const MEDIA_RENDER_HARNESS_PROFILES = Object.freeze(Object.assign(Object.
   }),
 }));
 
+function normalizePlainOptions(raw) {
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+}
+
+function parseStrictFiniteNumber(val) {
+  if (typeof val === 'boolean' || val === null) return NaN;
+  if (typeof val === 'string' && val.trim() === '') return NaN;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : NaN;
+}
+
+function normalizeEvenFfmpegDim(raw, fallback) {
+  const parsed = parseStrictFiniteNumber(raw);
+  const base = Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : fallback;
+  const clamped = Math.max(64, base);
+  return clamped - (clamped % 2);
+}
+
 /**
  * Builds shell-free FFmpeg arguments to merge RGB + luminance Matte into Windows Chromium-compatible WebM VP9 Alpha.
  */
@@ -241,11 +259,13 @@ export function buildFfmpegAlphaMergeArgs(rawOptions = {}) {
     width = 1920,
     height = 1080,
     crf = 18,
-  } = rawOptions && typeof rawOptions === 'object' && !Array.isArray(rawOptions) ? rawOptions : {};
-  const safeW = Math.max(64, Math.round(Number(width) || 1920));
-  const safeH = Math.max(64, Math.round(Number(height) || 1080));
-  const safeFps = Math.max(12, Math.min(120, Math.round(Number(fps) || 30)));
-  const safeCrf = Math.max(4, Math.min(40, Math.round(Number(crf) || 18)));
+  } = normalizePlainOptions(rawOptions);
+  const safeW = normalizeEvenFfmpegDim(width, 1920);
+  const safeH = normalizeEvenFfmpegDim(height, 1080);
+  const rawFps = parseStrictFiniteNumber(fps);
+  const safeFps = Number.isFinite(rawFps) && rawFps > 0 ? Math.max(12, Math.min(120, Math.round(rawFps))) : 30;
+  const rawCrf = parseStrictFiniteNumber(crf);
+  const safeCrf = Number.isFinite(rawCrf) && rawCrf > 0 ? Math.max(4, Math.min(40, Math.round(rawCrf))) : 18;
   const norm = `scale=${safeW}:${safeH}:force_original_aspect_ratio=increase,crop=${safeW}:${safeH},fps=${safeFps},setsar=1`;
   const filterComplex = `[0:v]${norm},format=rgba[c];[1:v]${norm},format=gray[m];[c][m]alphamerge,format=yuva420p[v]`;
 
@@ -267,21 +287,24 @@ export function buildFfmpegAlphaMergeArgs(rawOptions = {}) {
 /**
  * Builds shell-free FFmpeg arguments that pre-normalize every stream (scale/crop/fps/setsar=1) before chaining xfade.
  */
-export function buildFfmpegXfadeNormalizeArgs({
-  inputs = ['clip1.mp4', 'clip2.mp4'],
-  outputPath = 'merged.mp4',
-  transition = 'fade',
-  transitionDurationSec = 0.4,
-  clipDurationsSec = [],
-  width = 1920,
-  height = 1080,
-  fps = 30,
-} = {}) {
+export function buildFfmpegXfadeNormalizeArgs(rawOptions = {}) {
+  const {
+    inputs = ['clip1.mp4', 'clip2.mp4'],
+    outputPath = 'merged.mp4',
+    transition = 'fade',
+    transitionDurationSec = 0.4,
+    clipDurationsSec = [],
+    width = 1920,
+    height = 1080,
+    fps = 30,
+  } = normalizePlainOptions(rawOptions);
   const list = Array.isArray(inputs) && inputs.length > 0 ? inputs.map(String) : ['clip1.mp4'];
-  const safeW = Math.max(64, Math.round(Number(width) || 1920));
-  const safeH = Math.max(64, Math.round(Number(height) || 1080));
-  const safeFps = Math.max(12, Math.min(120, Math.round(Number(fps) || 30)));
-  const transDur = Math.max(0.05, Number(transitionDurationSec) || 0.4);
+  const safeW = normalizeEvenFfmpegDim(width, 1920);
+  const safeH = normalizeEvenFfmpegDim(height, 1080);
+  const rawFps = parseStrictFiniteNumber(fps);
+  const safeFps = Number.isFinite(rawFps) && rawFps > 0 ? Math.max(12, Math.min(120, Math.round(rawFps))) : 30;
+  const rawTrans = parseStrictFiniteNumber(transitionDurationSec);
+  const transDur = Number.isFinite(rawTrans) && rawTrans > 0 ? Math.max(0.05, Number(rawTrans.toFixed(3))) : 0.4;
   const safeTrans = String(transition || 'fade').replace(/[^a-z0-9_]/gi, '') || 'fade';
 
   const args = ['-y'];
@@ -295,14 +318,20 @@ export function buildFfmpegXfadeNormalizeArgs({
 
   let outLabel = '[v0]';
   if (list.length > 1) {
-    let timelineSec = Number(clipDurationsSec?.[0]) || 4.0;
+    const durations = Array.isArray(clipDurationsSec) ? clipDurationsSec : [];
+    const parseClipDuration = (raw) => {
+      const parsed = parseStrictFiniteNumber(raw);
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : 4.0;
+    };
+    let timelineSec = parseClipDuration(durations[0]);
     for (let i = 1; i < list.length; i++) {
-      const prevDur = Number(clipDurationsSec?.[i]) || 4.0;
-      const offsetSec = Math.max(0, Number((timelineSec - transDur).toFixed(3)));
+      const clipDur = parseClipDuration(durations[i]);
+      const stageTrans = Number(Math.max(0.001, Math.min(transDur, timelineSec, clipDur)).toFixed(3));
+      const offsetSec = Math.max(0, Number((timelineSec - stageTrans).toFixed(3)));
       const nextLabel = i === list.length - 1 ? '[vout]' : `[vx${i}]`;
-      filterParts.push(`${outLabel}[v${i}]xfade=transition=${safeTrans}:duration=${transDur}:offset=${offsetSec}${nextLabel}`);
+      filterParts.push(`${outLabel}[v${i}]xfade=transition=${safeTrans}:duration=${stageTrans}:offset=${offsetSec}${nextLabel}`);
       outLabel = nextLabel;
-      timelineSec += Math.max(0.2, prevDur - transDur);
+      timelineSec = Number((offsetSec + clipDur).toFixed(3));
     }
   } else {
     outLabel = '[v0]';
@@ -310,13 +339,6 @@ export function buildFfmpegXfadeNormalizeArgs({
 
   args.push('-filter_complex', filterParts.join(';'), '-map', outLabel, '-pix_fmt', 'yuv420p', String(outputPath || 'merged.mp4'));
   return args;
-}
-
-function parseStrictFiniteNumber(val) {
-  if (typeof val === 'boolean' || val === null) return NaN;
-  if (typeof val === 'string' && val.trim() === '') return NaN;
-  const n = Number(val);
-  return Number.isFinite(n) ? n : NaN;
 }
 
 /**
@@ -331,7 +353,7 @@ export function validateComfyUiVramPlan(rawOptions = {}) {
     height = 720,
     ollamaActive = false,
     preemptOllama = false,
-  } = rawOptions && typeof rawOptions === 'object' && !Array.isArray(rawOptions) ? rawOptions : {};
+  } = normalizePlainOptions(rawOptions);
 
   const rawVram = parseStrictFiniteNumber(vramGb);
   const safeVram = Number.isFinite(rawVram) && rawVram >= 0 ? rawVram : 0;
@@ -385,13 +407,13 @@ export function validateComfyUiVramPlan(rawOptions = {}) {
 
   let preemption = null;
   if (ollamaActive) {
-    if (preemptOllama) {
-      preemption = preemptBackgroundGpuWork('comfyui_video_render');
-    } else {
+    if (!preemptOllama) {
       errors.push({
         code: 'ollama_vram_contention',
         message: 'Ollama model is resident in 16 GB VRAM; pass preemptOllama: true and unload via http://127.0.0.1:11434 before launching ComfyUI.',
       });
+    } else if (errors.length === 0) {
+      preemption = preemptBackgroundGpuWork('comfyui_video_render');
     }
   }
 
@@ -415,7 +437,8 @@ export function validateComfyUiVramPlan(rawOptions = {}) {
 /**
  * Softly probes local media binaries (blender, manim, ffmpeg, latex) without shell: true or throwing when absent.
  */
-export function probeMediaRenderTools({ envPath } = {}) {
+export function probeMediaRenderTools(rawOptions = {}) {
+  const { envPath } = normalizePlainOptions(rawOptions);
   const rawPath = envPath !== undefined && envPath !== null
     ? String(envPath)
     : (process.env.PATH ?? process.env.Path ?? '');
@@ -486,16 +509,19 @@ export function probeMediaRenderTools({ envPath } = {}) {
  * Returns a complete agent-native --json media harness specification for blender, manim, comfyui, or all.
  */
 export function buildMediaRenderHarnessSpec(profileId = 'blender', opts = {}) {
+  const safeOpts = normalizePlainOptions(opts);
   const key = String(profileId || 'blender').toLowerCase().trim();
   if (key === 'all') {
+    const profiles = {
+      blender: buildMediaRenderHarnessSpec('blender', safeOpts),
+      manim: buildMediaRenderHarnessSpec('manim', safeOpts),
+      comfyui: buildMediaRenderHarnessSpec('comfyui', safeOpts),
+    };
+    const failedProfile = Object.values(profiles).find((p) => !p.ok);
     return {
-      ok: true,
-      exitCode: 0,
-      profiles: {
-        blender: buildMediaRenderHarnessSpec('blender', opts),
-        manim: buildMediaRenderHarnessSpec('manim', opts),
-        comfyui: buildMediaRenderHarnessSpec('comfyui', opts),
-      },
+      ok: !failedProfile,
+      exitCode: failedProfile ? (failedProfile.exitCode || 3) : 0,
+      profiles,
     };
   }
 
@@ -511,42 +537,42 @@ export function buildMediaRenderHarnessSpec(profileId = 'blender', opts = {}) {
   }
 
   const ffmpegAlphaMergeArgs = buildFfmpegAlphaMergeArgs({
-    rgbInput: opts.rgbInput || 'rgb.mp4',
-    matteInput: opts.matteInput || 'matte.mp4',
-    outputPath: opts.alphaOutput || `${key}-alpha.webm`,
-    fps: opts.fps || 30,
-    width: opts.width || 1920,
-    height: opts.height || 1080,
+    rgbInput: safeOpts.rgbInput || 'rgb.mp4',
+    matteInput: safeOpts.matteInput || 'matte.mp4',
+    outputPath: safeOpts.alphaOutput || `${key}-alpha.webm`,
+    fps: safeOpts.fps || 30,
+    width: safeOpts.width || 1920,
+    height: safeOpts.height || 1080,
   });
 
   const ffmpegXfadeArgs = buildFfmpegXfadeNormalizeArgs({
-    inputs: opts.inputs || ['clip1.mp4', 'clip2.mp4'],
-    outputPath: opts.mergedOutput || `${key}-merged.mp4`,
-    fps: opts.fps || 30,
-    width: opts.width || 1920,
-    height: opts.height || 1080,
+    inputs: safeOpts.inputs || ['clip1.mp4', 'clip2.mp4'],
+    outputPath: safeOpts.mergedOutput || `${key}-merged.mp4`,
+    fps: safeOpts.fps || 30,
+    width: safeOpts.width || 1920,
+    height: safeOpts.height || 1080,
   });
 
+  const vramPlan = key === 'comfyui'
+    ? validateComfyUiVramPlan({
+        vramGb: safeOpts.vramGb ?? 16,
+        frames: safeOpts.frames ?? 49,
+        width: safeOpts.width ?? 1280,
+        height: safeOpts.height ?? 720,
+        ollamaActive: Boolean(safeOpts.ollamaActive),
+        preemptOllama: Boolean(safeOpts.preemptOllama),
+      })
+    : null;
+
   return {
-    ok: true,
-    exitCode: 0,
+    ok: vramPlan ? vramPlan.ok : true,
+    exitCode: vramPlan ? vramPlan.exitCode : 0,
     profile,
     shellFreeExecContract: { runner: 'execFileSync', shell: false, windowsHide: true },
     exitCodes: { 0: 'ok', 1: 'runtime_error', 2: 'usage_error', 3: 'missing_binary_or_vram_preflight_gap' },
     ffmpegAlphaMergeArgs,
     ffmpegXfadeArgs,
-    ...(key === 'comfyui'
-      ? {
-          vramPlan: validateComfyUiVramPlan({
-            vramGb: opts.vramGb ?? 16,
-            frames: opts.frames ?? 49,
-            width: opts.width ?? 1280,
-            height: opts.height ?? 720,
-            ollamaActive: Boolean(opts.ollamaActive),
-            preemptOllama: Boolean(opts.preemptOllama),
-          }),
-        }
-      : {}),
+    ...(vramPlan ? { vramPlan } : {}),
   };
 }
 
