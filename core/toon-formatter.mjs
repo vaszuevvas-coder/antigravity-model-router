@@ -42,7 +42,8 @@ export function encodeToonValue(val) {
         if (x instanceof Error) return formatErrorValue(x);
         if (x && typeof x === 'object') {
           try {
-            return JSON.stringify(x);
+            const json = JSON.stringify(x);
+            return typeof json === 'string' ? json : safeToString(x, '[object]');
           } catch {
             return safeToString(x, '[object]');
           }
@@ -54,7 +55,8 @@ export function encodeToonValue(val) {
       str = formatErrorValue(val);
     } else {
       try {
-        str = JSON.stringify(val);
+        const json = JSON.stringify(val);
+        str = typeof json === 'string' ? json : safeToString(val, '[object]');
       } catch {
         str = safeToString(val, '[object]');
       }
@@ -62,9 +64,19 @@ export function encodeToonValue(val) {
   } else {
     str = safeToString(val, '');
   }
-  const normalized = str.replace(/\r?\n/g, ' ').trim();
+  const normalized = str.replace(/\r\n|\r|\n/g, ' ').trim();
   if (!normalized) return '';
   if (normalized.includes(',') || normalized.includes('"') || normalized.includes(':') || /^\s|\s$/.test(str)) {
+    return `"${normalized.replace(/"/g, '""')}"`;
+  }
+  return normalized;
+}
+
+function encodeToonColumnName(col) {
+  const raw = safeToString(col, '');
+  const normalized = raw.replace(/\r\n|\r|\n/g, ' ').trim();
+  if (!normalized) return '""';
+  if (/[,{}":]/.test(normalized) || /^\s|\s$/.test(raw)) {
     return `"${normalized.replace(/"/g, '""')}"`;
   }
   return normalized;
@@ -107,7 +119,7 @@ export function encodeToonTable(tableName = 'items', rows = [], columns = []) {
     cols = Array.from(keySet);
   }
 
-  const header = `${safeName}[${list.length}]{${cols.join(',')}}:`;
+  const header = `${safeName}[${list.length}]{${cols.map(encodeToonColumnName).join(',')}}:`;
   const lines = [header];
   for (const row of list) {
     const cells = cols.map((col) =>
@@ -159,6 +171,13 @@ export function isAnomalyRow(obj) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
   if (obj.ok === false || obj.valid === false || obj.passed === false) return true;
   if (typeof obj.status === 'number' && Number.isFinite(obj.status) && obj.status >= 400) return true;
+  if (typeof obj.status === 'string') {
+    const trimmedStatus = obj.status.trim();
+    if (trimmedStatus && /^\d+(?:\.\d+)?$/.test(trimmedStatus)) {
+      const statusCode = Number(trimmedStatus);
+      if (Number.isFinite(statusCode) && statusCode >= 400) return true;
+    }
+  }
   for (const key of ANOMALY_KEY_FIELDS) {
     if (Object.hasOwn(obj, key) && isNonEmptyAnomalyField(obj[key])) return true;
   }
@@ -357,29 +376,6 @@ export function formatRepoMapToon(rankedEntries = [], maxChars = 12000) {
   return lines.join('\n');
 }
 
-function sortObjectKeysRecursive(val, seen = new WeakSet()) {
-  if (val === null || typeof val !== 'object') return val;
-  if (seen.has(val)) return '[Circular]';
-  seen.add(val);
-  try {
-    if (Array.isArray(val)) {
-      return val.map((item) => sortObjectKeysRecursive(item, seen));
-    }
-    const proto = Object.getPrototypeOf(val);
-    if (proto !== null && proto !== Object.prototype) {
-      return val;
-    }
-    const out = Object.create(null);
-    const keys = Object.keys(val).sort();
-    for (const k of keys) {
-      out[k] = sortObjectKeysRecursive(val[k], seen);
-    }
-    return out;
-  } finally {
-    seen.delete(val);
-  }
-}
-
 /**
  * Deterministically sorts plain object keys recursively before JSON serialization
  * so prefix-cache hashes never break on object key insertion order.
@@ -388,7 +384,52 @@ function sortObjectKeysRecursive(val, seen = new WeakSet()) {
  * @returns {string}
  */
 export function canonicalizeJson(value, space = 0) {
-  return JSON.stringify(sortObjectKeysRecursive(value), null, space);
+  const ancestors = [];
+  const replacer = function canonicalReplacer(key, val) {
+    if (typeof val === 'bigint') return val.toString();
+    if (val === null || typeof val !== 'object') return val;
+
+    while (ancestors.length > 0 && ancestors[ancestors.length - 1].holder !== this) {
+      ancestors.pop();
+    }
+
+    let rawVal = val;
+    if (this && typeof this === 'object') {
+      const desc = Object.getOwnPropertyDescriptor(this, key);
+      if (desc && 'value' in desc) rawVal = desc.value;
+    }
+    const preToJson = rawVal && typeof rawVal === 'object' && rawVal !== val ? rawVal : null;
+
+    for (let i = 0; i < ancestors.length; i++) {
+      const a = ancestors[i];
+      if (
+        a.raw === val ||
+        a.holder === val ||
+        (preToJson !== null && (a.raw === preToJson || a.holder === preToJson || a.preToJson === preToJson))
+      ) {
+        return '[Circular]';
+      }
+    }
+
+    let nextVal = val;
+    if (!Array.isArray(val)) {
+      const proto = Object.getPrototypeOf(val);
+      if (proto === null || proto === Object.prototype) {
+        const out = Object.create(null);
+        const keys = Object.keys(val).sort();
+        for (const k of keys) {
+          out[k] = val[k];
+        }
+        nextVal = out;
+      }
+    }
+
+    ancestors.push({ holder: nextVal, raw: val, preToJson });
+    return nextVal;
+  };
+
+  const serialized = JSON.stringify(value, replacer, space);
+  return typeof serialized === 'string' ? serialized : 'null';
 }
 
 /**
@@ -405,18 +446,42 @@ export function toPosixRelPath(filePath = '', workspaceRoot = '') {
     if (s === '/' || s === '//' || /^[a-zA-Z]:\/$/.test(s)) return s;
     return s.replace(/\/+$/, '');
   };
+  const splitRootAndSegments = (p) => {
+    if (p.startsWith('//')) {
+      const rest = p.slice(2);
+      return { root: '//', segments: rest ? rest.split('/') : [] };
+    }
+    if (/^[a-zA-Z]:\//.test(p)) {
+      const rest = p.slice(3);
+      return { root: p.slice(0, 3), segments: rest ? rest.split('/') : [] };
+    }
+    if (p.startsWith('/')) {
+      const rest = p.slice(1);
+      return { root: '/', segments: rest ? rest.split('/') : [] };
+    }
+    return { root: '', segments: p ? p.split('/') : [] };
+  };
   const cleanFile = stripTrailing(collapseSlashes(rawFile.replace(/\\/g, '/')));
   const rawWs = String(workspaceRoot || '').trim();
   const cleanWs = stripTrailing(collapseSlashes(rawWs.replace(/\\/g, '/')));
   if (cleanWs) {
     const isWinLike = (s) => /^[a-zA-Z]:[\\/]/.test(s) || s.includes('\\');
     const caseInsensitive = isWinLike(rawFile) || isWinLike(rawWs);
-    const fileCmp = caseInsensitive ? cleanFile.toLowerCase() : cleanFile;
-    const wsCmp = caseInsensitive ? cleanWs.toLowerCase() : cleanWs;
-    const wsPrefixCmp = wsCmp === '/' ? '/' : `${wsCmp}/`;
-    if (fileCmp === wsCmp) return '.';
-    if (fileCmp.startsWith(wsPrefixCmp)) {
-      return cleanFile.slice(wsPrefixCmp.length) || '.';
+    const cmp = (s) => (caseInsensitive ? s.toLowerCase() : s);
+    const fileParts = splitRootAndSegments(cleanFile);
+    const wsParts = splitRootAndSegments(cleanWs);
+    if (cmp(fileParts.root) === cmp(wsParts.root) && fileParts.segments.length >= wsParts.segments.length) {
+      let matched = true;
+      for (let i = 0; i < wsParts.segments.length; i++) {
+        if (cmp(fileParts.segments[i]) !== cmp(wsParts.segments[i])) {
+          matched = false;
+          break;
+        }
+      }
+      if (matched) {
+        const relSegments = fileParts.segments.slice(wsParts.segments.length);
+        return relSegments.length > 0 ? relSegments.join('/') : '.';
+      }
     }
   }
   return cleanFile;
@@ -450,16 +515,18 @@ export function flattenNestedConfigToDotPaths(input, options = {}) {
       rawStr = input;
     } else {
       try {
-        rawStr = JSON.stringify(obj ?? {});
+        const json = JSON.stringify(obj ?? {});
+        rawStr = typeof json === 'string' ? json : safeToString(obj, '');
       } catch {
-        rawStr = String(obj ?? '');
+        rawStr = safeToString(obj, '');
       }
     }
     return { ok: false, text: rawStr, entryCount: 0, savedChars: 0, savedTokensEstimate: 0 };
   }
   if (!originalChars) {
     try {
-      originalChars = JSON.stringify(obj, null, 2).length;
+      const json = JSON.stringify(obj, null, 2);
+      originalChars = typeof json === 'string' ? json.length : 0;
     } catch {
       originalChars = 0;
     }
@@ -495,10 +562,15 @@ export function flattenNestedConfigToDotPaths(input, options = {}) {
         emitLine(`${pathPrefix}=${node.toString()}`);
         return;
       }
+      if (node instanceof Error) {
+        const rendered = formatErrorValue(node).replace(/\r\n|\r|\n/g, ' ').trim();
+        emitLine(pathPrefix ? `${pathPrefix}=${rendered}` : rendered);
+        return;
+      }
       if (node instanceof Set) {
         const items = Array.from(node);
-        if (items.length === 0 && pathPrefix) {
-          emitLine(`${pathPrefix}=[]`);
+        if (items.length === 0) {
+          if (pathPrefix) emitLine(`${pathPrefix}=[]`);
           return;
         }
         const allPrim = items.every((x) => x === null || typeof x !== 'object');
@@ -517,7 +589,7 @@ export function flattenNestedConfigToDotPaths(input, options = {}) {
           return;
         }
         for (const [mk, mv] of node.entries()) {
-          const cleanK = String(mk).replace(/\r?\n/g, ' ').trim();
+          const cleanK = safeToString(mk, '').replace(/\r\n|\r|\n/g, ' ').trim();
           walk(mv, pathPrefix ? `${pathPrefix}.${cleanK}` : cleanK);
         }
         return;
