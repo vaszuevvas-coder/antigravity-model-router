@@ -25,8 +25,11 @@ export function loadUxMatrix(customPath = MATRIX_PATH) {
       ? customPath.trim()
       : MATRIX_PATH;
   if (validPath === MATRIX_PATH && cachedMatrix) return cachedMatrix;
-  const raw = fs.readFileSync(validPath, 'utf8');
+  const raw = fs.readFileSync(validPath, 'utf8').replace(/^\uFEFF/, '');
   const parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`Invalid UX matrix JSON at ${validPath}: expected a JSON object`);
+  }
   if (validPath === MATRIX_PATH) cachedMatrix = parsed;
   return parsed;
 }
@@ -121,19 +124,45 @@ function collectValueStrings(val, out = []) {
   return out;
 }
 
+const SHORT_TOKEN_RE_CACHE = new Map();
+
+function escapeRegExp(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchesHaystack(hay, needle) {
+  if (!needle) return false;
+  if (needle.length <= 3) {
+    let re = SHORT_TOKEN_RE_CACHE.get(needle);
+    if (!re) {
+      if (SHORT_TOKEN_RE_CACHE.size >= 256) SHORT_TOKEN_RE_CACHE.clear();
+      re = new RegExp(`(?<![a-zа-яё0-9])${escapeRegExp(needle)}(?![a-zа-яё0-9])`, 'i');
+      SHORT_TOKEN_RE_CACHE.set(needle, re);
+    }
+    return re.test(hay);
+  }
+  return hay.includes(needle);
+}
+
 function scoreItem(item, tokens, queryLower) {
   const hay = collectValueStrings(item).join(' ').toLowerCase();
   let score = 0;
-  if (queryLower && hay.includes(queryLower)) score += 6;
+  if (queryLower && matchesHaystack(hay, queryLower)) score += 6;
   for (const tok of tokens) {
-    if (hay.includes(tok)) score += 2;
+    if (matchesHaystack(hay, tok)) score += 2;
   }
   return score;
 }
 
+function normalizeHistoryPath(historyPath = '') {
+  if (typeof historyPath !== 'string' || historyPath.includes('\0')) return '';
+  return historyPath.trim();
+}
+
 function readDealHistory(historyPath = '') {
-  if (!historyPath || typeof historyPath !== 'string' || historyPath.includes('\0')) return { palettes: [], typography: [] };
-  const absHistory = path.resolve(historyPath);
+  const cleanHistory = normalizeHistoryPath(historyPath);
+  if (!cleanHistory) return { palettes: [], typography: [] };
+  const absHistory = path.resolve(cleanHistory);
   try {
     const parsed = safeReadJsonSync(absHistory, () => ({ palettes: [], typography: [] }), {
       selfHeal: true,
@@ -149,13 +178,14 @@ function readDealHistory(historyPath = '') {
 }
 
 function writeDealHistory(historyPath = '', _history = { palettes: [], typography: [] }, chosenPalette = null, chosenType = null) {
-  if (!historyPath || typeof historyPath !== 'string' || historyPath.includes('\0')) return;
+  const cleanHistory = normalizeHistoryPath(historyPath);
+  if (!cleanHistory) return;
   const pKey = chosenPalette ? String(chosenPalette.productType || chosenPalette.primary || '') : '';
   const tKey = chosenType ? String(chosenType.name || chosenType.heading || '') : '';
   if (!pKey && !tKey) return;
   try {
     updateJsonAtomicSync(
-      path.resolve(historyPath),
+      path.resolve(cleanHistory),
       () => ({ palettes: [], typography: [] }),
       (current) => {
         const curPalettes = Array.isArray(current?.palettes) ? current.palettes.map(String) : [];
@@ -220,7 +250,8 @@ export function queryUxMatrix(opts = {}) {
     historyPath = '',
   } = opts && typeof opts === 'object' ? opts : {};
   const matrix = loadUxMatrix(matrixPath);
-  const history = readDealHistory(historyPath);
+  const cleanHistoryPath = normalizeHistoryPath(historyPath);
+  const history = readDealHistory(cleanHistoryPath);
   const queryText = [domain, stack].filter(Boolean).join(' ').trim();
   const { expandedText, extraTokens, supplementTokens } = expandBilingualUxQuery(queryText);
   const { supplementTokens: domainSupplements } = expandBilingualUxQuery(domain);
@@ -229,10 +260,14 @@ export function queryUxMatrix(opts = {}) {
   const tokens = Array.from(new Set([...tokenize(expandedText), ...extraTokens]));
   const safeLimit = Math.max(1, Math.min(10, Number(limit) || 3));
 
+  const surfaceModes =
+    matrix.surfaceModes && typeof matrix.surfaceModes === 'object' && !Array.isArray(matrix.surfaceModes)
+      ? matrix.surfaceModes
+      : null;
   const normMode = String(mode || '').trim().toLowerCase();
-  const surfaceKey = matrix.surfaceModes && Object.hasOwn(matrix.surfaceModes, normMode)
+  const surfaceKey = surfaceModes && Object.hasOwn(surfaceModes, normMode)
     ? normMode
-    : (/\b(?:landing|marketing|hero|store|shop|ecommerce|persuade)\b/i.test(surfaceSource)
+    : (/\b(?:landing|marketing|hero|store|shop|e[- ]?commerce|persuade)\b/i.test(surfaceSource)
         ? 'persuade'
         : /\b(?:docs|article|blog|guide|manual|read)\b/i.test(surfaceSource)
           ? 'read'
@@ -240,11 +275,15 @@ export function queryUxMatrix(opts = {}) {
             ? 'experience'
             : 'operate');
 
-  const surfaceMode = matrix.surfaceModes?.[surfaceKey] || {
-    label: 'Operate',
-    description: 'Scanability, consistent tokens, restraint.',
-    recommendedDials: { DESIGN_VARIANCE: 3, MOTION_INTENSITY: 3, VISUAL_DENSITY: 8 },
-  };
+  const rawSurfaceMode = surfaceModes && Object.hasOwn(surfaceModes, surfaceKey) ? surfaceModes[surfaceKey] : null;
+  const surfaceMode =
+    rawSurfaceMode && typeof rawSurfaceMode === 'object' && !Array.isArray(rawSurfaceMode)
+      ? rawSurfaceMode
+      : {
+          label: 'Operate',
+          description: 'Scanability, consistent tokens, restraint.',
+          recommendedDials: { DESIGN_VARIANCE: 3, MOTION_INTENSITY: 3, VISUAL_DENSITY: 8 },
+        };
 
   const stackGuidelines = matchStackGuidelines(matrix.stacks, stack || '', Math.min(3, safeLimit));
 
@@ -264,8 +303,8 @@ export function queryUxMatrix(opts = {}) {
     history.typography,
     (t) => t?.name || t?.heading || ''
   );
-  if (historyPath) {
-    writeDealHistory(historyPath, history, palettes[0], typography[0]);
+  if (cleanHistoryPath) {
+    writeDealHistory(cleanHistoryPath, history, palettes[0], typography[0]);
   }
 
   return {
@@ -346,22 +385,37 @@ export function initDesignMd(targetDir = process.cwd(), rawOpts = {}) {
   const t = res.typography?.[0] || {};
   const r = res.reasoning?.[0] || {};
   const d = res.tasteDials || {};
-  const rendered = tpl
-    .replaceAll('{{DOMAIN}}', domain || 'Product UI')
-    .replaceAll('{{SURFACE_MODE}}', `${res.surfaceMode?.label || 'Operate'} (${res.surfaceMode?.description || ''})`)
-    .replaceAll('{{TASTE_DIALS}}', `DESIGN_VARIANCE=${d.DESIGN_VARIANCE ?? 4}, MOTION_INTENSITY=${d.MOTION_INTENSITY ?? 4}, VISUAL_DENSITY=${d.VISUAL_DENSITY ?? 6}`)
-    .replaceAll('{{PRIMARY}}', p.primary || '#2563EB')
-    .replaceAll('{{ACCENT}}', p.accent || '#EA580C')
-    .replaceAll('{{BG_CANVAS}}', p.bg || '#F8FAFC')
-    .replaceAll('{{TEXT_PRIMARY}}', p.fg || '#1E293B')
-    .replaceAll('{{BG_SURFACE}}', p.card || '#FFFFFF')
-    .replaceAll('{{BORDER_SUBTLE}}', p.border || '#E2E8F0')
-    .replaceAll('{{HEADING_FONT}}', t.heading || 'Plus Jakarta Sans')
-    .replaceAll('{{BODY_FONT}}', t.body || 'Inter')
-    .replaceAll('{{ANTI_PATTERNS}}', r.antiPatterns || 'No cliché AI purple gradients, no uncalibrated nesting');
+  const templateVars = {
+    DOMAIN: domain || 'Product UI',
+    SURFACE_MODE: `${res.surfaceMode?.label || 'Operate'} (${res.surfaceMode?.description || ''})`,
+    TASTE_DIALS: `DESIGN_VARIANCE=${d.DESIGN_VARIANCE ?? 4}, MOTION_INTENSITY=${d.MOTION_INTENSITY ?? 4}, VISUAL_DENSITY=${d.VISUAL_DENSITY ?? 6}`,
+    PRIMARY: p.primary || '#2563EB',
+    ACCENT: p.accent || '#EA580C',
+    BG_CANVAS: p.bg || '#F8FAFC',
+    TEXT_PRIMARY: p.fg || '#1E293B',
+    BG_SURFACE: p.card || '#FFFFFF',
+    BORDER_SUBTLE: p.border || '#E2E8F0',
+    HEADING_FONT: t.heading || 'Plus Jakarta Sans',
+    BODY_FONT: t.body || 'Inter',
+    ANTI_PATTERNS: r.antiPatterns || 'No cliché AI purple gradients, no uncalibrated nesting',
+  };
+  const rendered = tpl.replace(/\{\{([A-Z_]+)\}\}/g, (match, key) =>
+    Object.hasOwn(templateVars, key) ? String(templateVars[key]) : match
+  );
 
   fs.mkdirSync(dirAbs, { recursive: true });
-  fs.writeFileSync(outPath, rendered, 'utf8');
+  if (overwrite) {
+    fs.writeFileSync(outPath, rendered, 'utf8');
+  } else {
+    try {
+      fs.writeFileSync(outPath, rendered, { encoding: 'utf8', flag: 'wx' });
+    } catch (err) {
+      if (err && err.code === 'EEXIST') {
+        return { ok: false, exists: true, outPath, reason: 'DESIGN.md already exists' };
+      }
+      throw err;
+    }
+  }
   return { ok: true, outPath, surfaceMode: res.surfaceModeKey };
 }
 
@@ -378,6 +432,8 @@ if (isMain) {
     process.exit(0);
   }
   let domain = '';
+  let explicitDomain = false;
+  const positional = [];
   let mode = '';
   let stack = '';
   let limit = 3;
@@ -389,16 +445,20 @@ if (isMain) {
   let overwrite = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (a.startsWith('--domain=')) domain = a.slice('--domain='.length);
-    else if (a === '--domain' && i + 1 < args.length && !args[i + 1].startsWith('-')) domain = args[++i];
-    else if (a.startsWith('--mode=')) mode = a.slice('--mode='.length);
+    if (a.startsWith('--domain=')) {
+      explicitDomain = true;
+      domain = a.slice('--domain='.length);
+    } else if (a === '--domain' && i + 1 < args.length && !args[i + 1].startsWith('-')) {
+      explicitDomain = true;
+      domain = args[++i];
+    } else if (a.startsWith('--mode=')) mode = a.slice('--mode='.length);
     else if (a === '--mode' && i + 1 < args.length && !args[i + 1].startsWith('-')) mode = args[++i];
     else if (a.startsWith('--stack=')) stack = a.slice('--stack='.length);
     else if (a === '--stack' && i + 1 < args.length && !args[i + 1].startsWith('-')) stack = args[++i];
     else if (a.startsWith('--limit=')) limit = Number(a.slice('--limit='.length)) || 3;
     else if (a === '--limit' && i + 1 < args.length && !args[i + 1].startsWith('-')) limit = Number(args[++i]) || 3;
-    else if (a.startsWith('--history=')) historyPath = a.slice('--history='.length);
-    else if (a === '--history' && i + 1 < args.length && !args[i + 1].startsWith('-')) historyPath = args[++i];
+    else if (a.startsWith('--history=')) historyPath = a.slice('--history='.length).trim();
+    else if (a === '--history' && i + 1 < args.length && !args[i + 1].startsWith('-')) historyPath = args[++i].trim();
     else if (a.startsWith('--init-design-md=')) {
       initRequested = true;
       initDir = a.slice('--init-design-md='.length).trim();
@@ -410,7 +470,10 @@ if (isMain) {
     } else if (a === '--charts') includeCharts = true;
     else if (a === '--json') asJson = true;
     else if (a === '--overwrite') overwrite = true;
-    else if (!a.startsWith('-') && !domain) domain = a;
+    else if (!a.startsWith('-')) positional.push(a);
+  }
+  if (!explicitDomain && positional.length > 0) {
+    domain = positional.join(' ');
   }
   if (initRequested) {
     if (!initDir) {
