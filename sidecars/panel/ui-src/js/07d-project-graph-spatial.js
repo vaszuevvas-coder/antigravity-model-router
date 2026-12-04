@@ -90,6 +90,44 @@
 
     const _bhStack = [];
 
+    function pgCoincidentPairOffset(target, other, targetBucketIdx, otherBucketIdx) {
+      const tId = String(target.id || '');
+      const bId = String(other.id || '');
+      let sign;
+      let lo;
+      let hi;
+      if (tId !== bId) {
+        if (tId < bId) {
+          sign = -1;
+          lo = tId;
+          hi = bId;
+        } else {
+          sign = 1;
+          lo = bId;
+          hi = tId;
+        }
+      } else {
+        const tIdx = targetBucketIdx >= 0 ? targetBucketIdx : (target._tier || 0);
+        const bIdx = otherBucketIdx >= 0 ? otherBucketIdx : (other._tier || 1);
+        sign = tIdx < bIdx ? -1 : 1;
+        lo = String(Math.min(tIdx, bIdx));
+        hi = String(Math.max(tIdx, bIdx));
+      }
+      let h = 2166136261;
+      for (let i = 0; i < lo.length; i++) {
+        h ^= lo.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+      }
+      h ^= 0x7c;
+      h = Math.imul(h, 16777619);
+      for (let i = 0; i < hi.length; i++) {
+        h ^= hi.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+      }
+      const angle = ((h >>> 0) % 4096) * ((Math.PI * 2) / 4096);
+      return { dx: sign * Math.cos(angle), dy: sign * Math.sin(angle) };
+    }
+
     function pgApplyBarnesHutRepulsion(tree, target, theta, repulseK, alpha) {
       if (!tree || !target) return;
       const thetaSq = theta * theta;
@@ -97,44 +135,23 @@
       _bhStack[sp++] = tree;
       const maxDistSq = 180000;
 
-      while (sp > 0) {
-        const cell = _bhStack[--sp];
-        if (!cell || cell.mass === 0) continue;
+      try {
+        while (sp > 0) {
+          const cell = _bhStack[--sp];
+          _bhStack[sp] = null;
+          if (!cell || cell.mass === 0) continue;
 
-        if (!cell.children) {
-          if (cell.body && cell.body !== target) {
-            const b = cell.body;
-            let dx = b.x - target.x;
-            let dy = b.y - target.y;
-            let distSq = dx * dx + dy * dy;
-            if (distSq < 1) {
-              const tId = String(target.id || '');
-              const bId = String(b.id || '');
-              const sign = tId < bId ? -1 : (tId > bId ? 1 : (((target._tier || 1) & 1) ? 1 : -1));
-              const angleSeed = ((target._tier || 1) + (b._tier || 1)) * 0.73;
-              dx = sign * Math.cos(angleSeed);
-              dy = sign * Math.sin(angleSeed);
-              distSq = (dx * dx + dy * dy) || 1;
-            }
-            if (distSq <= maxDistSq) {
-              const dist = Math.sqrt(distSq);
-              const minSep = target.radius + b.radius + 22;
-              const overlapBoost = dist < minSep ? (minSep - dist) * 0.22 : 0;
-              const force = ((repulseK / distSq) * alpha) + overlapBoost * alpha;
-              target.vx -= (dx / dist) * force;
-              target.vy -= (dy / dist) * force;
-            }
-          } else if (cell.bucket) {
-            for (let k = 0; k < cell.bucket.length; k++) {
-              const b = cell.bucket[k];
-              if (b === target) continue;
+          if (!cell.children) {
+            if (cell.body && cell.body !== target) {
+              const b = cell.body;
               let dx = b.x - target.x;
               let dy = b.y - target.y;
               let distSq = dx * dx + dy * dy;
               if (distSq < 1) {
-                dx = ((k & 1) ? 0.6 : -0.6);
-                dy = ((k & 2) ? 0.6 : -0.6);
-                distSq = 1;
+                const off = pgCoincidentPairOffset(target, b, -1, -1);
+                dx = off.dx;
+                dy = off.dy;
+                distSq = (dx * dx + dy * dy) || 1;
               }
               if (distSq <= maxDistSq) {
                 const dist = Math.sqrt(distSq);
@@ -144,27 +161,55 @@
                 target.vx -= (dx / dist) * force;
                 target.vy -= (dy / dist) * force;
               }
+            } else if (cell.bucket) {
+              let targetBucketIdx = -2;
+              for (let k = 0; k < cell.bucket.length; k++) {
+                const b = cell.bucket[k];
+                if (b === target) continue;
+                let dx = b.x - target.x;
+                let dy = b.y - target.y;
+                let distSq = dx * dx + dy * dy;
+                if (distSq < 1) {
+                  if (targetBucketIdx === -2 && String(target.id || '') === String(b.id || '')) {
+                    targetBucketIdx = cell.bucket.indexOf(target);
+                  }
+                  const off = pgCoincidentPairOffset(target, b, targetBucketIdx >= 0 ? targetBucketIdx : -1, k);
+                  dx = off.dx;
+                  dy = off.dy;
+                  distSq = (dx * dx + dy * dy) || 1;
+                }
+                if (distSq <= maxDistSq) {
+                  const dist = Math.sqrt(distSq);
+                  const minSep = target.radius + b.radius + 22;
+                  const overlapBoost = dist < minSep ? (minSep - dist) * 0.22 : 0;
+                  const force = ((repulseK / distSq) * alpha) + overlapBoost * alpha;
+                  target.vx -= (dx / dist) * force;
+                  target.vy -= (dy / dist) * force;
+                }
+              }
+            }
+            continue;
+          }
+
+          const dx = cell.cx - target.x;
+          const dy = cell.cy - target.y;
+          const distSq = dx * dx + dy * dy;
+          if (distSq > 0 && (cell.size * cell.size) < thetaSq * distSq) {
+            if (distSq <= maxDistSq * 2.5) {
+              const dist = Math.sqrt(distSq);
+              const force = ((repulseK * cell.mass) / distSq) * alpha;
+              target.vx -= (dx / dist) * force;
+              target.vy -= (dy / dist) * force;
+            }
+          } else {
+            for (let c = 0; c < 4; c++) {
+              const ch = cell.children[c];
+              if (ch && ch.mass > 0) _bhStack[sp++] = ch;
             }
           }
-          continue;
         }
-
-        const dx = cell.cx - target.x;
-        const dy = cell.cy - target.y;
-        const distSq = dx * dx + dy * dy;
-        if (distSq > 0 && (cell.size * cell.size) < thetaSq * distSq) {
-          if (distSq <= maxDistSq * 2.5) {
-            const dist = Math.sqrt(distSq);
-            const force = ((repulseK * cell.mass) / distSq) * alpha;
-            target.vx -= (dx / dist) * force;
-            target.vy -= (dy / dist) * force;
-          }
-        } else {
-          for (let c = 0; c < 4; c++) {
-            const ch = cell.children[c];
-            if (ch && ch.mass > 0) _bhStack[sp++] = ch;
-          }
-        }
+      } finally {
+        _bhStack.length = 0;
       }
     }
 
@@ -178,53 +223,58 @@
       let sp = 0;
       _bhStack[sp++] = tree;
 
-      while (sp > 0) {
-        const cell = _bhStack[--sp];
-        if (!cell || cell.mass === 0) continue;
-        if (
-          worldX + worldSearchR < cell.x1 ||
-          worldX - worldSearchR > cell.x1 + cell.size ||
-          worldY + worldSearchR < cell.y1 ||
-          worldY - worldSearchR > cell.y1 + cell.size
-        ) {
-          continue;
-        }
-        if (cell.children) {
-          for (let c = 0; c < 4; c++) {
-            const ch = cell.children[c];
-            if (ch && ch.mass > 0) _bhStack[sp++] = ch;
+      try {
+        while (sp > 0) {
+          const cell = _bhStack[--sp];
+          _bhStack[sp] = null;
+          if (!cell || cell.mass === 0) continue;
+          if (
+            worldX + worldSearchR < cell.x1 ||
+            worldX - worldSearchR > cell.x1 + cell.size ||
+            worldY + worldSearchR < cell.y1 ||
+            worldY - worldSearchR > cell.y1 + cell.size
+          ) {
+            continue;
           }
-          continue;
-        }
-        const checkCandidate = function (n) {
-          const pt = pgWorldToScreen(n.x, n.y);
-          if (n.isFolder && n._bw > 0 && n._bh > 0) {
-            const hw = n._bw * 0.5 + 4;
-            const hh = n._bh * 0.5 + 4;
+          if (cell.children) {
+            for (let c = 0; c < 4; c++) {
+              const ch = cell.children[c];
+              if (ch && ch.mass > 0) _bhStack[sp++] = ch;
+            }
+            continue;
+          }
+          const checkCandidate = function (n) {
+            const pt = pgWorldToScreen(n.x, n.y);
+            if (n.isFolder && n._bw > 0 && n._bh > 0) {
+              const hw = n._bw * 0.5 + 4;
+              const hh = n._bh * 0.5 + 4;
+              const dx = sx - pt.x;
+              const dy = sy - pt.y;
+              if (Math.abs(dx) <= hw && Math.abs(dy) <= hh) {
+                const d = Math.sqrt(dx * dx + dy * dy);
+                if (d < bestDist) {
+                  best = n;
+                  bestDist = d;
+                }
+              }
+              return;
+            }
+            const hitRadius = Math.max(7, pgGetNodeScreenRadius(n, scale) + 5);
             const dx = sx - pt.x;
             const dy = sy - pt.y;
-            if (Math.abs(dx) <= hw && Math.abs(dy) <= hh) {
-              const d = Math.sqrt(dx * dx + dy * dy);
-              if (d < bestDist) {
-                best = n;
-                bestDist = d;
-              }
+            const d = Math.sqrt(dx * dx + dy * dy);
+            if (d <= hitRadius && d < bestDist) {
+              best = n;
+              bestDist = d;
             }
-            return;
+          };
+          if (cell.body) checkCandidate(cell.body);
+          if (cell.bucket) {
+            for (let k = 0; k < cell.bucket.length; k++) checkCandidate(cell.bucket[k]);
           }
-          const hitRadius = Math.max(7, pgGetNodeScreenRadius(n, scale) + 5);
-          const dx = sx - pt.x;
-          const dy = sy - pt.y;
-          const d = Math.sqrt(dx * dx + dy * dy);
-          if (d <= hitRadius && d < bestDist) {
-            best = n;
-            bestDist = d;
-          }
-        };
-        if (cell.body) checkCandidate(cell.body);
-        if (cell.bucket) {
-          for (let k = 0; k < cell.bucket.length; k++) checkCandidate(cell.bucket[k]);
         }
+      } finally {
+        _bhStack.length = 0;
       }
       return best;
     }
@@ -573,20 +623,37 @@
             } else {
               alpha = isAct ? 0.28 : 0.08;
             }
-          } else if (scene.hasActiveCycleHighlight && scene.activeCycleEdges && scene.activeCycleEdges.has(ek)) {
-            colStr = '#f04848';
-            alpha = 0.96;
+          } else if (scene.hasActiveCycleHighlight) {
+            if (scene.activeCycleEdges && scene.activeCycleEdges.has(ek)) {
+              colStr = '#f04848';
+              alpha = 0.96;
+            } else if (scene.hasSingleActiveCycle) {
+              alpha = isAct ? 0.16 : 0.05;
+            } else {
+              alpha = isAct ? 0.30 : 0.10;
+            }
           } else if (scene.hasSingleActiveCycle) {
             alpha = isAct ? 0.16 : 0.05;
-          } else if (scene.hasPathHighlight && pgState.pathEdgeSet && pgState.pathEdgeSet.has(ek)) {
-            colStr = '#f04848';
-            alpha = 0.94;
+          } else if (scene.hasPathHighlight) {
+            if (pgState.pathEdgeSet && pgState.pathEdgeSet.has(ek)) {
+              colStr = '#f04848';
+              alpha = 0.94;
+            } else {
+              alpha = isAct ? 0.30 : 0.10;
+            }
           } else if (isAct) {
             colStr = e.target.id === activeId
               ? 'rgba(240, 72, 72, 0.90)'
               : 'rgba(48, 209, 88, 0.84)';
           } else if (activeId) {
             alpha = isCrossGl ? 0.10 : 0.16;
+          }
+          if (
+            scene.hasQueryOrCluster &&
+            typeof pgNodeMatchesFilters === 'function' &&
+            (!pgNodeMatchesFilters(e.source) || !pgNodeMatchesFilters(e.target))
+          ) {
+            alpha *= 0.15;
           }
 
           const rgba = pgParseColorRgba01(colStr, alpha);
@@ -649,6 +716,9 @@
         const nArr = state.nodeInstArr;
         let nCount = 0;
 
+        const hasAiSpotlight = scene.hasAiSpotlight !== undefined
+          ? Boolean(scene.hasAiSpotlight)
+          : Boolean(pgState.aiSpotlightMap && pgState.aiSpotlightMap.size > 0);
         for (let i = 0; i < nodes.length; i++) {
           const n = nodes[i];
           if (!n._inView) continue;
@@ -678,7 +748,14 @@
           }
           const waveHop = scene.hasBlastWave ? pgState.blastWaveMap.get(n.id) : undefined;
           const isCycle = Boolean(scene.hasCycleLens && scene.activeCycleNodes && scene.activeCycleNodes.has(n.id));
-          const isPath = Boolean(scene.hasPathLens && pgState.pathNodeSet && pgState.pathNodeSet.has(n.id));
+          const isPath = Boolean(
+            scene.hasPathLens && (
+              (pgState.pathNodeSet && pgState.pathNodeSet.has(n.id)) ||
+              n.id === pgState.pathFrom ||
+              n.id === pgState.pathTo
+            )
+          );
+          const aiRank = (hasAiSpotlight && pgState.aiSpotlightMap) ? (pgState.aiSpotlightMap.get(n.id) || 0) : 0;
           const isSel = n.id === pgState.selectedNodeId || n.id === pgState.hoveredNodeId;
           const isCart = Boolean(
             pgState.contextCart && (
@@ -698,8 +775,8 @@
             if (hs <= 0 && !isSel && !isCart) alpha *= 0.24;
           } else if (scene.hasPathLens && pgState.pathNodeSet && pgState.pathNodeSet.size > 0) {
             if (!isPath) alpha *= 0.16;
-          } else if (scene.hasAiSpotlight && pgState.aiSpotlightMap) {
-            if (!pgState.aiSpotlightMap.get(n.id) && !isSel && !isCart) alpha *= 0.24;
+          } else if (hasAiSpotlight && pgState.aiSpotlightMap) {
+            if (!aiRank && !isSel && !isCart) alpha *= 0.24;
           } else if (activeId && scene.activeNeighbors && !scene.activeNeighbors.has(n.id) && !isCart) {
             alpha *= 0.22;
           }
@@ -713,8 +790,10 @@
           let ringColorStr = '';
           if (isCart) ringColorStr = '#16a34a';
           else if (isSel) ringColorStr = (pgTheme && pgTheme.accent) || (isLightTheme ? '#09090b' : '#ffffff');
+          else if (aiRank > 0) ringColorStr = '#f04848';
           else if (waveHop !== undefined && typeof pgGetHopColor === 'function') ringColorStr = pgGetHopColor(waveHop);
           else if (isCycle) ringColorStr = '#f04848';
+          else if (isPath) ringColorStr = isLightTheme ? '#2563eb' : '#3b82f6';
           else if (ss > 0.12) ringColorStr = '#10b981';
           else if (hs > 0.15 && typeof pgGetHotspotColor === 'function') ringColorStr = pgGetHotspotColor(hs);
           else if (n.isFragile) ringColorStr = '#ff453a';

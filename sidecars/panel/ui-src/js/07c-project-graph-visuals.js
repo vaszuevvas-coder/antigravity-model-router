@@ -296,8 +296,28 @@
         const n = nodes[i];
         const px = offX + (n.x - minX) * mScale;
         const py = offY + (n.y - minY) * mScale;
-        const sem = pgState.semanticSearchEnabled && pgState.semanticScores ? (pgState.semanticScores.get(n.id) || 0) : 0;
-        const hs = pgState.lens === 'hotspots' && pgState.hotspotScoreMap ? (pgState.hotspotScoreMap.get(n.id) || 0) : 0;
+        let sem = 0;
+        if (pgState.semanticSearchEnabled && pgState.semanticScores) {
+          if (n.isFolder && Array.isArray(n.fileIds)) {
+            for (let k = 0; k < n.fileIds.length; k++) {
+              const v = pgState.semanticScores.get(n.fileIds[k]) || 0;
+              if (v > sem) sem = v;
+            }
+          } else {
+            sem = pgState.semanticScores.get(n.isSymbol && n.file ? n.file : n.id) || 0;
+          }
+        }
+        let hs = 0;
+        if (pgState.lens === 'hotspots' && pgState.hotspotScoreMap) {
+          if (n.isFolder && Array.isArray(n.fileIds)) {
+            for (let k = 0; k < n.fileIds.length; k++) {
+              const v = pgState.hotspotScoreMap.get(n.fileIds[k]) || 0;
+              if (v > hs) hs = v;
+            }
+          } else {
+            hs = pgState.hotspotScoreMap.get(n.isSymbol && n.file ? n.file : n.id) || 0;
+          }
+        }
         let dotCol = pgGetClusterColor(n.clusterId);
         let r = n.isFolder ? 2.6 : 1.7;
         if (sem > 0.2) {
@@ -392,6 +412,9 @@
         pgState.symbolFile = target;
         pgState.viewLevel = 'symbols';
         pgState.activeClusterId = '';
+        pgState.activeLayerTier = null;
+        pgState.hoveredLayerTier = null;
+        pgState.layerHeaderRects = [];
         pgState.selectedNodeId = '';
         pgState.symbolGraphData = data;
         if (!Array.isArray(data.nodes) || data.nodes.length === 0) {
@@ -400,6 +423,7 @@
           pgState.hoveredNodeId = '';
           pgState.layeredColumns = [];
           pgState.layerHeaderRects = [];
+          pgState.minimapRect = null;
           if (typeof pgHideWebglCanvas === 'function') pgHideWebglCanvas();
           pgState.nodes = [];
           pgState.edges = [];
@@ -465,11 +489,11 @@
       pgState.symbolFile = '';
       pgState.symbolGraphData = null;
       pgState.activeClusterId = '';
+      pgState.activeLayerTier = null;
+      pgState.hoveredLayerTier = null;
+      pgState.layerHeaderRects = [];
       if (dest === 'folders') {
         pgState.drillFolder = '';
-        pgState.activeLayerTier = null;
-        pgState.hoveredLayerTier = null;
-        pgState.layerHeaderRects = [];
         pgState.selectedNodeId = '';
       } else {
         pgState.selectedNodeId = prevFile ? prevFile : '';
@@ -580,6 +604,8 @@
             if (val > 0) map.set(file, val);
           });
           pgState.semanticMode = data.mode || '';
+        } else {
+          pgState.semanticMode = '';
         }
         pgState.semanticScores = map;
         if (map.size > 0 && data.matches && data.matches[0]) {
@@ -627,13 +653,16 @@
         const safeLabel = String(n.label || n.id).replace(/"/g, "'");
         lines.push('  ' + mid + '["' + safeLabel + '"]');
       }
-      for (let i = 0; i < edges.length && i < 250; i++) {
+      let emitted = 0;
+      for (let i = 0; i < edges.length && emitted < 250; i++) {
         const e = edges[i];
+        if (!e || !e.source || !e.target) continue;
         const sMid = idMap.get(e.source.id);
         const tMid = idMap.get(e.target.id);
         if (!sMid || !tMid) continue;
         const arrow = (e.kind === 'doc') ? ' -.-> ' : ' --> ';
         lines.push('  ' + sMid + arrow + tMid);
+        emitted += 1;
       }
       return lines.join('\n') + '\n';
     }
