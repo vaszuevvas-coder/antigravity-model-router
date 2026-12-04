@@ -20,6 +20,45 @@ import {
 
 const DEFAULT_HIGGS_URL = 'http://127.0.0.1:7077';
 const VALID_PROVIDERS = new Set(['auto', 'higgs', 'gemini', 'edge']);
+const RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+
+function sleepSyncMs(ms) {
+  const duration = Math.max(1, Math.round(Number(ms) || 1));
+  try {
+    const sab = new SharedArrayBuffer(4);
+    Atomics.wait(new Int32Array(sab), 0, 0, duration);
+  } catch {
+    const deadline = Date.now() + duration;
+    while (Date.now() < deadline) {
+      // Busy-wait fallback when Atomics.wait is unavailable
+    }
+  }
+}
+
+function renameWithRetrySync(srcPath, destPath, {
+  maxAttempts = 8,
+  baseDelayMs = 20,
+  renameSyncImpl = null,
+} = {}) {
+  const attempts = Math.max(1, Math.round(Number(maxAttempts) || 1));
+  const doRename = typeof renameSyncImpl === 'function'
+    ? renameSyncImpl
+    : (src, dst) => fs.renameSync(src, dst);
+  let lastErr = null;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      doRename(srcPath, destPath);
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (!RETRYABLE_RENAME_CODES.has(err?.code) || attempt >= attempts) {
+        throw err;
+      }
+      sleepSyncMs(baseDelayMs * attempt);
+    }
+  }
+  throw lastErr;
+}
 
 function parseOptionalFiniteNumber(val) {
   if (val === undefined || val === null || typeof val === 'boolean') return null;
@@ -154,8 +193,8 @@ export function prepareHiggsTranscript(rawText = '') {
 
   let masked = input
     .replace(/<\|[^|>]+\|>/g, (m) => placeholderFor(m))
-    .replace(/<\s*breath\s*>/gi, () => ` ${placeholderFor('<|prosody:pause|>')} `)
-    .replace(/<\s*short\s+pause\s*>/gi, () => ` ${placeholderFor('<|prosody:pause|>')} `)
+    .replace(/<\s*breath\s*\/?>/gi, () => ` ${placeholderFor('<|prosody:pause|>')} `)
+    .replace(/<\s*short\s+pause\s*\/?>/gi, () => ` ${placeholderFor('<|prosody:pause|>')} `)
     .replace(/\s*\|\s*/g, () => ` ${placeholderFor('<|prosody:pause|>')} `)
     .replace(/\s*\[pause:\s*\d+\s*ms\]\s*/gi, () => ` ${placeholderFor('<|prosody:pause|>')} `);
 
@@ -181,10 +220,11 @@ export function detectHiggsWavSpeechBoundsMs(wavBuffer) {
     return { durationMs: 0, speechStartMs: 0, speechEndMs: 0 };
   }
 
-  let audioFormat = 1;
-  let sampleRate = 24000;
-  let channels = 1;
-  let bitsPerSample = 16;
+  let hasFmt = false;
+  let audioFormat = 0;
+  let sampleRate = 0;
+  let channels = 0;
+  let bitsPerSample = 0;
   let dataOffset = -1;
   let dataLength = 0;
 
@@ -193,24 +233,28 @@ export function detectHiggsWavSpeechBoundsMs(wavBuffer) {
     const id = wavBuffer.toString('ascii', pos, pos + 4);
     const sz = wavBuffer.readUInt32LE(pos + 4);
     const body = pos + 8;
-    if (id === 'fmt ' && body + 16 <= wavBuffer.length) {
-      audioFormat = wavBuffer.readUInt16LE(body) || 1;
-      channels = wavBuffer.readUInt16LE(body + 2) || 1;
-      sampleRate = wavBuffer.readUInt32LE(body + 4) || 24000;
-      bitsPerSample = wavBuffer.readUInt16LE(body + 14) || 16;
-    } else if (id === 'data') {
+    if (id === 'fmt ' && sz >= 16 && body + 16 <= wavBuffer.length) {
+      hasFmt = true;
+      audioFormat = wavBuffer.readUInt16LE(body);
+      channels = wavBuffer.readUInt16LE(body + 2);
+      sampleRate = wavBuffer.readUInt32LE(body + 4);
+      bitsPerSample = wavBuffer.readUInt16LE(body + 14);
+    } else if (id === 'data' && dataOffset < 0) {
       dataOffset = body;
       dataLength = Math.min(sz, wavBuffer.length - body);
-      break;
     }
+    if (hasFmt && dataOffset >= 0) break;
     pos = body + sz + (sz % 2);
   }
 
-  if (dataOffset < 0 || audioFormat !== 1 || bitsPerSample !== 16 || dataLength < 2) {
+  if (!hasFmt || dataOffset < 0 || audioFormat !== 1 || bitsPerSample !== 16 || channels < 1 || sampleRate < 1 || dataLength < 2) {
     return { durationMs: 0, speechStartMs: 0, speechEndMs: 0 };
   }
 
   const totalFrames = Math.floor(dataLength / (2 * channels));
+  if (totalFrames < 1) {
+    return { durationMs: 0, speechStartMs: 0, speechEndMs: 0 };
+  }
   const durationMs = Math.round((totalFrames / sampleRate) * 1000);
   const winFrames = Math.max(1, Math.round(sampleRate * 0.01));
   let firstActiveFrame = -1;
@@ -234,7 +278,11 @@ export function detectHiggsWavSpeechBoundsMs(wavBuffer) {
   }
   const speechStartMs = Math.max(0, Math.round((firstActiveFrame / sampleRate) * 1000));
   const speechEndMs = Math.min(durationMs, Math.round((lastActiveFrame / sampleRate) * 1000));
-  return { durationMs, speechStartMs, speechEndMs: Math.max(speechStartMs + 120, speechEndMs) };
+  return {
+    durationMs,
+    speechStartMs,
+    speechEndMs: Math.min(durationMs, Math.max(speechStartMs + 120, speechEndMs)),
+  };
 }
 
 export function buildHiggsWeightedWordTimings(rawText = '', speechStartMs = 0, speechEndMs = 0) {
@@ -246,17 +294,23 @@ export function buildHiggsWeightedWordTimings(rawText = '', speechStartMs = 0, s
   if (tokens.length === 0) return [];
 
   const safeStart = Number.isFinite(speechStartMs) ? Math.max(0, Math.round(speechStartMs)) : 0;
-  const hasValidSpan = Number.isFinite(speechEndMs) && speechEndMs > safeStart;
+  const safeEnd = Number.isFinite(speechEndMs) ? Math.round(speechEndMs) : 0;
+  const hasValidSpan = safeEnd > safeStart;
   const span = hasValidSpan
-    ? Math.max(200, Math.round(speechEndMs) - safeStart)
+    ? Math.max(1, safeEnd - safeStart)
     : Math.max(200, tokens.length * 320);
+  const targetEnd = safeStart + span;
   const weights = tokens.map((t) => Math.max(2, t.replace(/[^\p{L}\p{N}]/gu, '').length));
   const totalW = weights.reduce((a, b) => a + b, 0) || 1;
   let cursor = safeStart;
   return tokens.map((tok, i) => {
-    const dur = Math.max(60, Math.round((weights[i] / totalW) * span));
+    const remainingEnd = Math.max(0, targetEnd - cursor);
+    const rawDur = i === tokens.length - 1
+      ? remainingEnd
+      : Math.max(1, Math.round((weights[i] / totalW) * span));
+    const dur = Math.min(remainingEnd, rawDur);
     const entry = { text: tok, offsetMs: cursor, durationMs: dur };
-    cursor += dur;
+    cursor = Math.min(targetEnd, cursor + dur);
     return entry;
   });
 }
@@ -307,7 +361,14 @@ export async function synthesizeHiggsV3Segment(rawOpts = {}) {
   const cfg = resolveHiggsTtsConfig(opts);
   const fetchImpl = opts.fetchImpl || fetch;
   const execImpl = typeof opts.execFileSyncImpl === 'function' ? opts.execFileSyncImpl : execFileSync;
-  const ffmpegTimeoutMs = parseOptionalFiniteNumber(opts.ffmpegTimeoutMs) ?? 30000;
+  const rawFfmpegTimeoutMs = parseOptionalFiniteNumber(opts.ffmpegTimeoutMs);
+  const ffmpegTimeoutMs = rawFfmpegTimeoutMs !== null && rawFfmpegTimeoutMs > 0
+    ? Math.max(1000, Math.round(rawFfmpegTimeoutMs))
+    : 30000;
+  const renameRetryOpts = {
+    renameSyncImpl: opts.renameSyncImpl,
+    baseDelayMs: opts.renameRetryDelayMs ?? 20,
+  };
   const style = String(opts.style || '').trim();
   const transcript = prepareHiggsTranscript(text);
 
@@ -396,7 +457,7 @@ export async function synthesizeHiggsV3Segment(rawOpts = {}) {
     const tmpWav = `${absOutWav}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}.wav`;
     try {
       fs.writeFileSync(tmpWav, rawBuf);
-      fs.renameSync(tmpWav, absOutWav);
+      renameWithRetrySync(tmpWav, absOutWav, renameRetryOpts);
     } catch (err) {
       try { fs.unlinkSync(tmpWav); } catch {}
       throw err;
@@ -405,21 +466,21 @@ export async function synthesizeHiggsV3Segment(rawOpts = {}) {
   } else {
     const tmpAudio = `${absOutWav}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}.bin`;
     const tmpWav = `${absOutWav}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}.wav`;
-    fs.writeFileSync(tmpAudio, rawBuf);
     try {
+      fs.writeFileSync(tmpAudio, rawBuf);
       execImpl('ffmpeg', [
         '-y', '-i', tmpAudio,
         '-ac', '1', '-ar', '24000', '-c:a', 'pcm_s16le',
         tmpWav,
       ], { stdio: 'ignore', windowsHide: true, timeout: ffmpegTimeoutMs });
-      fs.renameSync(tmpWav, absOutWav);
+      wavBuf = fs.readFileSync(tmpWav);
+      renameWithRetrySync(tmpWav, absOutWav, renameRetryOpts);
     } catch (err) {
       try { fs.unlinkSync(tmpWav); } catch {}
       throw err;
     } finally {
       try { fs.unlinkSync(tmpAudio); } catch {}
     }
-    wavBuf = fs.readFileSync(absOutWav);
   }
 
   const rawBounds = detectHiggsWavSpeechBoundsMs(wavBuf);
@@ -537,7 +598,10 @@ export async function synthesizeHiggsRussianVoiceover(segments, outDir, rawOpts 
     const tmpMeta = `${metaPath}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}.json`;
     try {
       fs.writeFileSync(tmpMeta, JSON.stringify(record, null, 2), 'utf8');
-      fs.renameSync(tmpMeta, metaPath);
+      renameWithRetrySync(tmpMeta, metaPath, {
+        renameSyncImpl: options.renameSyncImpl,
+        baseDelayMs: options.renameRetryDelayMs ?? 20,
+      });
     } catch (err) {
       try { fs.unlinkSync(tmpMeta); } catch {}
       throw err;

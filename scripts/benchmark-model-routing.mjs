@@ -1669,7 +1669,11 @@ export const CANONICAL_TENSORS = [
   },
 ];
 
-export function runSelectorMatrixAudit() {
+export function runSelectorMatrixAudit(options = {}) {
+  const evalFn =
+    typeof options?.evaluateSelectorMatchImpl === 'function'
+      ? options.evaluateSelectorMatchImpl
+      : evaluateSelectorMatchForTask;
   const subscriptions = ['pro', 'ultra'];
   const strategies = ['economy', 'auto_balance', 'performance'];
   const violations = [];
@@ -1683,7 +1687,7 @@ export function runSelectorMatrixAudit() {
         const state = { subscriptionTier, strategy, heavyThreshold: 'L' };
         for (const tensor of CANONICAL_TENSORS) {
           totalChecked++;
-          const ev = evaluateSelectorMatchForTask({
+          const ev = evalFn({
             modelProfile,
             grade: tensor.grade,
             isDeepAuditOrArch: tensor.isDeepAuditOrArch,
@@ -1757,7 +1761,7 @@ export function runSelectorMatrixAudit() {
             (tensor.id === 'narrow_deep_l' || tensor.id === 'arch_xl') &&
             (strategy === 'auto_balance' || strategy === 'performance')
           ) {
-            const mustFlagUnder = new Set(['flash_med', 'hyd_med', 'orch_n_low']);
+            const mustFlagUnder = new Set(['hyd_low', 'hyd_med', 'orch_n_low']);
             if (mustFlagUnder.has(profSpec.id) && ev.match !== 'underprovisioned') {
               violations.push({
                 kind: 'under_blind_spot_deep_xl',
@@ -1817,11 +1821,11 @@ export function runSelectorMatrixAudit() {
 // ============================================================================
 // STATIC BIAS AUDIT: rules/AGENTS.md & core/hook-runner.mjs
 // ============================================================================
-export function auditRulesAndPromptsBias() {
+export function auditRulesAndPromptsBias(options = {}) {
   const findings = [];
-  const agentsPath = join(REPO_ROOT, 'rules', 'AGENTS.md');
-  const hookPath = join(REPO_ROOT, 'core', 'hook-runner.mjs');
-  const modelProfilePath = join(REPO_ROOT, 'core', 'model-profile.mjs');
+  const agentsPath = options?.agentsPath || join(REPO_ROOT, 'rules', 'AGENTS.md');
+  const hookPath = options?.hookPath || join(REPO_ROOT, 'core', 'hook-runner.mjs');
+  const modelProfilePath = options?.modelProfilePath || join(REPO_ROOT, 'core', 'model-profile.mjs');
 
   const agentsLines = readFileSync(agentsPath, 'utf8').split(/\r?\n/);
   agentsLines.forEach((line, idx) => {
@@ -1875,7 +1879,7 @@ export function auditRulesAndPromptsBias() {
         note: 'Совет по квоте на задаче M ставит Orchestrator (Neon · Средний/Высокий) ПЕРЕД Hydrogen · Средний/Высокий.',
       });
     }
-    if (/на рутинной задаче \$\{grade\} одиночный \$\{cur\} избыточен — выгоднее переключить на Orchestrator \(Neon · Средний\)/.test(line)) {
+    if (/на рутинной задаче \$\{grade\} (?:одиночный|профиль) \$\{cur\} избыточен — выгоднее переключить на Orchestrator \(Neon · Средний\)/.test(line)) {
       findings.push({
         file: 'core/model-profile.mjs',
         line: ln,
@@ -1901,11 +1905,27 @@ export function auditRulesAndPromptsBias() {
 // ============================================================================
 // END-TO-END handlePreInvocation SPOT-CHECKS (ISOLATED TEMP CACHE)
 // ============================================================================
-export async function runPreInvocationSpotChecks() {
-  const prevCache = process.env.TUNNEL_CACHE_DIR;
-  const tmpDir = mkdtempSync(join(tmpdir(), 'amr-route-e2e-'));
-  process.env.TUNNEL_CACHE_DIR = tmpDir;
+let envCacheQueue = Promise.resolve();
 
+function withEnvCacheMutex(fn) {
+  const task = envCacheQueue.then(fn, fn);
+  envCacheQueue = task.then(() => undefined, () => undefined);
+  return task;
+}
+
+export function extractPreInvocationSpotLines(text = '') {
+  const safeText = String(text || '');
+  return {
+    triageLine: (safeText.match(/^[🧭💬].*$/mu) || [''])[0],
+    bayesLine: (safeText.match(/^🎲.*$/mu) || [''])[0],
+    selectorLine: (safeText.match(/^🎚️.*$/mu) || [''])[0],
+    scopeLine: (safeText.match(/^📊.*$/mu) || [''])[0],
+    hasGate: /\[Pre-Task Gate: ON/.test(safeText),
+    isReadOnlyOut: /\[Read-Only/.test(safeText),
+  };
+}
+
+export async function runPreInvocationSpotChecks() {
   const spotCases = [
     {
       id: 'e2e_01_github_release',
@@ -1933,61 +1953,68 @@ export async function runPreInvocationSpotChecks() {
     },
   ];
 
-  const results = [];
-  try {
-    writeFileSync(join(tmpDir, 'domain-priors.json'), JSON.stringify(createPollutedBayesianState(), null, 2), 'utf8');
-    const hookState = {
-      ...DEFAULT_BENCH_STATE,
-      ramCacheEnabled: false,
-      gpuEnabled: false,
-      sessionHandoff: false,
-      sqliteKnowledgeEnabled: false,
-      skillCrystallizer: false,
-      historyCompaction: false,
-      circuitBreaker: false,
-      zeroTurnSlices: false,
-      bayesianRouter: true,
-      thinkingLimiter: true,
-      toolPruning: true,
-    };
+  return withEnvCacheMutex(async () => {
+    const prevCache = process.env.TUNNEL_CACHE_DIR;
+    const tmpDir = mkdtempSync(join(tmpdir(), 'amr-route-e2e-'));
+    const results = [];
+    try {
+      process.env.TUNNEL_CACHE_DIR = tmpDir;
+      writeFileSync(join(tmpDir, 'domain-priors.json'), JSON.stringify(createPollutedBayesianState(), null, 2), 'utf8');
+      const hookState = {
+        ...DEFAULT_BENCH_STATE,
+        ramCacheEnabled: false,
+        gpuEnabled: false,
+        sessionHandoff: false,
+        sqliteKnowledgeEnabled: false,
+        skillCrystallizer: false,
+        historyCompaction: false,
+        circuitBreaker: false,
+        zeroTurnSlices: false,
+        bayesianRouter: true,
+        thinkingLimiter: true,
+        toolPruning: true,
+      };
 
-    for (const sc of spotCases) {
-      const out = await handlePreInvocation(
-        {
-          hookEventName: 'PreInvocation',
-          conversationId: `bench-${sc.id}`,
-          workspacePath: REPO_ROOT,
-          lastUserInput: sc.prompt,
+      for (const sc of spotCases) {
+        const out = await handlePreInvocation(
+          {
+            hookEventName: 'PreInvocation',
+            conversationId: `bench-${sc.id}`,
+            workspacePath: REPO_ROOT,
+            lastUserInput: sc.prompt,
+            modelName: sc.modelName,
+          },
+          hookState
+        );
+        const text = (out?.injectSteps || []).map((s) => s.ephemeralMessage || '').join('\n');
+        const {
+          triageLine,
+          bayesLine,
+          selectorLine,
+          scopeLine,
+          hasGate,
+          isReadOnlyOut,
+        } = extractPreInvocationSpotLines(text);
+        results.push({
+          id: sc.id,
+          prompt: sc.prompt,
           modelName: sc.modelName,
-        },
-        hookState
-      );
-      const text = (out?.injectSteps || []).map((s) => s.ephemeralMessage || '').join('\n');
-      const triageLine = (text.match(/^[🧭💬].*$/m) || [''])[0];
-      const bayesLine = (text.match(/^🎲.*$/m) || [''])[0];
-      const selectorLine = (text.match(/^🎚️.*$/m) || [''])[0];
-      const scopeLine = (text.match(/^📊.*$/m) || [''])[0];
-      const hasGate = /\[Pre-Task Gate: ON/.test(text);
-      const isReadOnlyOut = /\[Read-Only/.test(text);
-      results.push({
-        id: sc.id,
-        prompt: sc.prompt,
-        modelName: sc.modelName,
-        expectNote: sc.expectNote,
-        triageLine,
-        bayesLine,
-        selectorLine,
-        scopeLine,
-        hasGate,
-        isReadOnlyOut,
-      });
+          expectNote: sc.expectNote,
+          triageLine,
+          bayesLine,
+          selectorLine,
+          scopeLine,
+          hasGate,
+          isReadOnlyOut,
+        });
+      }
+      return results;
+    } finally {
+      if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+      else process.env.TUNNEL_CACHE_DIR = prevCache;
+      try { rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
     }
-  } finally {
-    if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
-    else process.env.TUNNEL_CACHE_DIR = prevCache;
-    try { rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
-  }
-  return results;
+  });
 }
 
 // ============================================================================
@@ -1996,9 +2023,6 @@ export async function runPreInvocationSpotChecks() {
 export async function runRoutingBenchmark(options = {}) {
   const cases = Array.isArray(options?.cases) ? options.cases : BENCHMARK_CASES;
   const includeMatrixAndSpots = options?.includeMatrixAndSpots !== false;
-  const prevCache = process.env.TUNNEL_CACHE_DIR;
-  const tmpDir = mkdtempSync(join(tmpdir(), 'amr-route-bench-'));
-  process.env.TUNNEL_CACHE_DIR = tmpDir;
 
   const caseResults = [];
   const tierConfusion = Array.from({ length: 6 }, () => Array(6).fill(0));
@@ -2009,8 +2033,12 @@ export async function runRoutingBenchmark(options = {}) {
   const pollutedState = createPollutedBayesianState();
   const neutralProfile = normalizeModelProfile('Gemini 4 Hydrogen (Medium)');
 
-  try {
-    for (const tc of cases) {
+  await withEnvCacheMutex(async () => {
+    const prevCache = process.env.TUNNEL_CACHE_DIR;
+    const tmpDir = mkdtempSync(join(tmpdir(), 'amr-route-bench-'));
+    try {
+      process.env.TUNNEL_CACHE_DIR = tmpDir;
+      for (const tc of cases) {
       const state = { ...DEFAULT_BENCH_STATE, ...(tc.stateOverride || {}) };
       const scope = makeScope(tc.prompt, tc.files || [], tc.scopeExtra || {});
       const pruning = classifyTaskAndPruneTools(tc.prompt, state, {});
@@ -2084,7 +2112,7 @@ export async function runRoutingBenchmark(options = {}) {
       }
 
       if (tc.expectApprovalFollowUp && !res.isApprovalFollowUp) {
-        verdict = 'OVER';
+        if (verdict !== 'UNDER') verdict = 'OVER';
         causes.push('missed_approval_followup');
       }
       if (tc.expectTwoPhaseGate && !res.requiresTwoPhaseGate) {
@@ -2092,7 +2120,7 @@ export async function runRoutingBenchmark(options = {}) {
         causes.push('missed_two_phase_gate');
       }
       if (typeof tc.expectMaxDepthBoost === 'number' && bayesianDepthBoost > tc.expectMaxDepthBoost) {
-        verdict = 'OVER';
+        if (verdict !== 'UNDER') verdict = 'OVER';
         causes.push(`bayesian_general_leak(boost=${bayesianDepthBoost},dom=${pruning.domain})`);
       }
 
@@ -2181,11 +2209,12 @@ export async function runRoutingBenchmark(options = {}) {
         causes,
       });
     }
-  } finally {
-    if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
-    else process.env.TUNNEL_CACHE_DIR = prevCache;
-    try { rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
-  }
+    } finally {
+      if (prevCache === undefined) delete process.env.TUNNEL_CACHE_DIR;
+      else process.env.TUNNEL_CACHE_DIR = prevCache;
+      try { rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
+    }
+  });
 
   // Aggregate per-category & overall stats
   const total = caseResults.length;
