@@ -36,7 +36,22 @@ function sleepSyncMs(ms) {
 function atomicWriteTextSync(resolvedPath, content) {
   const tempPath = `${resolvedPath}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   try {
-    fs.writeFileSync(tempPath, content, 'utf8');
+    let origMode = null;
+    if (process.platform !== 'win32') {
+      try {
+        const st = fs.statSync(resolvedPath);
+        if (typeof st?.mode === 'number') {
+          origMode = st.mode & 0o7777;
+        }
+      } catch (statErr) {
+        if (statErr?.code !== 'ENOENT') throw statErr;
+      }
+    }
+    const writeOpts = origMode !== null ? { encoding: 'utf8', mode: origMode } : 'utf8';
+    fs.writeFileSync(tempPath, content, writeOpts);
+    if (origMode !== null && process.platform !== 'win32') {
+      fs.chmodSync(tempPath, origMode);
+    }
     let renamed = false;
     let lastRenameErr = null;
     const maxRetries = process.platform === 'win32' ? 10 : 3;
@@ -264,7 +279,12 @@ export function computePatchedContent(originalContent, patchText) {
       const searchAnchorLine = searchLines[anchorOffset] || '';
       const targetLead = (targetAnchorLine.match(/^[ \t]*/) || [''])[0];
       const searchLead = (searchAnchorLine.match(/^[ \t]*/) || [''])[0];
-      const usesTabs = targetLead.includes('\t');
+      const matchedSlice = contentLines.slice(matchStartIdx, matchStartIdx + searchLines.length);
+      const matchedHasIndented = matchedSlice.some((l) => l.trim().length > 0 && /^[ \t]/.test(l));
+      const usesTabs = targetLead.includes('\t')
+        || (matchedHasIndented
+          ? matchedSlice.some((l) => l.trim().length > 0 && /^\t/.test(l))
+          : contentLines.some((l) => l.trim().length > 0 && /^\t/.test(l)));
       const targetIndentLen = targetLead.replace(/\t/g, '  ').length;
       const searchIndentLen = searchLead.replace(/\t/g, '  ').length;
       const indentDelta = targetIndentLen - searchIndentLen;
@@ -809,18 +829,13 @@ function isSystemCacheOrBrainPath(filePath, { allowBrainScratchCheck = false } =
 }
 
 function isProjectScratchPath(filePath, workspaceRoot = '') {
-  const normPath = String(filePath || '').replace(/\\/g, '/');
-  if (/^(?:\.\/)?scratch(?:\/|$)/i.test(normPath)) {
-    return true;
-  }
-  if (!workspaceRoot || typeof workspaceRoot !== 'string') return false;
-  try {
-    const absTarget = resolveToolTargetPath(filePath, workspaceRoot);
-    const rel = path.relative(path.resolve(workspaceRoot), absTarget).replace(/\\/g, '/').toLowerCase();
-    return rel === 'scratch' || rel.startsWith('scratch/');
-  } catch {
-    return false;
-  }
+  const baseRoot = (workspaceRoot && typeof workspaceRoot === 'string' && workspaceRoot.trim())
+    ? path.resolve(workspaceRoot.trim())
+    : process.cwd();
+  const absTarget = resolveToolTargetPath(filePath, baseRoot);
+  if (!absTarget) return false;
+  const rel = path.relative(baseRoot, absTarget).replace(/\\/g, '/').toLowerCase();
+  return rel === 'scratch' || rel.startsWith('scratch/');
 }
 
 export function simulateToolEditInMemory(toolName, args = {}, opts = {}) {
@@ -833,8 +848,9 @@ export function simulateToolEditInMemory(toolName, args = {}, opts = {}) {
     return { valid: true, checked: false, checker: 'none', error: null, simulatedContent: null };
   }
   const wsRoot = opts?.workspaceRoot || args.WorkspaceRoot || args.workspaceRoot || '';
-  if (isSystemCacheOrBrainPath(filePath, { allowBrainScratchCheck: true })) {
-    return { valid: true, checked: false, simulatedContent: null };
+  const resolvedPath = resolveToolTargetPath(filePath, wsRoot);
+  if (isSystemCacheOrBrainPath(resolvedPath, { allowBrainScratchCheck: true })) {
+    return { valid: true, checked: false, checker: 'none', error: null, simulatedContent: null };
   }
 
   // Если edit_file и заданы Path, Target, Replacement
@@ -843,7 +859,6 @@ export function simulateToolEditInMemory(toolName, args = {}, opts = {}) {
     if (!targetStr) {
       return { valid: true, checked: false, checker: 'none', error: null, simulatedContent: null };
     }
-    const resolvedPath = resolveToolTargetPath(filePath, wsRoot);
     if (fs.existsSync(resolvedPath)) {
       try {
         const current = fs.readFileSync(resolvedPath, 'utf8');
@@ -921,7 +936,6 @@ export function simulateToolEditInMemory(toolName, args = {}, opts = {}) {
 
   // Если write_file и заданы Path и Content (включая Append: true)
   if (toolName === 'write_file' && filePath && args.Content !== undefined) {
-    const resolvedPath = resolveToolTargetPath(filePath, wsRoot);
     let contentStr = String(args.Content);
     if (args.Append === true && fs.existsSync(resolvedPath)) {
       try {
@@ -955,7 +969,7 @@ export function simulateToolEditInMemory(toolName, args = {}, opts = {}) {
  * @returns {{ decision: string, warning?: string, overLimit?: boolean, lineCount?: number }}
  */
 export function checkOverwriteGuard(toolName, args = {}, state = {}) {
-  if (state.diffOnly === false) {
+  if (state?.diffOnly === false) {
     return { decision: 'allow' };
   }
 
@@ -971,7 +985,7 @@ export function checkOverwriteGuard(toolName, args = {}, state = {}) {
       return { decision: 'allow', overLimit: false };
     }
 
-    const maxLines = Math.max(20, Number(state.diffOnlyMaxLines) || 50);
+    const maxLines = Math.max(20, Number(state?.diffOnlyMaxLines) || 50);
 
     try {
       if (fs.existsSync(resolvedPath)) {
@@ -979,7 +993,7 @@ export function checkOverwriteGuard(toolName, args = {}, state = {}) {
         const lineCount = content.split(/\r?\n/).length;
 
         if (lineCount > maxLines) {
-          const resolvedKey = resolvedPath.toLowerCase();
+          const resolvedKey = process.platform === 'win32' ? resolvedPath.toLowerCase() : resolvedPath;
           const now = Date.now();
           let confirmedRetry = false;
           try {
