@@ -4,6 +4,7 @@
  * to eliminate redundant repo exploration at session start.
  */
 
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -18,14 +19,23 @@ const PLUGIN_ROOT = join(__dirname, '..');
 const getCacheDir = () => resolveTunnelCacheDir(PLUGIN_ROOT);
 const getMirrorFile = () => join(getCacheDir(), 'session-handoff.json');
 
+function stripTrailingSlashesPreservingRoot(p = '') {
+  const slashed = p.replace(/\\/g, '/');
+  if (/^\/+$/.test(slashed)) return '/';
+  if (/^[a-zA-Z]:\/+$/.test(slashed)) return `${slashed.slice(0, 2)}/`;
+  return slashed.replace(/\/+$/, '');
+}
+
 function normWsPath(ws = '') {
   if (!ws || typeof ws !== 'string') return '';
+  const trimmed = ws.trim();
+  if (!trimmed) return '';
   const isWin = process.platform === 'win32';
   try {
-    const normalized = resolve(ws).replace(/\\/g, '/').replace(/\/+$/, '');
+    const normalized = stripTrailingSlashesPreservingRoot(resolve(trimmed));
     return isWin ? normalized.toLowerCase() : normalized;
   } catch {
-    const normalized = ws.replace(/\\/g, '/').replace(/\/+$/, '');
+    const normalized = stripTrailingSlashesPreservingRoot(trimmed);
     return isWin ? normalized.toLowerCase() : normalized;
   }
 }
@@ -35,7 +45,50 @@ function parseSafeTs(raw) {
   return Number.isFinite(ts) ? ts : 0;
 }
 
+function getStateRev(entry) {
+  const r = Number(entry?.rev);
+  return Number.isFinite(r) && r > 0 ? r : 0;
+}
+
 const TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days retention TTL
+
+function isExpiredState(state, nowMs = Date.now()) {
+  if (!state || typeof state !== 'object' || !state.updatedAt) return false;
+  const ts = parseSafeTs(state.updatedAt);
+  return ts > 0 && (nowMs - ts) > TTL_MS;
+}
+
+function normalizeDecisionQuestionKey(q = '') {
+  return String(q || '').replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function sanitizeStringList(list, max = 5) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of list) {
+    if (typeof item !== 'string') continue;
+    const clean = item.trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+function sanitizeDecisionsList(list, max = 6) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const d of list) {
+    if (!d || typeof d !== 'object' || Array.isArray(d)) continue;
+    if (typeof d.question !== 'string' || !d.question.trim()) continue;
+    if (typeof d.answer !== 'string' || !d.answer.trim()) continue;
+    out.push(d);
+    if (out.length >= max) break;
+  }
+  return out;
+}
 export const DYNAMIC_HANDOFF_TTL_MS = 30 * 60 * 1000; // 30 minutes TTL for volatile cross-chat handoff state
 const MAX_GOALS = 4;
 const MAX_FILES = 8;
@@ -185,7 +238,7 @@ export function resolveValidWorkspaceDir(workspaceRoot = '') {
     return '';
   }
   try {
-    return existsSync(trimmed) ? trimmed : '';
+    return existsSync(trimmed) && statSync(trimmed).isDirectory() ? trimmed : '';
   } catch {
     return '';
   }
@@ -253,25 +306,32 @@ function createInitialState() {
  * @returns {string}
  */
 function normalizeDisplayPath(filePath, workspaceRoot = '') {
-  if (!filePath) return '';
-  if (workspaceRoot) {
+  if (typeof filePath !== 'string' || !filePath.trim()) return '';
+  const ws = typeof workspaceRoot === 'string' ? workspaceRoot.trim() : '';
+  if (ws) {
     try {
-      const targetPath = isAbsolute(filePath) ? filePath : resolve(workspaceRoot, filePath);
-      const rel = relative(workspaceRoot, targetPath).replace(/\\/g, '/');
+      const targetPath = isAbsolute(filePath) ? filePath : resolve(ws, filePath);
+      const rel = relative(ws, targetPath).replace(/\\/g, '/');
       if (!rel.startsWith('..') && !isAbsolute(rel)) {
         return rel || basename(filePath);
       }
     } catch {}
   }
-  return basename(filePath);
+  try {
+    return basename(filePath);
+  } catch {
+    return '';
+  }
 }
 
 function hydrateStateFromMirror(state, mirror) {
   if (!mirror || typeof mirror !== 'object') return state;
   const s = state && typeof state === 'object' ? state : createInitialState();
+  const maxRev = Math.max(getStateRev(s), getStateRev(mirror));
   return {
     ...mirror,
     ...s,
+    ...(maxRev > 0 ? { rev: maxRev } : {}),
     workspaceRoot: s.workspaceRoot || mirror.workspaceRoot || '',
     lastConvoId: s.lastConvoId || mirror.lastConvoId || '',
     lastDomain: (s.lastDomain && s.lastDomain !== 'general') ? s.lastDomain : (mirror.lastDomain || s.lastDomain || 'general'),
@@ -294,6 +354,69 @@ function hydrateStateFromMirror(state, mirror) {
   };
 }
 
+function mergeSameTickEntries(existingEntry = {}, incomingEntry = {}) {
+  const existing = existingEntry && typeof existingEntry === 'object' ? existingEntry : createInitialState();
+  const incoming = incomingEntry && typeof incomingEntry === 'object' ? incomingEntry : createInitialState();
+
+  const mergeGoals = () => {
+    const out = [];
+    const seen = new Set();
+    for (const g of [...(Array.isArray(incoming.recentGoals) ? incoming.recentGoals : []), ...(Array.isArray(existing.recentGoals) ? existing.recentGoals : [])]) {
+      if (typeof g !== 'string' || !g.trim()) continue;
+      const k = g.trim().toLowerCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push(g);
+      if (out.length >= MAX_GOALS) break;
+    }
+    return out;
+  };
+
+  const mergeByFile = (incList, extList, cap) => {
+    const out = [];
+    const seen = new Set();
+    for (const item of [...(Array.isArray(incList) ? incList : []), ...(Array.isArray(extList) ? extList : [])]) {
+      if (!item || typeof item !== 'object' || typeof item.file !== 'string' || !item.file.trim()) continue;
+      const k = item.file.trim().toLowerCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push(item);
+      if (out.length >= cap) break;
+    }
+    return out;
+  };
+
+  const mergeDecisions = () => {
+    const out = [];
+    const seen = new Set();
+    for (const d of [...sanitizeDecisionsList(incoming.pinnedDecisions, 16), ...sanitizeDecisionsList(existing.pinnedDecisions, 16)]) {
+      const k = normalizeDecisionQuestionKey(d.question);
+      if (!k || seen.has(k)) continue;
+      seen.add(k);
+      out.push(d);
+      if (out.length >= 6) break;
+    }
+    return out;
+  };
+
+  const maxRev = Math.max(getStateRev(existing), getStateRev(incoming));
+  return {
+    version: 1,
+    ...(maxRev > 0 ? { rev: maxRev } : {}),
+    workspaceRoot: incoming.workspaceRoot || existing.workspaceRoot || '',
+    lastConvoId: incoming.lastConvoId || existing.lastConvoId || '',
+    lastDomain: (incoming.lastDomain && incoming.lastDomain !== 'general')
+      ? incoming.lastDomain
+      : (existing.lastDomain || incoming.lastDomain || 'general'),
+    updatedAt: incoming.updatedAt || existing.updatedAt || null,
+    recentGoals: mergeGoals(),
+    touchedFiles: mergeByFile(incoming.touchedFiles, existing.touchedFiles, MAX_FILES),
+    rationales: mergeByFile(incoming.rationales, existing.rationales, 4),
+    pinnedDecisions: mergeDecisions(),
+    anchoredLedger: mergeAnchoredLedger(existing.anchoredLedger, incoming.anchoredLedger),
+  };
+}
+
 function isLiveNonEphemeralWorkspace(wsPath = '') {
   if (!wsPath || typeof wsPath !== 'string') return false;
   if (isEphemeralTestWorkspace(wsPath)) return false;
@@ -309,6 +432,9 @@ function readWorkspaceMirrorFallback(normWs = '') {
 
   if (normWs && mirror.workspaces && typeof mirror.workspaces === 'object' && Object.hasOwn(mirror.workspaces, normWs)) {
     const entry = mirror.workspaces[normWs];
+    if (!entry || typeof entry !== 'object' || isExpiredState(entry)) {
+      return null;
+    }
     if (!queryingEphemeral && isEphemeralTestWorkspace(entry?.workspaceRoot || normWs)) {
       return null;
     }
@@ -316,17 +442,18 @@ function readWorkspaceMirrorFallback(normWs = '') {
   }
   if (normWs) {
     if (mirror.workspaceRoot && normWsPath(mirror.workspaceRoot) === normWs) {
+      if (isExpiredState(mirror)) return null;
       if (!queryingEphemeral && isEphemeralTestWorkspace(mirror.workspaceRoot)) return null;
       return mirror;
     }
     return null;
   }
-  if (isLiveNonEphemeralWorkspace(mirror.workspaceRoot)) {
+  if (isLiveNonEphemeralWorkspace(mirror.workspaceRoot) && !isExpiredState(mirror)) {
     return mirror;
   }
   if (mirror.workspaces && typeof mirror.workspaces === 'object') {
     const realCandidates = Object.values(mirror.workspaces)
-      .filter((w) => w && typeof w === 'object' && isLiveNonEphemeralWorkspace(w.workspaceRoot))
+      .filter((w) => w && typeof w === 'object' && !isExpiredState(w) && isLiveNonEphemeralWorkspace(w.workspaceRoot))
       .sort((a, b) => parseSafeTs(b?.updatedAt) - parseSafeTs(a?.updatedAt));
     if (realCandidates.length > 0) return realCandidates[0];
   }
@@ -349,8 +476,18 @@ function mergeWorkspaceIntoMirrorDoc(cur, normWs = '', cleanEntry = {}, isTempOr
   const incomingTs = parseSafeTs(cleanEntry?.updatedAt);
   const existingEntry = prevMap[wsKey];
   const existingTs = parseSafeTs(existingEntry?.updatedAt);
-  if (!existingEntry || incomingTs >= existingTs) {
+  const incomingRev = getStateRev(cleanEntry);
+  const existingRev = getStateRev(existingEntry);
+  const shouldAcceptIncoming =
+    !existingEntry ||
+    isExpiredState(existingEntry) ||
+    incomingTs > existingTs ||
+    (incomingTs === existingTs && incomingRev > existingRev);
+
+  if (shouldAcceptIncoming) {
     prevMap[wsKey] = cleanEntry;
+  } else if (incomingTs === existingTs && incomingRev === existingRev) {
+    prevMap[wsKey] = mergeSameTickEntries(existingEntry, cleanEntry);
   }
 
   const keys = Object.keys(prevMap);
@@ -366,12 +503,22 @@ function mergeWorkspaceIntoMirrorDoc(cur, normWs = '', cleanEntry = {}, isTempOr
     }
   }
 
+  const winnerEntry = prevMap[wsKey] || cleanEntry;
+  const winnerTs = parseSafeTs(winnerEntry?.updatedAt);
+  const winnerRev = getStateRev(winnerEntry);
+
   if (!isTempOrTestRun) {
     const curTopTs = parseSafeTs(cur?.updatedAt);
+    const curTopRev = getStateRev(cur);
+    const curTopSameWs = Boolean(cur?.workspaceRoot && normWs && normWsPath(cur.workspaceRoot) === normWs);
+    const curTopStrictlyNewer =
+      curTopTs > winnerTs ||
+      (curTopSameWs && curTopTs === winnerTs && curTopRev > winnerRev);
     if (
       cur &&
       cur.workspaceRoot &&
-      curTopTs > incomingTs &&
+      !isExpiredState(cur) &&
+      curTopStrictlyNewer &&
       isLiveNonEphemeralWorkspace(cur.workspaceRoot) &&
       !isSyntheticTestConvoId(cur.lastConvoId)
     ) {
@@ -383,13 +530,13 @@ function mergeWorkspaceIntoMirrorDoc(cur, normWs = '', cleanEntry = {}, isTempOr
       };
     }
     return {
-      ...cleanEntry,
+      ...winnerEntry,
       workspaces: prevMap,
     };
   }
 
   // Never overwrite top-level mirror fields with ephemeral/test entries
-  if (cur && isLiveNonEphemeralWorkspace(cur.workspaceRoot) && !isSyntheticTestConvoId(cur.lastConvoId)) {
+  if (cur && !isExpiredState(cur) && isLiveNonEphemeralWorkspace(cur.workspaceRoot) && !isSyntheticTestConvoId(cur.lastConvoId)) {
     const preservedTop = { ...cur };
     delete preservedTop.workspaces;
     return {
@@ -399,8 +546,8 @@ function mergeWorkspaceIntoMirrorDoc(cur, normWs = '', cleanEntry = {}, isTempOr
   }
 
   const bestReal = Object.values(prevMap)
-    .filter((w) => w && typeof w === 'object' && isLiveNonEphemeralWorkspace(w.workspaceRoot) && !isSyntheticTestConvoId(w.lastConvoId))
-    .sort((a, b) => Date.parse(b?.updatedAt || '') - Date.parse(a?.updatedAt || ''))[0];
+    .filter((w) => w && typeof w === 'object' && !isExpiredState(w) && isLiveNonEphemeralWorkspace(w.workspaceRoot) && !isSyntheticTestConvoId(w.lastConvoId))
+    .sort((a, b) => parseSafeTs(b?.updatedAt) - parseSafeTs(a?.updatedAt))[0];
 
   if (bestReal) {
     return {
@@ -435,6 +582,9 @@ function updateMirrorEntryIsolated(mirrorFile, normWs = '', mutateFn) {
       baseEntry = createInitialState();
     }
     delete baseEntry.workspaces;
+    if (isExpiredState(baseEntry)) {
+      baseEntry = createInitialState();
+    }
 
     const nextRaw = mutateFn(baseEntry);
     const cleanEntry = { ...(nextRaw && typeof nextRaw === 'object' ? nextRaw : baseEntry) };
@@ -452,18 +602,31 @@ function updateMirrorEntryIsolated(mirrorFile, normWs = '', mutateFn) {
   return resultEntry;
 }
 
-function syncWorkspaceToMirror(normWs = '', updatedState = {}) {
-  const cleanEntry = { ...updatedState };
-  delete cleanEntry.workspaces;
-  const isTempOrTestRun =
-    isEphemeralTestWorkspace(normWs) ||
-    isEphemeralTestWorkspace(cleanEntry.workspaceRoot || '') ||
-    isSyntheticTestConvoId(cleanEntry.lastConvoId) ||
-    Boolean(process.env.NODE_TEST_CONTEXT && isEphemeralTestWorkspace(normWs));
+function syncWorkspaceToMirror(normWs = '', updatedState = {}, primaryPath = '') {
+  const mirrorFile = getMirrorFile();
+  updateJsonAtomicSync(mirrorFile, createInitialState, (cur) => {
+    let cleanEntry = updatedState && typeof updatedState === 'object' ? { ...updatedState } : createInitialState();
+    if (primaryPath && primaryPath !== mirrorFile && existsSync(primaryPath)) {
+      const latestPrimary = safeReadJsonSync(primaryPath, null, { selfHeal: false });
+      if (latestPrimary && typeof latestPrimary === 'object' && !isExpiredState(latestPrimary)) {
+        const latestTs = parseSafeTs(latestPrimary.updatedAt);
+        const candTs = parseSafeTs(cleanEntry.updatedAt);
+        const latestRev = getStateRev(latestPrimary);
+        const candRev = getStateRev(cleanEntry);
+        if (latestTs > candTs || (latestTs === candTs && latestRev >= candRev)) {
+          cleanEntry = { ...latestPrimary };
+        }
+      }
+    }
+    delete cleanEntry.workspaces;
+    const isTempOrTestRun =
+      isEphemeralTestWorkspace(normWs) ||
+      isEphemeralTestWorkspace(cleanEntry.workspaceRoot || '') ||
+      isSyntheticTestConvoId(cleanEntry.lastConvoId) ||
+      Boolean(process.env.NODE_TEST_CONTEXT && isEphemeralTestWorkspace(normWs));
 
-  updateJsonAtomicSync(getMirrorFile(), createInitialState, (cur) => (
-    mergeWorkspaceIntoMirrorDoc(cur, normWs, cleanEntry, isTempOrTestRun)
-  ));
+    return mergeWorkspaceIntoMirrorDoc(cur, normWs, cleanEntry, isTempOrTestRun);
+  });
 }
 
 /**
@@ -516,7 +679,7 @@ export function recordHandoffGoal(opts = {}) {
   ensureCacheDir();
 
   const updater = (current) => {
-    let state = current && typeof current === 'object' ? current : createInitialState();
+    let state = (current && typeof current === 'object' && !isExpiredState(current)) ? current : createInitialState();
     if ((!state.recentGoals || state.recentGoals.length === 0) && primaryPath !== mirrorFile) {
       const mirror = readWorkspaceMirrorFallback(normWs);
       if (mirror) {
@@ -536,6 +699,7 @@ export function recordHandoffGoal(opts = {}) {
     const now = new Date().toISOString();
     return {
       version: 1,
+      rev: getStateRev(state) + 1,
       workspaceRoot: normWs || state.workspaceRoot || '',
       lastConvoId: conversationId || state.lastConvoId || '',
       lastDomain: domain || state.lastDomain || 'general',
@@ -553,7 +717,7 @@ export function recordHandoffGoal(opts = {}) {
   }
 
   const updatedState = updateJsonAtomicSync(primaryPath, createInitialState, updater);
-  syncWorkspaceToMirror(normWs, updatedState);
+  syncWorkspaceToMirror(normWs, updatedState, primaryPath);
 
   return updatedState;
 }
@@ -610,7 +774,7 @@ export function recordHandoffAction(rawOpts = {}) {
   ensureCacheDir();
 
   const updater = (current) => {
-    let state = current && typeof current === 'object' ? current : createInitialState();
+    let state = (current && typeof current === 'object' && !isExpiredState(current)) ? current : createInitialState();
     if ((!state.touchedFiles || state.touchedFiles.length === 0) && primaryPath !== mirrorFile) {
       const mirror = readWorkspaceMirrorFallback(normWs);
       if (mirror) {
@@ -660,6 +824,7 @@ export function recordHandoffAction(rawOpts = {}) {
 
     return {
       version: 1,
+      rev: getStateRev(state) + 1,
       workspaceRoot: normWs || state.workspaceRoot || '',
       lastConvoId: conversationId || state.lastConvoId || '',
       lastDomain: state.lastDomain || 'general',
@@ -677,7 +842,7 @@ export function recordHandoffAction(rawOpts = {}) {
   }
 
   const updatedState = updateJsonAtomicSync(primaryPath, createInitialState, updater);
-  syncWorkspaceToMirror(normWs, updatedState);
+  syncWorkspaceToMirror(normWs, updatedState, primaryPath);
 
   return updatedState;
 }
@@ -687,25 +852,30 @@ export function recordHandoffAction(rawOpts = {}) {
  *
  * @param {object} params
  * @param {string} [params.workspaceRoot=''] Workspace root directory
+ * @param {string} [params.conversationId=''] Conversation ID
  * @param {string} [params.filePath=''] Target file path or topic
  * @param {string} [params.rationale=''] Why this approach was chosen
  * @param {string} [params.rejectedApproach=''] Why previous approach was rejected
+ * @param {boolean} [params.rationaleOnly=true] When true, records rationale without fabricating an edit_file touchedFiles entry
  * @returns {object|undefined}
  */
 export function recordHandoffRationale(rawOpts = {}) {
   const {
     workspaceRoot = '',
+    conversationId = '',
     filePath = '',
     rationale = '',
-    rejectedApproach = ''
+    rejectedApproach = '',
+    rationaleOnly = true
   } = (rawOpts && typeof rawOpts === 'object' ? rawOpts : {});
   const targetPath = filePath || 'architecture';
   return recordHandoffAction({
     workspaceRoot,
+    conversationId,
     filePath: targetPath,
     rationale,
     rejectedApproach,
-    rationaleOnly: !filePath
+    rationaleOnly: rationaleOnly !== false
   });
 }
 
@@ -728,8 +898,14 @@ export function recordUserDecision(rawOpts = {}) {
     answer = '',
     category = 'general'
   } = (rawOpts && typeof rawOpts === 'object' ? rawOpts : {});
-  const cleanQ = redactSecretsInText(typeof question === 'string' ? question.trim() : '');
-  const cleanA = redactSecretsInText(typeof answer === 'string' ? answer.trim() : '');
+  const cleanQ = redactSecretsInText(typeof question === 'string' ? question : '')
+    .replace(/\r?\n/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const cleanA = redactSecretsInText(typeof answer === 'string' ? answer : '')
+    .replace(/\r?\n/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!cleanQ || !cleanA) return undefined;
 
   const cleanCat = typeof category === 'string' && category.trim() ? category.trim() : 'general';
@@ -750,22 +926,22 @@ export function recordUserDecision(rawOpts = {}) {
     ts: now
   };
 
-  const normQ = cleanQ.toLowerCase();
+  const normQ = normalizeDecisionQuestionKey(decisionItem.question);
   const primaryPath = getStoragePath(workspaceRoot);
   const mirrorFile = getMirrorFile();
   const normWs = normWsPath(workspaceRoot);
   ensureCacheDir();
 
   const updater = (current) => {
-    let state = current && typeof current === 'object' ? current : createInitialState();
+    let state = (current && typeof current === 'object' && !isExpiredState(current)) ? current : createInitialState();
     if ((!state.pinnedDecisions || state.pinnedDecisions.length === 0) && primaryPath !== mirrorFile) {
       const mirror = readWorkspaceMirrorFallback(normWs);
       if (mirror) {
         state = hydrateStateFromMirror(state, mirror);
       }
     }
-    let decisions = Array.isArray(state.pinnedDecisions) ? state.pinnedDecisions : [];
-    decisions = decisions.filter((d) => d && String(d.question || '').trim().toLowerCase() !== normQ);
+    let decisions = sanitizeDecisionsList(state.pinnedDecisions, 64);
+    decisions = decisions.filter((d) => normalizeDecisionQuestionKey(d.question) !== normQ);
     decisions.unshift(decisionItem);
     if (decisions.length > 6) {
       decisions = decisions.slice(0, 6);
@@ -773,6 +949,7 @@ export function recordUserDecision(rawOpts = {}) {
 
     return {
       version: 1,
+      rev: getStateRev(state) + 1,
       workspaceRoot: normWs || state.workspaceRoot || '',
       lastConvoId: conversationId || state.lastConvoId || '',
       lastDomain: state.lastDomain || 'general',
@@ -789,25 +966,32 @@ export function recordUserDecision(rawOpts = {}) {
     ? updateMirrorEntryIsolated(mirrorFile, normWs, updater)
     : (() => {
         const next = updateJsonAtomicSync(primaryPath, createInitialState, updater);
-        syncWorkspaceToMirror(normWs, next);
+        syncWorkspaceToMirror(normWs, next, primaryPath);
         return next;
       })();
 
   // Also store in project-passport.json (decisions array so decisions persist across sessions)
   try {
+    const targetDir = resolveValidWorkspaceDir(workspaceRoot) || (!workspaceRoot ? process.cwd() : '');
+    const normTargetWs = normWsPath(targetDir);
     const passportPath = getPassportPath(workspaceRoot);
+    const isFallback = isFallbackPassportPath(passportPath);
     const seedPassport = getOrBuildProjectPassport(workspaceRoot);
     updateJsonAtomicSync(
       passportPath,
-      () => seedPassport || { version: 1, decisions: [], updatedAt: now },
+      () => seedPassport || { version: 1, workspaceRoot: normTargetWs, decisions: [], updatedAt: now },
       (curRaw) => {
-        const passport = (curRaw && typeof curRaw === 'object') ? { ...curRaw } : { ...(seedPassport || { version: 1 }) };
-        let passportDecisions = Array.isArray(passport.decisions) ? [...passport.decisions] : [];
-        passportDecisions = passportDecisions.filter((d) => d && String(d.question || '').trim().toLowerCase() !== normQ);
+        const validCur = isMatchingPassportWorkspace(curRaw, normTargetWs, isFallback) ? curRaw : null;
+        const passport = validCur
+          ? { ...validCur }
+          : { ...(seedPassport || { version: 1 }) };
+        let passportDecisions = sanitizeDecisionsList(passport.decisions, 64);
+        passportDecisions = passportDecisions.filter((d) => normalizeDecisionQuestionKey(d.question) !== normQ);
         passportDecisions.unshift(decisionItem);
         if (passportDecisions.length > 6) {
           passportDecisions = passportDecisions.slice(0, 6);
         }
+        passport.workspaceRoot = normTargetWs;
         passport.decisions = passportDecisions;
         passport.updatedAt = now;
         return passport;
@@ -875,7 +1059,7 @@ export function recordAnchoredLedger(rawOpts = {}) {
   ensureCacheDir();
 
   const updater = (current) => {
-    let state = current && typeof current === 'object' ? current : createInitialState();
+    let state = (current && typeof current === 'object' && !isExpiredState(current)) ? current : createInitialState();
     if (!hasAnchoredLedgerContent(state.anchoredLedger) && primaryPath !== mirrorFile) {
       const mirror = readWorkspaceMirrorFallback(normWs);
       if (mirror) {
@@ -886,6 +1070,7 @@ export function recordAnchoredLedger(rawOpts = {}) {
     const now = new Date().toISOString();
     return {
       version: 1,
+      rev: getStateRev(state) + 1,
       workspaceRoot: normWs || state.workspaceRoot || '',
       lastConvoId: conversationId || state.lastConvoId || '',
       lastDomain: state.lastDomain || 'general',
@@ -903,7 +1088,7 @@ export function recordAnchoredLedger(rawOpts = {}) {
   }
 
   const updatedState = updateJsonAtomicSync(primaryPath, createInitialState, updater);
-  syncWorkspaceToMirror(normWs, updatedState);
+  syncWorkspaceToMirror(normWs, updatedState, primaryPath);
   return updatedState;
 }
 
@@ -941,6 +1126,10 @@ export function getSessionHandoff(workspaceRoot = '', { createDir = false } = {}
     state = readWorkspaceMirrorFallback(normWs) || createInitialState();
   }
 
+  if (isExpiredState(state)) {
+    state = createInitialState();
+  }
+
   const hasContent = state && (
     (Array.isArray(state.recentGoals) && state.recentGoals.length > 0) ||
     (Array.isArray(state.touchedFiles) && state.touchedFiles.length > 0) ||
@@ -971,11 +1160,8 @@ export function getSessionHandoff(workspaceRoot = '', { createDir = false } = {}
     return createInitialState();
   }
 
-  if (state?.updatedAt) {
-    const age = Date.now() - new Date(state.updatedAt).getTime();
-    if (age > TTL_MS) {
-      return createInitialState();
-    }
+  if (isExpiredState(state)) {
+    return createInitialState();
   }
 
   const syntheticConvo = !isEphemeral && isSyntheticTestConvoId(state?.lastConvoId);
@@ -1005,9 +1191,44 @@ export function getSessionHandoff(workspaceRoot = '', { createDir = false } = {}
   };
 }
 
+function getPassportsCacheDir() {
+  return join(getCacheDir(), 'passports');
+}
+
+function isFallbackPassportPath(passportPath = '') {
+  if (!passportPath || typeof passportPath !== 'string') return false;
+  const normPath = normWsPath(passportPath);
+  const normDir = normWsPath(getPassportsCacheDir());
+  return Boolean(normDir && (normPath === normDir || normPath.startsWith(`${normDir}/`)));
+}
+
+function getFallbackPassportPath(targetWs = '', { createDir = true } = {}) {
+  const passportsDir = getPassportsCacheDir();
+  if (createDir) {
+    ensureCacheDir();
+    if (!existsSync(passportsDir)) {
+      mkdirSync(passportsDir, { recursive: true });
+    }
+  }
+  const key = normWsPath(targetWs || process.cwd()) || 'default';
+  const hash = createHash('sha1').update(key).digest('hex').slice(0, 16);
+  return join(passportsDir, `${hash}.json`);
+}
+
+function isMatchingPassportWorkspace(doc, normTargetWs = '', isFallbackPath = false) {
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return false;
+  const savedWs = typeof doc.workspaceRoot === 'string' && doc.workspaceRoot.trim()
+    ? normWsPath(doc.workspaceRoot)
+    : '';
+  if (savedWs) {
+    return Boolean(normTargetWs && savedWs === normTargetWs);
+  }
+  return !isFallbackPath;
+}
+
 /**
  * Determines target persistence path for project passport.
- * Path: <workspaceRoot>/.agents/project-passport.json (fallback .cache/project-passport.json).
+ * Path: <workspaceRoot>/.agents/project-passport.json (fallback .cache/passports/<sha1>.json).
  * @param {string} [workspaceRoot='']
  * @returns {string}
  */
@@ -1023,13 +1244,18 @@ function getPassportPath(workspaceRoot = '', { createDir = true } = {}) {
       } else {
         if (createDir) {
           mkdirSync(agentsDir, { recursive: true });
+          return join(agentsDir, 'project-passport.json');
         }
-        return join(agentsDir, 'project-passport.json');
+        const localPassport = join(agentsDir, 'project-passport.json');
+        const fallbackPassport = getFallbackPassportPath(validWs, { createDir: false });
+        if (existsSync(fallbackPassport)) {
+          return fallbackPassport;
+        }
+        return localPassport;
       }
     } catch {}
   }
-  if (createDir) ensureCacheDir();
-  return join(getCacheDir(), 'project-passport.json');
+  return getFallbackPassportPath(validWs || process.cwd(), { createDir });
 }
 
 /**
@@ -1053,9 +1279,9 @@ function detectProjectPassport(targetDir) {
   if (existsSync(pluginPath)) {
     detected = true;
     try {
-      const raw = readFileSync(pluginPath, 'utf8');
+      const raw = readFileSync(pluginPath, 'utf8').replace(/^\uFEFF/, '');
       const parsed = JSON.parse(raw);
-      name = parsed.name || basename(targetDir);
+      name = (typeof parsed?.name === 'string' && parsed.name.trim()) ? parsed.name.trim() : basename(targetDir);
       stack = 'Node.js ESM / Antigravity Plugin';
     } catch {
       name = basename(targetDir);
@@ -1075,10 +1301,14 @@ function detectProjectPassport(targetDir) {
   } else if (existsSync(pkgPath)) {
     detected = true;
     try {
-      const parsed = JSON.parse(readFileSync(pkgPath, 'utf8'));
-      name = parsed.name || basename(targetDir);
-      const isEsm = parsed.type === 'module';
-      const deps = { ...(parsed.dependencies || {}), ...(parsed.devDependencies || {}) };
+      const raw = readFileSync(pkgPath, 'utf8').replace(/^\uFEFF/, '');
+      const parsed = JSON.parse(raw);
+      name = (typeof parsed?.name === 'string' && parsed.name.trim()) ? parsed.name.trim() : basename(targetDir);
+      const isEsm = parsed?.type === 'module';
+      const deps = {
+        ...(parsed?.dependencies && typeof parsed.dependencies === 'object' ? parsed.dependencies : {}),
+        ...(parsed?.devDependencies && typeof parsed.devDependencies === 'object' ? parsed.devDependencies : {})
+      };
       if (deps.next || deps.react) {
         stack = isEsm ? 'Next.js / React (ESM)' : 'Next.js / React';
       } else if (deps.vue) {
@@ -1086,11 +1316,22 @@ function detectProjectPassport(targetDir) {
       } else {
         stack = isEsm ? 'Node.js ESM' : 'Node.js CommonJS';
       }
-      if (parsed.main && existsSync(join(targetDir, parsed.main))) entrypoints.push(parsed.main);
-      if (parsed.module && existsSync(join(targetDir, parsed.module))) entrypoints.push(parsed.module);
-      if (parsed.bin) {
-        if (typeof parsed.bin === 'string') entrypoints.push(parsed.bin);
-        else if (typeof parsed.bin === 'object') entrypoints.push(...Object.values(parsed.bin).slice(0, 2));
+      if (typeof parsed?.main === 'string' && parsed.main.trim() && existsSync(join(targetDir, parsed.main.trim()))) {
+        entrypoints.push(parsed.main.trim());
+      }
+      if (typeof parsed?.module === 'string' && parsed.module.trim() && existsSync(join(targetDir, parsed.module.trim()))) {
+        entrypoints.push(parsed.module.trim());
+      }
+      if (parsed?.bin) {
+        if (typeof parsed.bin === 'string' && parsed.bin.trim()) {
+          entrypoints.push(parsed.bin.trim());
+        } else if (typeof parsed.bin === 'object' && !Array.isArray(parsed.bin)) {
+          const validBins = Object.values(parsed.bin)
+            .filter((v) => typeof v === 'string' && v.trim())
+            .map((v) => v.trim())
+            .slice(0, 2);
+          entrypoints.push(...validBins);
+        }
       }
     } catch {
       name = basename(targetDir);
@@ -1118,8 +1359,8 @@ function detectProjectPassport(targetDir) {
     detected,
     name,
     stack,
-    entrypoints: entrypoints.slice(0, 5),
-    invariants: invariants.slice(0, 5)
+    entrypoints: sanitizeStringList(entrypoints, 5),
+    invariants: sanitizeStringList(invariants, 5)
   };
 }
 
@@ -1129,7 +1370,8 @@ function detectProjectPassport(targetDir) {
  * @returns {{ version: number, name: string, stack: string, entrypoints: string[], invariants: string[], updatedAt: string|null }}
  */
 export function getOrBuildProjectPassport(workspaceRoot = '', { createDir = true } = {}) {
-  if (workspaceRoot && !resolveValidWorkspaceDir(workspaceRoot)) {
+  const validWs = resolveValidWorkspaceDir(workspaceRoot);
+  if (workspaceRoot && !validWs) {
     return {
       version: 1,
       name: '',
@@ -1140,37 +1382,40 @@ export function getOrBuildProjectPassport(workspaceRoot = '', { createDir = true
       updatedAt: new Date().toISOString()
     };
   }
-  const validWs = resolveValidWorkspaceDir(workspaceRoot);
   const targetDir = validWs || (!workspaceRoot ? process.cwd() : '');
+  const normTargetWs = normWsPath(targetDir);
   const isRealWsInTest = Boolean(targetDir && !isEphemeralTestWorkspace(targetDir) && process.env.NODE_TEST_CONTEXT);
   const effectiveCreateDir = Boolean(createDir) && !isRealWsInTest;
 
   const passportPath = getPassportPath(workspaceRoot, { createDir: effectiveCreateDir });
-  const existing = safeReadJsonSync(passportPath, null, { selfHeal: false });
-  if (existing && existing.stack) {
-    if (!Array.isArray(existing.decisions)) {
-      existing.decisions = [];
-    }
-    return existing;
+  const isFallback = isFallbackPassportPath(passportPath);
+  const rawExisting = safeReadJsonSync(passportPath, null, { selfHeal: false });
+  const existing = isMatchingPassportWorkspace(rawExisting, normTargetWs, isFallback) ? rawExisting : null;
+  if (existing && typeof existing.stack === 'string' && existing.stack.trim()) {
+    return {
+      ...existing,
+      workspaceRoot: normTargetWs || existing.workspaceRoot || '',
+      entrypoints: sanitizeStringList(existing.entrypoints, 5),
+      invariants: sanitizeStringList(existing.invariants, 5),
+      decisions: sanitizeDecisionsList(existing.decisions, 6)
+    };
   }
 
-  const existingEntrypoints = Array.isArray(existing?.entrypoints) ? existing.entrypoints.filter(Boolean) : [];
-  const existingInvariants = Array.isArray(existing?.invariants) ? existing.invariants.filter(Boolean) : [];
-  const existingDecisions = Array.isArray(existing?.decisions) ? existing.decisions : [];
+  const existingEntrypoints = sanitizeStringList(existing?.entrypoints, 5);
+  const existingInvariants = sanitizeStringList(existing?.invariants, 5);
+  const existingDecisions = sanitizeDecisionsList(existing?.decisions, 6);
 
-  const mergePassportList = (savedList, detectedList) => {
-    const saved = Array.isArray(savedList) ? savedList.filter(Boolean) : [];
-    const detected = Array.isArray(detectedList) ? detectedList.filter(Boolean) : [];
-    return Array.from(new Set([...saved, ...detected])).slice(0, 5);
-  };
+  const mergePassportList = (savedList, detectedList) =>
+    sanitizeStringList([...sanitizeStringList(savedList, 5), ...sanitizeStringList(detectedList, 5)], 5);
 
   if (!targetDir) {
     return {
       version: existing?.version || 1,
-      name: existing?.name || '',
-      stack: existing?.stack || '',
-      entrypoints: existingEntrypoints.slice(0, 5),
-      invariants: existingInvariants.slice(0, 5),
+      workspaceRoot: normTargetWs,
+      name: typeof existing?.name === 'string' ? existing.name : '',
+      stack: typeof existing?.stack === 'string' ? existing.stack : '',
+      entrypoints: existingEntrypoints,
+      invariants: existingInvariants,
       decisions: existingDecisions,
       updatedAt: existing?.updatedAt || new Date().toISOString()
     };
@@ -1180,10 +1425,11 @@ export function getOrBuildProjectPassport(workspaceRoot = '', { createDir = true
   if (!detection.detected) {
     return {
       version: existing?.version || 1,
-      name: existing?.name || '',
-      stack: existing?.stack || '',
-      entrypoints: existingEntrypoints.slice(0, 5),
-      invariants: existingInvariants.slice(0, 5),
+      workspaceRoot: normTargetWs,
+      name: typeof existing?.name === 'string' ? existing.name : '',
+      stack: typeof existing?.stack === 'string' ? existing.stack : '',
+      entrypoints: existingEntrypoints,
+      invariants: existingInvariants,
       decisions: existingDecisions,
       updatedAt: existing?.updatedAt || new Date().toISOString()
     };
@@ -1192,7 +1438,8 @@ export function getOrBuildProjectPassport(workspaceRoot = '', { createDir = true
   if (!effectiveCreateDir) {
     return {
       version: existing?.version || 1,
-      name: detection.name || existing?.name || basename(targetDir),
+      workspaceRoot: normTargetWs,
+      name: detection.name || (typeof existing?.name === 'string' ? existing.name : '') || basename(targetDir),
       stack: detection.stack || '',
       entrypoints: mergePassportList(existingEntrypoints, detection.entrypoints),
       invariants: mergePassportList(existingInvariants, detection.invariants),
@@ -1202,18 +1449,25 @@ export function getOrBuildProjectPassport(workspaceRoot = '', { createDir = true
   }
 
   ensureCacheDir();
-  return updateJsonAtomicSync(passportPath, () => null, (cur) => {
-    if (cur && cur.stack) {
-      if (!Array.isArray(cur.decisions)) cur.decisions = [];
-      return cur;
+  return updateJsonAtomicSync(passportPath, () => null, (curRaw) => {
+    const cur = isMatchingPassportWorkspace(curRaw, normTargetWs, isFallback) ? curRaw : null;
+    if (cur && typeof cur.stack === 'string' && cur.stack.trim()) {
+      return {
+        ...cur,
+        workspaceRoot: normTargetWs || cur.workspaceRoot || '',
+        entrypoints: sanitizeStringList(cur.entrypoints, 5),
+        invariants: sanitizeStringList(cur.invariants, 5),
+        decisions: sanitizeDecisionsList(cur.decisions, 6)
+      };
     }
     return {
       version: cur?.version || 1,
-      name: detection.name || cur?.name || basename(targetDir),
+      workspaceRoot: normTargetWs,
+      name: detection.name || (typeof cur?.name === 'string' ? cur.name : '') || basename(targetDir),
       stack: detection.stack || '',
       entrypoints: mergePassportList(cur?.entrypoints, detection.entrypoints),
       invariants: mergePassportList(cur?.invariants, detection.invariants),
-      decisions: Array.isArray(cur?.decisions) ? cur.decisions : [],
+      decisions: sanitizeDecisionsList(cur?.decisions, 6),
       updatedAt: new Date().toISOString()
     };
   });
@@ -1227,7 +1481,8 @@ export function getOrBuildProjectPassport(workspaceRoot = '', { createDir = true
 export function updateProjectPassport(rawOpts = {}) {
   const { workspaceRoot = '', stack = '', entrypoints = [], invariants = [] } =
     rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
-  if (workspaceRoot && !resolveValidWorkspaceDir(workspaceRoot)) {
+  const validWs = resolveValidWorkspaceDir(workspaceRoot);
+  if (workspaceRoot && !validWs) {
     return {
       version: 1,
       name: '',
@@ -1238,18 +1493,25 @@ export function updateProjectPassport(rawOpts = {}) {
       updatedAt: new Date().toISOString()
     };
   }
-  const targetDir = workspaceRoot || process.cwd();
+  const targetDir = validWs || (!workspaceRoot ? process.cwd() : '');
+  const normTargetWs = normWsPath(targetDir);
   if (!isEphemeralTestWorkspace(targetDir) && Boolean(process.env.NODE_TEST_CONTEXT)) {
     return getOrBuildProjectPassport(workspaceRoot);
   }
   const passportPath = getPassportPath(workspaceRoot);
-  const preRead = safeReadJsonSync(passportPath, null);
-  const fallbackDetect = (!preRead || !preRead.stack) ? detectProjectPassport(targetDir) : null;
+  const isFallback = isFallbackPassportPath(passportPath);
+  const rawPreRead = safeReadJsonSync(passportPath, null, { selfHeal: false });
+  const preRead = isMatchingPassportWorkspace(rawPreRead, normTargetWs, isFallback) ? rawPreRead : null;
+  const fallbackDetect = (!preRead || typeof preRead.stack !== 'string' || !preRead.stack.trim())
+    ? detectProjectPassport(targetDir)
+    : null;
 
   ensureCacheDir();
   return updateJsonAtomicSync(passportPath, () => null, (curRaw) => {
-    const current = (curRaw && typeof curRaw === 'object') ? curRaw : {
+    const validCur = isMatchingPassportWorkspace(curRaw, normTargetWs, isFallback) ? curRaw : null;
+    const current = validCur || {
       version: 1,
+      workspaceRoot: normTargetWs,
       name: fallbackDetect?.name || (fallbackDetect?.detected ? basename(targetDir) : ''),
       stack: fallbackDetect?.stack || '',
       entrypoints: fallbackDetect?.entrypoints || [],
@@ -1257,24 +1519,27 @@ export function updateProjectPassport(rawOpts = {}) {
       decisions: []
     };
 
-    const curEntrypoints = Array.isArray(current.entrypoints) ? current.entrypoints : [];
-    const curInvariants = Array.isArray(current.invariants) ? current.invariants : [];
+    const curEntrypoints = sanitizeStringList(current.entrypoints, 5);
+    const curInvariants = sanitizeStringList(current.invariants, 5);
+    const incomingEntrypoints = sanitizeStringList(entrypoints, 5);
+    const incomingInvariants = sanitizeStringList(invariants, 5);
 
-    const mergedEntrypoints = Array.isArray(entrypoints) && entrypoints.length > 0
-      ? Array.from(new Set([...curEntrypoints, ...entrypoints])).slice(0, 5)
-      : curEntrypoints.slice(0, 5);
+    const mergedEntrypoints = incomingEntrypoints.length > 0
+      ? sanitizeStringList([...curEntrypoints, ...incomingEntrypoints], 5)
+      : curEntrypoints;
 
-    const mergedInvariants = Array.isArray(invariants) && invariants.length > 0
-      ? Array.from(new Set([...curInvariants, ...invariants])).slice(0, 5)
-      : curInvariants.slice(0, 5);
+    const mergedInvariants = incomingInvariants.length > 0
+      ? sanitizeStringList([...curInvariants, ...incomingInvariants], 5)
+      : curInvariants;
 
     return {
       version: current.version || 1,
-      name: current.name || '',
-      stack: stack ? String(stack).trim() : (current.stack || ''),
+      workspaceRoot: normTargetWs,
+      name: typeof current.name === 'string' ? current.name : '',
+      stack: typeof stack === 'string' && stack.trim() ? stack.trim() : (typeof current.stack === 'string' ? current.stack : ''),
       entrypoints: mergedEntrypoints,
       invariants: mergedInvariants,
-      decisions: Array.isArray(current.decisions) ? current.decisions : [],
+      decisions: sanitizeDecisionsList(current.decisions, 6),
       updatedAt: new Date().toISOString()
     };
   });
@@ -1326,7 +1591,7 @@ export function formatHandoffForSessionStart(workspaceRoot = '', currentConversa
     const validWs = resolveValidWorkspaceDir(workspaceRoot);
     if (!validWs) return '';
     const wsHandoffPath = join(validWs, '.agents', 'session-handoff.json');
-    const wsPassportPath = join(validWs, '.agents', 'project-passport.json');
+    const wsPassportPath = getPassportPath(validWs, { createDir: false });
     const wsHasLocalState = existsSync(wsHandoffPath) || existsSync(wsPassportPath);
     const detection = detectProjectPassport(validWs);
     let hasMirrorEntry = false;
@@ -1355,13 +1620,23 @@ export function formatHandoffForSessionStart(workspaceRoot = '', currentConversa
   const dynamicExpired = Boolean(updatedAtMs > 0 && (Date.now() - updatedAtMs) > dynamicTtlMs);
 
   const goals = !dynamicExpired && Array.isArray(state?.recentGoals)
-    ? state.recentGoals.filter((g) => !isInternalAutonomousText(g))
+    ? state.recentGoals.filter((g) => typeof g === 'string' && g.trim() && !isInternalAutonomousText(g))
     : [];
-  const files = !dynamicExpired && Array.isArray(state?.touchedFiles) ? state.touchedFiles : [];
-  const rationales = !dynamicExpired && Array.isArray(state?.rationales) ? state.rationales : [];
-  const decisions = !dynamicExpired && Array.isArray(state?.pinnedDecisions) && state.pinnedDecisions.length > 0
-    ? state.pinnedDecisions
-    : (Array.isArray(passport?.decisions) ? passport.decisions : []);
+  const files = !dynamicExpired && Array.isArray(state?.touchedFiles)
+    ? state.touchedFiles.filter((f) => f && typeof f === 'object' && typeof f.file === 'string' && f.file.trim())
+    : [];
+  const rationales = !dynamicExpired && Array.isArray(state?.rationales)
+    ? state.rationales.filter((r) =>
+        r && typeof r === 'object' && (
+          (typeof r.file === 'string' && r.file.trim()) ||
+          (typeof r.rationale === 'string' && r.rationale.trim()) ||
+          (typeof r.rejected === 'string' && r.rejected.trim())
+        )
+      )
+    : [];
+  const stateDecisions = !dynamicExpired ? sanitizeDecisionsList(state?.pinnedDecisions, 6) : [];
+  const passportDecisions = sanitizeDecisionsList(passport?.decisions, 6);
+  const decisions = stateDecisions.length > 0 ? stateDecisions : passportDecisions;
   const ledger = !dynamicExpired ? normalizeAnchoredLedger(state?.anchoredLedger) : createEmptyAnchoredLedger();
 
   const hasDynamicHandoffState = (
@@ -1371,7 +1646,9 @@ export function formatHandoffForSessionStart(workspaceRoot = '', currentConversa
     hasAnchoredLedgerContent(ledger)
   );
   const hasHandoffState = hasDynamicHandoffState || decisions.length > 0;
-  const hasPassport = Boolean(passport && (passport.stack || (Array.isArray(passport.invariants) && passport.invariants.length > 0)));
+  const passportInvariants = sanitizeStringList(passport?.invariants, 5);
+  const passportStack = typeof passport?.stack === 'string' ? passport.stack.trim() : '';
+  const hasPassport = Boolean(passport && (passportStack || passportInvariants.length > 0));
 
   if (!hasHandoffState && !hasPassport) {
     return '';
@@ -1388,7 +1665,14 @@ export function formatHandoffForSessionStart(workspaceRoot = '', currentConversa
   }
 
   if (hasPassport) {
-    lines.push(`- Project Passport: ${passport.stack}${passport.entrypoints?.length ? ' | Entry: ' + passport.entrypoints.slice(0, 2).map((p) => normalizeDisplayPath(p, workspaceRoot)).join(', ') : ''}${passport.invariants?.length ? ' | Invariants: ' + passport.invariants.slice(0, 2).join('; ') : ''}`);
+    const epList = Array.isArray(passport.entrypoints)
+      ? passport.entrypoints
+          .map((p) => normalizeDisplayPath(p, workspaceRoot))
+          .filter(Boolean)
+          .slice(0, 2)
+      : [];
+    const invList = passportInvariants.slice(0, 2);
+    lines.push(`- Project Passport: ${passportStack}${epList.length ? ' | Entry: ' + epList.join(', ') : ''}${invList.length ? ' | Invariants: ' + invList.join('; ') : ''}`);
   }
 
   if (goals.length > 0) {
@@ -1409,18 +1693,25 @@ export function formatHandoffForSessionStart(workspaceRoot = '', currentConversa
   if (files.length > 0) {
     const filesPreview = files
       .slice(0, 4)
-      .map((f) => `\`${normalizeDisplayPath(f.file, workspaceRoot)}\` (${f.ok ? 'OK' : 'ERR'})`)
+      .map((f) => {
+        const display = normalizeDisplayPath(f.file, workspaceRoot);
+        return display ? `\`${display}\` (${f.ok ? 'OK' : 'ERR'})` : '';
+      })
+      .filter(Boolean)
       .join(', ');
-    lines.push(`- Touched files: ${filesPreview}`);
+    if (filesPreview) {
+      lines.push(`- Touched files: ${filesPreview}`);
+    }
   }
 
   if (rationales.length > 0) {
     const ratPreview = rationales
       .slice(0, 2)
       .map((r) => {
-        const filePart = r.file ? `\`${normalizeDisplayPath(r.file, workspaceRoot)}\`: ` : '';
-        const rationalePart = r.rationale ? truncateCleanly(r.rationale, 80) : '';
-        const rejectedPart = r.rejected ? ` [avoid: ${truncateCleanly(r.rejected, 60)}]` : '';
+        const displayFile = typeof r.file === 'string' ? normalizeDisplayPath(r.file, workspaceRoot) : '';
+        const filePart = displayFile ? `\`${displayFile}\`: ` : '';
+        const rationalePart = typeof r.rationale === 'string' && r.rationale ? truncateCleanly(r.rationale, 80) : '';
+        const rejectedPart = typeof r.rejected === 'string' && r.rejected ? ` [avoid: ${truncateCleanly(r.rejected, 60)}]` : '';
         return `${filePart}${rationalePart}${rejectedPart}`.trim();
       })
       .filter(Boolean)
@@ -1488,12 +1779,18 @@ export function formatPostCompactionLedger(workspaceRoot = '', options = {}) {
 
   const stateGoals = Array.isArray(state?.recentGoals) ? state.recentGoals : [];
   const mergedGoals = sanitizeLedgerList([...stateGoals, ...(Array.isArray(digestGoals) ? digestGoals : [])], 2, 120);
-  const decisions = Array.isArray(state?.pinnedDecisions) && state.pinnedDecisions.length > 0
-    ? state.pinnedDecisions
-    : (Array.isArray(passport?.decisions) ? passport.decisions : []);
-  const rationales = Array.isArray(state?.rationales) ? state.rationales : [];
+  const stateDecisions = sanitizeDecisionsList(state?.pinnedDecisions, 6);
+  const passportDecisions = sanitizeDecisionsList(passport?.decisions, 6);
+  const decisions = stateDecisions.length > 0 ? stateDecisions : passportDecisions;
+  const rationales = Array.isArray(state?.rationales)
+    ? state.rationales.filter((r) => r && typeof r === 'object')
+    : [];
   const rationaleRejected = rationales
-    .map((r) => (r?.rejected ? `${r.file ? `${normalizeDisplayPath(r.file, workspaceRoot)}: ` : ''}${r.rejected}` : ''))
+    .map((r) => {
+      if (typeof r.rejected !== 'string' || !r.rejected.trim()) return '';
+      const displayFile = typeof r.file === 'string' ? normalizeDisplayPath(r.file, workspaceRoot) : '';
+      return `${displayFile ? `${displayFile}: ` : ''}${r.rejected}`;
+    })
     .filter(Boolean);
 
   const mergedLedger = mergeAnchoredLedger(
@@ -1505,10 +1802,17 @@ export function formatPostCompactionLedger(workspaceRoot = '', options = {}) {
   );
 
   const stateFiles = Array.isArray(state?.touchedFiles)
-    ? state.touchedFiles.map((f) => `${normalizeDisplayPath(f.file, workspaceRoot)}${f.ok === false ? ' (ERR)' : ''}`).filter(Boolean)
+    ? state.touchedFiles
+        .filter((f) => f && typeof f === 'object' && typeof f.file === 'string' && f.file.trim())
+        .map((f) => {
+          const display = normalizeDisplayPath(f.file, workspaceRoot);
+          return display ? `${display}${f.ok === false ? ' (ERR)' : ''}` : '';
+        })
+        .filter(Boolean)
     : [];
   const extraFiles = (Array.isArray(digestFiles) ? digestFiles : [])
-    .map((f) => normalizeDisplayPath(String(f || ''), workspaceRoot))
+    .filter((f) => typeof f === 'string' && f.trim())
+    .map((f) => normalizeDisplayPath(f, workspaceRoot))
     .filter(Boolean);
   const mergedFiles = sanitizeLedgerList([...stateFiles, ...extraFiles], 5, 64);
 
