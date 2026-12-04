@@ -227,75 +227,97 @@ if ($DownloadAssets) {
   }
 }
 
-if ($SetupServer -or $StartServer) {
-  $uvCache = Join-Path $InstallDir '.uv-cache'
-  New-Item -ItemType Directory -Force -Path $uvCache | Out-Null
-  $env:UV_CACHE_DIR = $uvCache
+$startApiUrl = "http://127.0.0.1:$Port"
+$serverAlreadyRunning = $false
+if ($StartServer) {
+  $serverAlreadyRunning = Test-HiggsStudioApi -BaseUrl $startApiUrl
+}
+
+if ($SetupServer -or ($StartServer -and -not $serverAlreadyRunning)) {
   $VenvPy = Join-Path $VenvDir 'Scripts\python.exe'
-  if (-not (Test-Path $VenvPy)) {
-    Write-Host "[uv] Создаю изолированное окружение в $VenvDir ..." -ForegroundColor Cyan
-    & uv venv --python 3.11 $VenvDir
-    if ($LASTEXITCODE -ne 0) {
-      & uv venv $VenvDir
-      if ($LASTEXITCODE -ne 0) { throw "Не удалось создать uv venv в $VenvDir" }
+  $depsReady = $false
+  if (-not $SetupServer -and (Test-Path $VenvPy)) {
+    $prevEap = $ErrorActionPreference
+    try {
+      $ErrorActionPreference = 'Continue'
+      $global:LASTEXITCODE = 0
+      & $VenvPy -c "import fastapi, uvicorn, pydantic" 2>$null
+      if ($LASTEXITCODE -eq 0) {
+        $depsReady = $true
+      }
+    } catch {
+      $depsReady = $false
+    } finally {
+      $ErrorActionPreference = $prevEap
     }
   }
-  Write-Host "[uv] Проверяю/ставлю fastapi, uvicorn, pydantic ..." -ForegroundColor Cyan
-  & uv pip install --python $VenvPy fastapi uvicorn pydantic
-  if ($LASTEXITCODE -ne 0) { throw "Ошибка установки зависимостей сервера" }
+  if (-not $depsReady) {
+    $uvCache = Join-Path $InstallDir '.uv-cache'
+    New-Item -ItemType Directory -Force -Path $uvCache | Out-Null
+    $env:UV_CACHE_DIR = $uvCache
+    if (-not (Test-Path $VenvPy)) {
+      Write-Host "[uv] Создаю изолированное окружение в $VenvDir ..." -ForegroundColor Cyan
+      & uv venv --python 3.11 $VenvDir
+      if ($LASTEXITCODE -ne 0) {
+        & uv venv $VenvDir
+        if ($LASTEXITCODE -ne 0) { throw "Не удалось создать uv venv в $VenvDir" }
+      }
+    }
+    Write-Host "[uv] Проверяю/ставлю fastapi, uvicorn, pydantic ..." -ForegroundColor Cyan
+    & uv pip install --python $VenvPy fastapi uvicorn pydantic
+    if ($LASTEXITCODE -ne 0) { throw "Ошибка установки зависимостей сервера" }
+  }
 }
 
 if ($StartServer) {
-  $startApiUrl = "http://127.0.0.1:$Port"
-  if (Test-HiggsStudioApi -BaseUrl $startApiUrl) {
+  if ($serverAlreadyRunning) {
     Write-Host "[Server] Сервер уже запущен и отвечает на $startApiUrl" -ForegroundColor Green
-    exit 0
-  }
+  } else {
+    $VenvPy = Join-Path $VenvDir 'Scripts\python.exe'
+    if (-not (Test-Path $VenvPy)) { throw "Не найден Python окружения: $VenvPy" }
+    if (-not (Test-Path $ServerScript)) { throw "Не найден скрипт сервера: $ServerScript" }
 
-  $VenvPy = Join-Path $VenvDir 'Scripts\python.exe'
-  if (-not (Test-Path $VenvPy)) { throw "Не найден Python окружения: $VenvPy" }
-  if (-not (Test-Path $ServerScript)) { throw "Не найден скрипт сервера: $ServerScript" }
+    $env:HIGGS_STUDIO_DIR = $StudioRoot
+    $env:HIGGS_ENGINE_DIR = $EngineDir
+    $env:HIGGS_MODEL_NAME = $ModelId
+    $env:HIGGS_MODEL_DIR = $TargetModelDir
+    $env:HIGGS_WEIGHT_TYPE = $ModelId -replace '^higgs-', ''
+    $env:HIGGS_PORT = [string]$Port
 
-  $env:HIGGS_STUDIO_DIR = $StudioRoot
-  $env:HIGGS_ENGINE_DIR = $EngineDir
-  $env:HIGGS_MODEL_NAME = $ModelId
-  $env:HIGGS_MODEL_DIR = $TargetModelDir
-  $env:HIGGS_WEIGHT_TYPE = $ModelId -replace '^higgs-', ''
-  $env:HIGGS_PORT = [string]$Port
-
-  if ($Foreground) {
-    Write-Host "[Server] Запускаю локальный CUDA-сервер Higgs Audio v3 на http://127.0.0.1:$Port (foreground)..." -ForegroundColor Cyan
-    & $VenvPy $ServerScript
-    exit $LASTEXITCODE
-  }
-
-  Write-Host "[Server] Запускаю локальный CUDA-сервер Higgs Audio v3 на http://127.0.0.1:$Port ..." -ForegroundColor Cyan
-  $proc = Start-Process -FilePath $VenvPy -ArgumentList @("`"$ServerScript`"") -WorkingDirectory $StudioRoot -RedirectStandardOutput $LogOut -RedirectStandardError $LogErr -WindowStyle Hidden -PassThru
-  Set-Content -Path $PidFile -Value $proc.Id -Encoding ascii
-
-  $ready = $false
-  for ($i = 0; $i -lt 90; $i++) {
-    Start-Sleep -Seconds 2
-    if ($proc.HasExited) {
-      $errTail = (Get-Content $LogErr -ErrorAction SilentlyContinue | Select-Object -Last 30) -join "`n"
-      throw "Сервер завершился при старте (exit=$($proc.ExitCode)):`n$errTail"
+    if ($Foreground) {
+      Write-Host "[Server] Запускаю локальный CUDA-сервер Higgs Audio v3 на http://127.0.0.1:$Port (foreground)..." -ForegroundColor Cyan
+      & $VenvPy $ServerScript
+      exit $LASTEXITCODE
     }
-    try {
-      $h = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 2
-      if ($h.loaded -eq $true) {
-        Write-Host "[Server] Готово! Модель загружена в VRAM: $($h.model)" -ForegroundColor Green
-        $ready = $true
-        break
+
+    Write-Host "[Server] Запускаю локальный CUDA-сервер Higgs Audio v3 на http://127.0.0.1:$Port ..." -ForegroundColor Cyan
+    $proc = Start-Process -FilePath $VenvPy -ArgumentList @("`"$ServerScript`"") -WorkingDirectory $StudioRoot -RedirectStandardOutput $LogOut -RedirectStandardError $LogErr -WindowStyle Hidden -PassThru
+    Set-Content -Path $PidFile -Value $proc.Id -Encoding ascii
+
+    $ready = $false
+    for ($i = 0; $i -lt 90; $i++) {
+      Start-Sleep -Seconds 2
+      if ($proc.HasExited) {
+        $errTail = (Get-Content $LogErr -ErrorAction SilentlyContinue | Select-Object -Last 30) -join "`n"
+        throw "Сервер завершился при старте (exit=$($proc.ExitCode)):`n$errTail"
       }
-    } catch {}
-  }
-  if (-not $ready) {
-    if ($proc -and -not $proc.HasExited) {
-      Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+      try {
+        $h = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 2
+        if ($h.loaded -eq $true) {
+          Write-Host "[Server] Готово! Модель загружена в VRAM: $($h.model)" -ForegroundColor Green
+          $ready = $true
+          break
+        }
+      } catch {}
     }
-    Remove-Item $PidFile -Force -ErrorAction SilentlyContinue
-    $errTail = (Get-Content $LogErr -ErrorAction SilentlyContinue | Select-Object -Last 30) -join "`n"
-    throw "Таймаут ожидания загрузки модели в VRAM:`n$errTail"
+    if (-not $ready) {
+      if ($proc -and -not $proc.HasExited) {
+        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+      }
+      Remove-Item $PidFile -Force -ErrorAction SilentlyContinue
+      $errTail = (Get-Content $LogErr -ErrorAction SilentlyContinue | Select-Object -Last 30) -join "`n"
+      throw "Таймаут ожидания загрузки модели в VRAM:`n$errTail"
+    }
   }
 }
 

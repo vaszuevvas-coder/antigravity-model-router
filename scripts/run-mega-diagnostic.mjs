@@ -230,11 +230,15 @@ function createIsolatedSidecarAppClass() {
   };
 }
 
-export function killBrowserProc(proc) {
+export function killBrowserProc(proc, deps = {}) {
   if (!proc) return;
-  if (process.platform === 'win32' && proc.pid) {
+  if (proc.exitCode !== null && proc.exitCode !== undefined) return;
+  if (proc.signalCode !== null && proc.signalCode !== undefined) return;
+  const platform = deps?.platform ?? process.platform;
+  const execSyncFn = typeof deps?.execFileSync === 'function' ? deps.execFileSync : execFileSync;
+  if (platform === 'win32' && proc.pid) {
     try {
-      execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
+      execSyncFn('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
         stdio: 'ignore',
         timeout: 5000,
         windowsHide: true,
@@ -627,6 +631,7 @@ export async function runContour6LiveCdp(screenshotsDir = '', deps = {}) {
   let cdp = null;
   let shutdownCpuPool = null;
   let destroyOllamaKeepAliveAgents = null;
+  let knowledgeHub = null;
   const capturedScreenshots = [];
 
   try {
@@ -654,6 +659,7 @@ export async function runContour6LiveCdp(screenshotsDir = '', deps = {}) {
     const launchCdpFn = typeof deps?.launchBrowserCdp === 'function' ? deps.launchBrowserCdp : launchBrowserCdp;
     ({ destroyOllamaKeepAliveAgents } = deps?.gpuSharedMod || await import('../core/gpu/gpu-shared-state.mjs'));
     ({ shutdownCpuPool } = deps?.cpuMod || await import('../core/cpu-worker-pool.mjs'));
+    ({ knowledgeHub } = deps?.knowledgeHubMod || await import('../core/sqlite-knowledge-hub.mjs'));
 
     const SidecarAppCls = createIsolatedSidecarAppClass();
     app = await startSidecarPanel({ port: 0, SidecarAppClass: SidecarAppCls, expectedToken: '' });
@@ -800,6 +806,7 @@ export async function runContour6LiveCdp(screenshotsDir = '', deps = {}) {
     try { await app?.close?.(); } catch {}
     try { await shutdownCpuPool?.(); } catch {}
     try { destroyOllamaKeepAliveAgents?.(); } catch {}
+    try { knowledgeHub?.close?.(); } catch {}
     for (const [k, v] of Object.entries(prevEnv)) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
@@ -1003,6 +1010,38 @@ export async function runMegaDiagnostic(rawOpts = {}) {
   };
 }
 
+export function formatMegaDiagnosticSummary(report, pkgVersion = '4.0.9') {
+  const lines = [
+    `\n=== The Tunnel v${pkgVersion} · Mega-Diagnostic (${report?.ok ? 'PASSED' : 'FAILED'}, ${report?.totalElapsedMs}ms) ===`,
+  ];
+  const contours = Array.isArray(report?.contours) ? report.contours : [];
+  for (const c of contours) {
+    const badge = c.ok ? '✅ PASS' : '❌ FAIL';
+    lines.push(`${badge} [${c.id}] ${c.name} (${c.elapsedMs}ms)`);
+    if (c.error) lines.push(`   Error: ${c.error}`);
+    if (c.gpuName) {
+      const gpuParts = [`GPU: ${c.gpuName}`];
+      if (c.embedMs !== undefined) {
+        gpuParts.push(c.embedDim !== undefined ? `Embed: ${c.embedMs}ms (${c.embedDim}d)` : `Embed: ${c.embedMs}ms`);
+      }
+      if (c.distillMs !== undefined) {
+        gpuParts.push(c.distillChars !== undefined ? `Distill: ${c.distillMs}ms (${c.distillChars})` : `Distill: ${c.distillMs}ms`);
+      }
+      if (c.cpuBatchItems !== undefined) {
+        gpuParts.push(`CPU batch: ${c.cpuBatchItems}`);
+      }
+      lines.push(`   ${gpuParts.join(' | ')}`);
+    }
+    if (c.graph) {
+      lines.push(
+        `   CDP: nodes=${c.graph.nodeCount}, edges=${c.graph.edgeCount}, runtimeErr=${c.runtimeErrors?.length ?? 0}, httpErr=${c.httpErrors?.length ?? 0}, screenshots=${c.screenshots?.length ?? 0}`
+      );
+    }
+    if (c.suitesCount) lines.push(`   Suites: ${c.suitesCount} | Tests pass=${c.passedTests} fail=${c.failedTests}`);
+  }
+  return lines.join('\n');
+}
+
 const isMain = (() => {
   if (!process.argv[1]) return false;
   const self = path.resolve(__filename);
@@ -1021,15 +1060,7 @@ if (isMain) {
     if (args.json) {
       process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     } else {
-      console.log(`\n=== The Tunnel v${pkgVersion} · Mega-Diagnostic (${report.ok ? 'PASSED' : 'FAILED'}, ${report.totalElapsedMs}ms) ===`);
-      for (const c of report.contours) {
-        const badge = c.ok ? '✅ PASS' : '❌ FAIL';
-        console.log(`${badge} [${c.id}] ${c.name} (${c.elapsedMs}ms)`);
-        if (c.error) console.log(`   Error: ${c.error}`);
-        if (c.gpuName) console.log(`   GPU: ${c.gpuName} | Embed: ${c.embedMs}ms (${c.embedDim}d) | Distill: ${c.distillMs}ms (${c.distillChars}) | CPU batch: ${c.cpuBatchItems}`);
-        if (c.graph) console.log(`   CDP: nodes=${c.graph.nodeCount}, edges=${c.graph.edgeCount}, runtimeErr=${c.runtimeErrors.length}, httpErr=${c.httpErrors.length}, screenshots=${c.screenshots.length}`);
-        if (c.suitesCount) console.log(`   Suites: ${c.suitesCount} | Tests pass=${c.passedTests} fail=${c.failedTests}`);
-      }
+      console.log(formatMegaDiagnosticSummary(report, pkgVersion));
     }
     process.exit(report.ok ? 0 : 1);
   } catch (err) {
