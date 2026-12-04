@@ -380,10 +380,24 @@ export function runInShadowWorktree(opts = {}) {
     return { ok: false, exitCode: 1, stdout: '', stderr: '', error: isEn ? 'Git worktree sandbox not found' : 'Песочница git worktree не найдена' };
   }
 
+  const rawCommandInput = typeof safeOpts.command === 'string' ? safeOpts.command : '';
+  const rawArgEntries = Array.isArray(safeOpts.args)
+    ? safeOpts.args.filter((a) => a !== null && a !== undefined)
+    : [];
+  if (/[\r\n\0]/.test(rawCommandInput) || rawArgEntries.some((a) => typeof a === 'string' && /[\r\n\0]/.test(a))) {
+    return {
+      ok: false,
+      exitCode: 1,
+      stdout: '',
+      stderr: '',
+      error: isEn ? 'Control characters (CR/LF/NUL) are not allowed in worktree commands' : 'Управляющие символы (CR/LF/NUL) запрещены в командах песочницы',
+    };
+  }
+
   const rawCmd = asStr(safeOpts.command, 512).trim();
-  const hasExplicitArgs = Array.isArray(safeOpts.args) && safeOpts.args.some((a) => a !== null && a !== undefined);
+  const hasExplicitArgs = rawArgEntries.length > 0;
   const explicitArgs = hasExplicitArgs
-    ? safeOpts.args.filter((a) => a !== null && a !== undefined).map((a) => asStr(a, 512))
+    ? rawArgEntries.map((a) => asStr(a, 512))
     : [];
   const tokens = hasExplicitArgs ? [rawCmd, ...explicitArgs] : parseArgvTokens(rawCmd);
   if (tokens.length === 0 || !tokens[0]) {
@@ -672,9 +686,14 @@ export function promoteShadowWorktree(opts = {}) {
   const safeOpts = asObj(opts);
   const isEn = String(safeOpts.lang || '').trim().toLowerCase() === 'en';
   const paths = resolvePaths(safeOpts.cacheDir);
-  ensureStorageDirs(paths);
+  const maxWaitMs = Number.isFinite(Number(safeOpts.maxWaitMs)) && Number(safeOpts.maxWaitMs) > 0
+    ? Math.max(20, Math.round(Number(safeOpts.maxWaitMs)))
+    : 12000;
 
-  return withFileLockSync(paths.indexFile, () => {
+  try {
+    ensureStorageDirs(paths);
+
+    return withFileLockSync(paths.indexFile, () => {
     const entries = loadIndex(paths.indexFile, { throwOnIoError: true });
     const entry = findEntryInList(entries, safeOpts);
     if (!entry) return { ok: false, error: isEn ? 'Sandbox not found' : 'Песочница не найдена' };
@@ -948,17 +967,23 @@ export function promoteShadowWorktree(opts = {}) {
       cleanupRes = discardEntryLocked(paths, entry, isEn);
     }
 
+      return {
+        ok: true,
+        id: entry.id,
+        turnId: promoteTurnId,
+        promotedFiles,
+        deletedFiles,
+        count: promotedFiles.length + deletedFiles.length,
+        cleanedUp: cleanup ? Boolean(cleanupRes?.ok) : false,
+        ...(cleanup && !cleanupRes?.ok ? { cleanupError: cleanupRes?.error || 'Cleanup failed' } : {}),
+      };
+    }, { maxWaitMs });
+  } catch (err) {
     return {
-      ok: true,
-      id: entry.id,
-      turnId: promoteTurnId,
-      promotedFiles,
-      deletedFiles,
-      count: promotedFiles.length + deletedFiles.length,
-      cleanedUp: cleanup ? Boolean(cleanupRes?.ok) : false,
-      ...(cleanup && !cleanupRes?.ok ? { cleanupError: cleanupRes?.error || 'Cleanup failed' } : {}),
+      ok: false,
+      error: err?.message || (isEn ? 'Failed to promote git worktree sandbox' : 'Не удалось применить изменения из песочницы git worktree'),
     };
-  }, { maxWaitMs: 12000 });
+  }
 }
 
 /**
@@ -970,16 +995,27 @@ export function discardShadowWorktree(opts = {}) {
   const safeOpts = asObj(opts);
   const isEn = String(safeOpts.lang || '').trim().toLowerCase() === 'en';
   const paths = resolvePaths(safeOpts.cacheDir);
-  if (!existsSync(paths.indexFile)) {
-    return { ok: false, error: isEn ? 'Git worktree sandbox not found' : 'Песочница git worktree не найдена' };
-  }
+  const maxWaitMs = Number.isFinite(Number(safeOpts.maxWaitMs)) && Number(safeOpts.maxWaitMs) > 0
+    ? Math.max(20, Math.round(Number(safeOpts.maxWaitMs)))
+    : 12000;
 
-  return withFileLockSync(paths.indexFile, () => {
-    const entries = loadIndex(paths.indexFile, { throwOnIoError: true });
-    const entry = findEntryInList(entries, safeOpts);
-    if (!entry) {
+  try {
+    if (!existsSync(paths.indexFile)) {
       return { ok: false, error: isEn ? 'Git worktree sandbox not found' : 'Песочница git worktree не найдена' };
     }
-    return discardEntryLocked(paths, entry, isEn);
-  }, { maxWaitMs: 12000 });
+
+    return withFileLockSync(paths.indexFile, () => {
+      const entries = loadIndex(paths.indexFile, { throwOnIoError: true });
+      const entry = findEntryInList(entries, safeOpts);
+      if (!entry) {
+        return { ok: false, error: isEn ? 'Git worktree sandbox not found' : 'Песочница git worktree не найдена' };
+      }
+      return discardEntryLocked(paths, entry, isEn);
+    }, { maxWaitMs });
+  } catch (err) {
+    return {
+      ok: false,
+      error: err?.message || (isEn ? 'Failed to discard git worktree sandbox' : 'Не удалось удалить песочницу git worktree'),
+    };
+  }
 }
