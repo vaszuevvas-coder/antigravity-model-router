@@ -67,8 +67,16 @@ const CODE_EXTENSIONS = new Set([
 
 const REPOMAP_SCHEMA_VERSION = 3;
 
-function sanitizeCodeLineForBraces(line) {
+function sanitizeCodeLineForBraces(line, ext = '') {
   if (!line) return '';
+  if (ext === '.rs') {
+    // Rust: strip // comments, raw/regular double-quoted strings, and char/byte literals ('x', '\n', '\x41', '\u{...}'),
+    // preserving lifetime tokens ('a, 'static, '_) and loop labels ('outer:).
+    return line.replace(
+      /\/\/.*$|b?r(#*)"(?:(?!"\1).)*"\1|b?"(?:\\.|[^"\\])*"|b?'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]{1,6}\}|.)|[^'\\])'/g,
+      (m) => (m.startsWith('//') ? '' : '""')
+    );
+  }
   const noStringsOrComments = line.replace(
     /\/\/.*$|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`/g,
     (m) => (m.startsWith('//') ? '' : '""')
@@ -163,6 +171,85 @@ function readBalancedJsParams(lines, startIdx, openIdxInTrimmed, totalLines) {
     paramBuf += ' ';
   }
   return null;
+}
+
+function readBalancedPythonParams(lines, startIdx, openIdxInTrimmed, totalLines) {
+  let parenDepth = 1;
+  let paramBuf = '';
+  let inQuote = null; // "'", '"', "'''", '"""'
+  let escaped = false;
+  const maxIdx = Math.min(totalLines, startIdx + 16);
+
+  for (let j = startIdx; j < maxIdx; j++) {
+    const seg = lines[j].trim();
+    const startK = j === startIdx ? openIdxInTrimmed + 1 : 0;
+    for (let k = startK; k < seg.length; k++) {
+      const ch = seg[k];
+      if (inQuote) {
+        if (escaped) {
+          paramBuf += ch;
+          escaped = false;
+          continue;
+        }
+        if (ch === '\\') {
+          paramBuf += ch;
+          escaped = true;
+          continue;
+        }
+        if (inQuote.length === 3 && seg.slice(k, k + 3) === inQuote) {
+          paramBuf += inQuote;
+          k += 2;
+          inQuote = null;
+          continue;
+        }
+        if (inQuote.length === 1 && ch === inQuote) {
+          paramBuf += ch;
+          inQuote = null;
+          continue;
+        }
+        paramBuf += ch;
+        continue;
+      }
+      if (ch === '#') {
+        break;
+      }
+      if (ch === '\'' || ch === '"') {
+        if (seg.slice(k, k + 3) === ch + ch + ch) {
+          inQuote = ch + ch + ch;
+          paramBuf += inQuote;
+          k += 2;
+        } else {
+          inQuote = ch;
+          paramBuf += ch;
+        }
+        continue;
+      }
+      if (ch === '(') {
+        parenDepth++;
+        paramBuf += ch;
+      } else if (ch === ')') {
+        parenDepth--;
+        if (parenDepth === 0) {
+          return {
+            params: paramBuf.replace(/\s+/g, ' ').trim(),
+            endLineIdx: j,
+          };
+        }
+        paramBuf += ch;
+      } else {
+        paramBuf += ch;
+      }
+    }
+    if (inQuote && inQuote.length === 1) {
+      inQuote = null;
+      escaped = false;
+    }
+    paramBuf += ' ';
+  }
+  return {
+    params: paramBuf.replace(/\s+/g, ' ').trim(),
+    endLineIdx: Math.max(startIdx, maxIdx - 1),
+  };
 }
 
 function skipBalancedAngleBrackets(str, openIdx) {
@@ -421,30 +508,13 @@ export function extractFileSymbols(ext, content) {
         continue;
       }
 
-      // Функции/методы Python (с поддержкой многострочных сигнатур до 8 строк)
+      // Функции/методы Python (с поддержкой многострочных сигнатур и вложенных скобок)
       const pyDefStart = line.match(/^(?:async\s+)?def\s+([A-Za-z0-9_]+)\s*\(/);
       if (pyDefStart) {
         const name = pyDefStart[1];
-        let params = '';
         const openIdx = line.indexOf('(');
-        const closeIdx = line.indexOf(')', openIdx + 1);
-        if (closeIdx !== -1) {
-          params = line.slice(openIdx + 1, closeIdx).replace(/\s+/g, ' ').trim();
-        } else {
-          let paramBuf = line.slice(openIdx + 1);
-          for (let j = i + 1; j < Math.min(lines.length, i + 9); j++) {
-            const nextLine = lines[j].trim();
-            const nextClose = nextLine.indexOf(')');
-            if (nextClose !== -1) {
-              paramBuf += ' ' + nextLine.slice(0, nextClose);
-              break;
-            } else {
-              paramBuf += ' ' + nextLine;
-            }
-          }
-          params = paramBuf.replace(/\s+/g, ' ').trim();
-        }
-        symbols.push(`def ${name}(${params})`);
+        const bal = readBalancedPythonParams(lines, i, openIdx, lines.length);
+        symbols.push(`def ${name}(${bal.params})`);
         continue;
       }
     }
@@ -751,7 +821,7 @@ function maskJsCommentsOnly(content) {
  * @param {number} totalLines Общее количество строк в файле
  * @returns {number} 1-based номер строки окончания блока
  */
-function computeBraceEndLine(rawLines, startLineIndex, totalLines, maxBlockLines = totalLines, maskedLines = null) {
+function computeBraceEndLine(rawLines, startLineIndex, totalLines, maxBlockLines = totalLines, maskedLines = null, ext = '') {
   let depth = 0;
   let parenDepth = 0;
   let bracketDepth = 0;
@@ -768,7 +838,7 @@ function computeBraceEndLine(rawLines, startLineIndex, totalLines, maxBlockLines
   const maxLine = Math.min(totalLines, startLineIndex + limit);
 
   for (let i = startLineIndex; i < maxLine; i++) {
-    const line = maskedLines ? (maskedLines[i] ?? '') : sanitizeCodeLineForBraces(rawLines[i]);
+    const line = maskedLines ? (maskedLines[i] ?? '') : sanitizeCodeLineForBraces(rawLines[i], ext);
 
     for (let j = 0; j < line.length; j++) {
       const ch = line[j];
@@ -896,12 +966,12 @@ function computeBraceEndLine(rawLines, startLineIndex, totalLines, maxBlockLines
 
     // Concise arrow expression without `{}` (ASI, no trailing `;`): stop once expression is complete
     if (!started && sawArrow && parenDepth === 0 && bracketDepth === 0 && !inReturnType) {
-      const trimmedLine = sanitizeCodeLineForBraces(rawLines[i]).trim();
+      const trimmedLine = sanitizeCodeLineForBraces(rawLines[i], ext).trim();
       const continuesNext = /(?:=>|\(|\[|,|\?|:|\+|-|\*|\/|&&|\|\||\?\?)\s*$/.test(trimmedLine);
       if (!continuesNext && !trimmedLine.endsWith('=>')) {
         let nextOpensBrace = false;
         for (let k = i + 1; k < Math.min(maxLine, i + 3); k++) {
-          const nxt = (maskedLines ? (maskedLines[k] ?? '') : sanitizeCodeLineForBraces(rawLines[k])).trim();
+          const nxt = (maskedLines ? (maskedLines[k] ?? '') : sanitizeCodeLineForBraces(rawLines[k], ext)).trim();
           if (!nxt) continue;
           if (nxt.startsWith('{')) nextOpensBrace = true;
           break;
@@ -1003,37 +1073,18 @@ export function extractFileSymbolsWithRanges(ext, content, options = {}) {
         continue;
       }
 
-      // Функции/методы Python (с поддержкой многострочных сигнатур до 8 строк)
+      // Функции/методы Python (с поддержкой многострочных сигнатур и вложенных скобок)
       const pyDefStart = line.match(/^(?:async\s+)?def\s+([A-Za-z0-9_]+)\s*\(/);
       if (pyDefStart) {
         const name = pyDefStart[1];
         const startLine = i + 1;
-        let params = '';
-        let defEndIndex = i;
         const openIdx = line.indexOf('(');
-        const closeIdx = line.indexOf(')', openIdx + 1);
-        if (closeIdx !== -1) {
-          params = line.slice(openIdx + 1, closeIdx).replace(/\s+/g, ' ').trim();
-        } else {
-          let paramBuf = line.slice(openIdx + 1);
-          for (let j = i + 1; j < Math.min(totalLines, i + 9); j++) {
-            const nextLine = rawLines[j].trim();
-            const nextClose = nextLine.indexOf(')');
-            if (nextClose !== -1) {
-              paramBuf += ' ' + nextLine.slice(0, nextClose);
-              defEndIndex = j;
-              break;
-            } else {
-              paramBuf += ' ' + nextLine;
-            }
-          }
-          params = paramBuf.replace(/\s+/g, ' ').trim();
-        }
-        const endLine = computePythonEndLine(rawLines, i, totalLines, defEndIndex, maxBlockLines);
+        const bal = readBalancedPythonParams(rawLines, i, openIdx, totalLines);
+        const endLine = computePythonEndLine(rawLines, i, totalLines, bal.endLineIdx, maxBlockLines);
         results.push({
           name,
           kind: 'function',
-          signature: `def ${name}(${params})`,
+          signature: `def ${name}(${bal.params})`,
           startLine,
           endLine
         });
@@ -1086,7 +1137,7 @@ export function extractFileSymbolsWithRanges(ext, content, options = {}) {
       if (structMatch) {
         const name = structMatch[1];
         const startLine = i + 1;
-        const endLine = computeBraceEndLine(rawLines, i, totalLines, maxBlockLines);
+        const endLine = computeBraceEndLine(rawLines, i, totalLines, maxBlockLines, null, '.rs');
         results.push({
           name,
           kind: 'type',
@@ -1102,7 +1153,7 @@ export function extractFileSymbolsWithRanges(ext, content, options = {}) {
         const name = fnMatch[1];
         const params = fnMatch[2].replace(/\s+/g, ' ').trim();
         const startLine = i + 1;
-        const endLine = computeBraceEndLine(rawLines, i, totalLines, maxBlockLines);
+        const endLine = computeBraceEndLine(rawLines, i, totalLines, maxBlockLines, null, '.rs');
         results.push({
           name,
           kind: 'function',
@@ -2335,10 +2386,12 @@ export function getCachedRepoMap(rootDir, forceRefreshOrOpts = false) {
   const cacheFile = path.join(cacheDir, `repomap-${hash}.json`);
 
   const TTL_MS = 5 * 60 * 1000; // 5 минут
+  const isValidRepoMapData = (d) =>
+    Boolean(d && typeof d === 'object' && !Array.isArray(d) && Array.isArray(d.filesIndex));
 
   if (!forceRefresh) {
     const mem = repoMapMemCache.get(normKey);
-    if (mem && mem.schemaVersion === REPOMAP_SCHEMA_VERSION && Date.now() - mem.timestamp < TTL_MS) {
+    if (mem && mem.schemaVersion === REPOMAP_SCHEMA_VERSION && isValidRepoMapData(mem.data) && Date.now() - mem.timestamp < TTL_MS) {
       try {
         if (fs.existsSync(cacheFile) && fs.statSync(cacheFile).mtimeMs === mem.fileMtimeMs) {
           return mem.data;
@@ -2351,7 +2404,13 @@ export function getCachedRepoMap(rootDir, forceRefreshOrOpts = false) {
         const st = fs.statSync(cacheFile);
         if (st.size > 0) {
           const cached = safeReadJsonSync(cacheFile, () => null, { selfHeal: false });
-          if (cached && cached.schemaVersion === REPOMAP_SCHEMA_VERSION && cached.timestamp && (Date.now() - cached.timestamp < TTL_MS)) {
+          if (
+            cached &&
+            cached.schemaVersion === REPOMAP_SCHEMA_VERSION &&
+            cached.timestamp &&
+            (Date.now() - cached.timestamp < TTL_MS) &&
+            isValidRepoMapData(cached.data)
+          ) {
             setRepoMapMemCache(normKey, { schemaVersion: REPOMAP_SCHEMA_VERSION, timestamp: cached.timestamp, fileMtimeMs: st.mtimeMs, data: cached.data });
             return cached.data;
           }
@@ -3473,21 +3532,57 @@ export function diffRepoChronos(rootDir, { resetBaseline = false } = {}) {
   const filesIndex = (liveMap && Array.isArray(liveMap.filesIndex)) ? liveMap.filesIndex : [];
 
   const currentSnapshot = {};
+  const seenKeyCounts = new Map();
+  const putChronosEntry = (relFile, scopedName, signature) => {
+    const baseKey = `${relFile}::${scopedName}`;
+    const count = seenKeyCounts.get(baseKey) || 0;
+    seenKeyCounts.set(baseKey, count + 1);
+    const key = count === 0 ? baseKey : `${baseKey}#${count + 1}`;
+    currentSnapshot[key] = signature;
+  };
   for (const entry of filesIndex) {
     const relFile = entry.file;
     if (!relFile) continue;
     if (Array.isArray(entry.symbolsWithRanges) && entry.symbolsWithRanges.length > 0) {
+      const classRanges = entry.symbolsWithRanges.filter(
+        (s) => s && s.kind === 'class' && s.name && Number.isFinite(s.startLine) && Number.isFinite(s.endLine)
+      );
       for (const sym of entry.symbolsWithRanges) {
         if (sym && sym.name) {
-          const key = `${relFile}::${sym.name}`;
-          currentSnapshot[key] = sym.signature || sym.name;
+          let scopedName = sym.name;
+          // Attach enclosing class scope for JS/TS/Python methods so same-named methods across classes do not collide
+          if (sym.kind !== 'class' && Number.isFinite(sym.startLine)) {
+            let enclosingClass = null;
+            for (const cls of classRanges) {
+              if (cls === sym) continue;
+              if (cls.startLine < sym.startLine && sym.startLine <= cls.endLine) {
+                if (!enclosingClass || cls.startLine > enclosingClass.startLine) {
+                  enclosingClass = cls;
+                }
+              }
+            }
+            if (enclosingClass) {
+              scopedName = `${enclosingClass.name}.${sym.name}`;
+            }
+          }
+          // Attach Go receiver type scope (e.g. `func (s *Server) Close()` -> `*Server.Close`)
+          if (scopedName === sym.name && typeof sym.signature === 'string') {
+            const goRecvMatch = sym.signature.match(/^func\s+\(([^)]+)\)\s+/);
+            if (goRecvMatch && goRecvMatch[1]) {
+              const recvTokens = goRecvMatch[1].trim().split(/\s+/).filter(Boolean);
+              const recvType = recvTokens[recvTokens.length - 1];
+              if (recvType) {
+                scopedName = `${recvType}.${sym.name}`;
+              }
+            }
+          }
+          putChronosEntry(relFile, scopedName, sym.signature || sym.name);
         }
       }
     } else if (Array.isArray(entry.symbols) && entry.symbols.length > 0) {
       for (const symStr of entry.symbols) {
         if (typeof symStr === 'string') {
-          const key = `${relFile}::${symStr}`;
-          currentSnapshot[key] = symStr;
+          putChronosEntry(relFile, symStr, symStr);
         }
       }
     }
@@ -4026,12 +4121,13 @@ export function verifySemanticContracts(rootDir, editedFilePath, options = {}) {
       // Ищем export [async] function[*] name({ k1, k2, ... } = {}) с балансом вложенных {}
       const destructuredFunctions = new Map();
       const maskedEdited = maskJsCommentsAndStrings(editedContent);
+      const commentFreeEdited = maskJsCommentsOnly(editedContent);
       const fnDeclRegex = /export\s+(?:async\s+)?function(?:\s*\*\s*|\s+)([A-Za-z0-9_$]+)\s*\(\s*\{/g;
       let fnMatch;
       while ((fnMatch = fnDeclRegex.exec(maskedEdited)) !== null) {
         const fnName = fnMatch[1];
         const openBraceEnd = fnMatch.index + fnMatch[0].length;
-        const balanced = extractBalancedBraceBody(editedContent, openBraceEnd, maskedEdited);
+        const balanced = extractBalancedBraceBody(commentFreeEdited, openBraceEnd, maskedEdited);
         if (!balanced) continue;
         const innerParams = balanced.body;
 
@@ -4077,6 +4173,7 @@ export function verifySemanticContracts(rootDir, editedFilePath, options = {}) {
           const importedNames = extractImportedNamesForTarget(depContent, path.dirname(depAbs), absEdited, absRoot);
           if (importedNames.size === 0) continue;
           const maskedDep = maskJsCommentsAndStrings(depContent);
+          const commentFreeDep = maskJsCommentsOnly(depContent);
 
           for (const [localName, exportedName] of importedNames.entries()) {
             const allowedKeys = destructuredFunctions.get(exportedName);
@@ -4091,7 +4188,7 @@ export function verifySemanticContracts(rootDir, editedFilePath, options = {}) {
               if (/\bfunction\s*\*?\s*$/.test(beforeMatch)) continue;
 
               const startIndex = callRegex.lastIndex;
-              const balanced = extractBalancedBraceBody(depContent, startIndex, maskedDep);
+              const balanced = extractBalancedBraceBody(commentFreeDep, startIndex, maskedDep);
               if (!balanced) continue;
               if (isMethodDefinitionCallSite(maskedDep, balanced.endIndex)) continue;
               const objBody = balanced.body;

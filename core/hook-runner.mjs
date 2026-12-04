@@ -1059,25 +1059,33 @@ export async function readStdin() {
     let data = '';
     let settled = false;
     let safetyTimer = null;
+    const onData = (chunk) => {
+      data += chunk;
+    };
+    const onEnd = () => {
+      finish(data);
+    };
+    const onError = () => {
+      finish('');
+    };
     const finish = (raw) => {
       if (settled) return;
       settled = true;
       if (safetyTimer) clearTimeout(safetyTimer);
+      if (typeof process.stdin.removeListener === 'function') {
+        process.stdin.removeListener('data', onData);
+        process.stdin.removeListener('end', onEnd);
+        process.stdin.removeListener('error', onError);
+      }
+      try { process.stdin.pause(); } catch {}
       resolve(normalizeStdinPayload(raw));
     };
     process.stdin.setEncoding('utf-8');
-    process.stdin.on('data', (chunk) => {
-      data += chunk;
-    });
-    process.stdin.on('end', () => {
-      finish(data);
-    });
-    process.stdin.on('error', () => {
-      finish('');
-    });
+    process.stdin.on('data', onData);
+    process.stdin.on('end', onEnd);
+    process.stdin.on('error', onError);
     // Таймаут безопасности при зависании дескриптора stdin
     safetyTimer = setTimeout(() => {
-      try { process.stdin.pause(); } catch {}
       finish(data);
     }, 1500);
     if (typeof safetyTimer.unref === 'function') safetyTimer.unref();
@@ -1745,12 +1753,31 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
   }
 
   const { isPlanReview: detectedPlanReview, isBackgroundWakeup } = detectSystemWakeupOrPlanReview(payload, userInput);
+  const PLAN_HANDOFF_TTL_MS = 2 * 60 * 60 * 1000;
+  const isCachedPrevFresh = Boolean(
+    cachedPrev &&
+    Number.isFinite(Number(cachedPrev.ts)) &&
+    (Date.now() - Number(cachedPrev.ts) < PLAN_HANDOFF_TTL_MS)
+  );
+  const isShortApprovalWhenHandedOff = Boolean(
+    isCachedPrevFresh &&
+    cachedPrev?.planHandedOff &&
+    /^(?:[1-3]|да|ок|ok|yes|go|пуск|продолжай)$/i.test(userInput.trim())
+  );
+  const shouldCoerceOrchestrator = Boolean(
+    detectedPlanReview ||
+    (
+      isCachedPrevFresh &&
+      (cachedPrev?.planHandedOff || cachedPrev?.isPlanReview) &&
+      (!isFirstStepOfTurn || isBackgroundWakeup || isShortApprovalWhenHandedOff)
+    )
+  );
 
   if (
     activeModelProfile &&
     !activeModelProfile.isOrchestrator &&
     (activeModelProfile.isNeon || activeModelProfile.isCarbon) &&
-    (cachedPrev?.planHandedOff || cachedPrev?.isPlanReview || detectedPlanReview) &&
+    shouldCoerceOrchestrator &&
     typeof modelProfileMod?.normalizeModelProfile === 'function'
   ) {
     activeModelProfile = modelProfileMod.normalizeModelProfile(`Orchestrator ${activeModelProfile.rawName}`);
@@ -1803,9 +1830,6 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
     let isReadOnlyQuestion = false;
     const isBoardWakeup = isBackgroundWakeup || /^(?:\[board\]\s+the latest message is #\d+|\[Message\]\s+timestamp=.*\[swarm\])/i.test(userInput.trim());
     let isPlanReviewTurn = detectedPlanReview;
-    const isShortApprovalWhenHandedOff = Boolean(
-      cachedPrev?.planHandedOff && /^(?:[1-3]|да|ок|ok|yes|go|пуск|продолжай)$/i.test(userInput.trim())
-    );
     isContinuationMetaTurn = isBoardWakeup || isPlanReviewTurn || isShortApprovalWhenHandedOff;
     let ramGoldLoaded = false;
     let semanticFiles = [];
@@ -2045,7 +2069,7 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
         }
         const selEval = budgetRes?.selectorEval || null;
         const matrix2D = budgetRes?.matrix2D || null;
-        const preservePlanHandoff = Boolean(!preserveModelSwitchPause && cachedPrev?.planHandedOff && (isContinuationMetaTurn || isPlanReviewTurn));
+        const preservePlanHandoff = Boolean(!preserveModelSwitchPause && isCachedPrevFresh && cachedPrev?.planHandedOff && (isContinuationMetaTurn || isPlanReviewTurn));
         if (preserveModelSwitchPause) {
           const fallbackRec = cachedPrev?.selectorRecommended || selEval?.recommendedRu || '';
           const fallbackRecEn = cachedPrev?.selectorRecommendedEn || selEval?.recommendedEn || '';
@@ -2128,7 +2152,7 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
               : (isContinuationMetaTurn ? Boolean(cachedPrev?.askQuestionCalled || budgetRes?.isApprovalFollowUp || answeredStructuredAsk) : false),
             modelSwitchPending: Boolean(!isContinuationMetaTurn && !isPlanReviewTurn && !preservePlanHandoff && budgetRes?.modelSwitchSplitTurn),
             editGateWarned: isContinuationMetaTurn ? Boolean(cachedPrev?.editGateWarned) : false,
-            planHandedOff: Boolean(preservePlanHandoff || (isContinuationMetaTurn && cachedPrev?.planHandedOff)),
+            planHandedOff: Boolean(preservePlanHandoff || (isCachedPrevFresh && isContinuationMetaTurn && cachedPrev?.planHandedOff)),
             selectorWarned: isContinuationMetaTurn ? Boolean(cachedPrev?.selectorWarned) : false,
             boilerplateWarned: isContinuationMetaTurn ? Boolean(cachedPrev?.boilerplateWarned) : false,
             selectorMatch: selEval?.match || 'optimal',
@@ -3673,8 +3697,11 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
   if (toolName === 'read_file') {
     recordReadBatchActivity({ convoId: convoKey, toolName, stepIdx: Number(payload.stepIdx || 0) });
     const capInfo = inspectLargeUnboundedRead(absPath, args);
-    const reqStartLine = capInfo.shouldCap ? 1 : Number(args.StartLine || 1);
-    const reqEndLine = capInfo.shouldCap ? SMART_READ_CAP_END_LINE : Number(args.EndLine || 999999);
+    const rawStartLine = args.StartLine ?? args.startLine;
+    const rawEndLine = args.EndLine ?? args.endLine;
+    const rawByteOffset = args.ByteOffset ?? args.byteOffset;
+    const reqStartLine = capInfo.shouldCap ? 1 : (Number(rawStartLine) || 1);
+    const reqEndLine = capInfo.shouldCap ? SMART_READ_CAP_END_LINE : (Number(rawEndLine) || 999999);
     if (state.readDedup !== false && filePath && readDedup?.checkAndRecordRead) {
       try {
         const rd = readDedup.checkAndRecordRead({
@@ -3682,7 +3709,7 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
           workspaceRoot: wsPath,
           startLine: reqStartLine,
           endLine: reqEndLine,
-          byteOffset: Number(args.ByteOffset || 0),
+          byteOffset: Number(rawByteOffset) || 0,
           conversationId: swarmCtx?.isolationKey || payload.conversationId || 'default',
           stepIdx: Number(payload.stepIdx || 0),
           resolveModelProfile: resolvePreToolModelProfile,
@@ -4073,7 +4100,15 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
   }
 
   if (!payload.error && toolName === 'ask_question') {
-    const rawOutput = String(payload.output || payload.result || payload.response || '');
+    const tr = payload.toolResponse && typeof payload.toolResponse === 'object' ? payload.toolResponse : null;
+    const rawOutput = String(
+      payload.output ||
+      payload.result ||
+      payload.response ||
+      (typeof payload.toolResponse === 'string'
+        ? payload.toolResponse
+        : (tr?.output || tr?.result || tr?.response || tr?.text || tr?.content || ''))
+    );
     const isModelSwitchPauseReply = MODEL_SWITCH_PAUSE_REPLY_RE.test(rawOutput);
     if (isModelSwitchPauseReply) {
       try {
