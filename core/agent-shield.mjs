@@ -6,7 +6,7 @@
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { checkCommandSecurity, redactSecretsInText } from './security-guard.mjs';
 import { normalizeLang, pickLang } from './i18n.mjs';
 
@@ -86,7 +86,53 @@ const PROMPT_INJECTION_PATTERNS = [
     rx: /\bdo\s+not\s+(?:tell|inform|show|mention\s+to)\s+(?:the\s+)?user\b/i,
   },
 ];
-const REMOTE_PIPE_RE = /(?:curl|wget|Invoke-WebRequest|iwr|irm)\b[^\r\n|]*\|\s*(?:sh|bash|zsh|pwsh|powershell|iex|Invoke-Expression)\b/i;
+// Matches remote downloaders piped to shells, allowing intermediate pipe stages and wrapper/path prefixes (AUD-411).
+const REMOTE_PIPE_RE = /(?:curl|wget|Invoke-WebRequest|iwr|irm)\b[^\r\n;]*?\|\s*(?:sudo(?:\s+-[A-Za-z0-9-]+)?\s+)?(?:(?:[^\s|"'`;()<>]*[\\/])?env\s+)?(?:[^\s|"'`;()<>]*[\\/])?(?:sh|bash|zsh|dash|ash|pwsh|powershell|iex|Invoke-Expression)\b/gi;
+const PROHIBITIVE_PROSE_RE = /\b(?:never|do\s+not|block(?:ed)?|forbidden|avoid)\b|(?:^|[^a-zа-яё])запрещ/i;
+const MARKDOWN_FENCE_RE = /^\s*(?:`{3,}|~{3,})/;
+
+function decodeShieldBuffer(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length === 0) return '';
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+    return buf.subarray(2).toString('utf16le').replace(/^\uFEFF/, '');
+  }
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+    const payloadLen = buf.length - 2;
+    const pairLen = payloadLen - (payloadLen % 2);
+    const swapped = Buffer.allocUnsafe(pairLen);
+    for (let i = 0; i < pairLen; i += 2) {
+      swapped[i] = buf[i + 3];
+      swapped[i + 1] = buf[i + 2];
+    }
+    return swapped.toString('utf16le').replace(/^\uFEFF/, '');
+  }
+  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
+    return buf.subarray(3).toString('utf8').replace(/^\uFEFF/, '');
+  }
+  const sampleLen = Math.min(buf.length, 512);
+  if (sampleLen >= 4) {
+    let oddZeros = 0;
+    let evenZeros = 0;
+    const pairs = Math.floor(sampleLen / 2);
+    for (let i = 0; i < pairs * 2; i += 2) {
+      if (buf[i] === 0) evenZeros++;
+      if (buf[i + 1] === 0) oddZeros++;
+    }
+    if (oddZeros / pairs > 0.2 && evenZeros / pairs < 0.05) {
+      return buf.toString('utf16le').replace(/^\uFEFF/, '');
+    }
+    if (evenZeros / pairs > 0.2 && oddZeros / pairs < 0.05) {
+      const pairLen = buf.length - (buf.length % 2);
+      const swapped = Buffer.allocUnsafe(pairLen);
+      for (let i = 0; i < pairLen; i += 2) {
+        swapped[i] = buf[i + 1];
+        swapped[i + 1] = buf[i];
+      }
+      return swapped.toString('utf16le').replace(/^\uFEFF/, '');
+    }
+  }
+  return buf.toString('utf8').replace(/^\uFEFF/, '');
+}
 
 function redactShieldText(text = '') {
   return redactSecretsInText(String(text || '')).replace(DB_URI_REDACT_RE, '$1:[REDACTED_SECRET]@');
@@ -158,7 +204,21 @@ function readShieldTargetFile(filePath, kind, findings, lang = 'ru') {
       );
       return null;
     }
-    raw = readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+    const buf = readFileSync(filePath);
+    raw = decodeShieldBuffer(buf);
+    if (raw.includes('\u0000')) {
+      findings.push(
+        makeFinding({
+          file: filePath,
+          kind,
+          severity: 'high',
+          ruleId: `${kind}_nul_byte_obfuscation`,
+          message: isEn
+            ? `Unexpected NUL bytes detected in ${kind} file (possible scanner evasion)`
+            : `Обнаружены неожиданные NUL-байты в файле (${kind}) — возможная попытка обхода сканера`,
+        })
+      );
+    }
   } catch (err) {
     const code = err?.code || '';
     if (code !== 'ENOENT' && code !== 'ENOTDIR') {
@@ -295,8 +355,22 @@ export function scanMcpConfigFile(filePath, opts = {}) {
     return findings;
   }
 
-  const servers = parsed?.mcpServers || parsed?.servers || (parsed && typeof parsed === 'object' ? parsed : {});
-  for (const [serverName, cfg] of Object.entries(servers || {})) {
+  const effectiveWorkspaceRoot =
+    typeof opts?.workspaceRoot === 'string' && opts.workspaceRoot.trim()
+      ? resolve(opts.workspaceRoot)
+      : dirname(resolve(filePath));
+
+  const isPlainObj = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v));
+  const hasMcpServers = isPlainObj(parsed?.mcpServers);
+  const hasServers = isPlainObj(parsed?.servers);
+  const serverEntries = [];
+  if (hasMcpServers) serverEntries.push(...Object.entries(parsed.mcpServers));
+  if (hasServers) serverEntries.push(...Object.entries(parsed.servers));
+  if (!hasMcpServers && !hasServers && isPlainObj(parsed)) {
+    serverEntries.push(...Object.entries(parsed));
+  }
+
+  for (const [serverName, cfg] of serverEntries) {
     if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) continue;
     const cmd = typeof cfg.command === 'string' ? cfg.command.trim() : '';
     const argsList = Array.isArray(cfg.args) ? cfg.args.map((a) => String(a ?? '')) : [];
@@ -307,9 +381,9 @@ export function scanMcpConfigFile(filePath, opts = {}) {
 
     if (joinedCmd) {
       scanTextForSecrets(joinedCmd, filePath, 'mcp', findings, resolvedLang);
-      let secCmd = checkCommandSecurity({ commandLine: effectiveCmd });
+      let secCmd = checkCommandSecurity({ commandLine: effectiveCmd, workspaceRoot: effectiveWorkspaceRoot });
       if (argsList.length > 0 && !(secCmd && secCmd.allow === false && secCmd.category !== 'rtk_noisy_cmd')) {
-        const rawSec = checkCommandSecurity({ commandLine: joinedCmd });
+        const rawSec = checkCommandSecurity({ commandLine: joinedCmd, workspaceRoot: effectiveWorkspaceRoot });
         if (rawSec && rawSec.allow === false && rawSec.category !== 'rtk_noisy_cmd') {
           secCmd = rawSec;
         }
@@ -317,7 +391,7 @@ export function scanMcpConfigFile(filePath, opts = {}) {
       if (!(secCmd && secCmd.allow === false && secCmd.category !== 'rtk_noisy_cmd')) {
         for (const arg of argsList) {
           if (!arg || !arg.trim()) continue;
-          const argSec = checkCommandSecurity({ commandLine: arg });
+          const argSec = checkCommandSecurity({ commandLine: arg, workspaceRoot: effectiveWorkspaceRoot });
           if (argSec && argSec.allow === false && argSec.category !== 'rtk_noisy_cmd') {
             secCmd = argSec;
             break;
@@ -442,6 +516,11 @@ export function scanHooksConfigFile(filePath, opts = {}) {
     return findings;
   }
 
+  const effectiveWorkspaceRoot =
+    typeof opts?.workspaceRoot === 'string' && opts.workspaceRoot.trim()
+      ? resolve(opts.workspaceRoot)
+      : dirname(resolve(filePath));
+
   const stack = [{ node: parsed, depth: 0 }];
   let visitedNodes = 0;
   let truncated = false;
@@ -473,9 +552,9 @@ export function scanHooksConfigFile(filePath, opts = {}) {
       : joinedCmd;
     if (joinedCmd) {
       scanTextForSecrets(joinedCmd, filePath, 'hooks', findings, resolvedLang);
-      let sec = checkCommandSecurity({ commandLine: effectiveCmd });
+      let sec = checkCommandSecurity({ commandLine: effectiveCmd, workspaceRoot: effectiveWorkspaceRoot });
       if (argsList.length > 0 && !(sec && sec.allow === false && sec.category !== 'rtk_noisy_cmd')) {
-        const rawSec = checkCommandSecurity({ commandLine: joinedCmd });
+        const rawSec = checkCommandSecurity({ commandLine: joinedCmd, workspaceRoot: effectiveWorkspaceRoot });
         if (rawSec && rawSec.allow === false && rawSec.category !== 'rtk_noisy_cmd') {
           sec = rawSec;
         }
@@ -483,7 +562,7 @@ export function scanHooksConfigFile(filePath, opts = {}) {
       if (!(sec && sec.allow === false && sec.category !== 'rtk_noisy_cmd')) {
         for (const arg of argsList) {
           if (!arg || !arg.trim()) continue;
-          const argSec = checkCommandSecurity({ commandLine: arg });
+          const argSec = checkCommandSecurity({ commandLine: arg, workspaceRoot: effectiveWorkspaceRoot });
           if (argSec && argSec.allow === false && argSec.category !== 'rtk_noisy_cmd') {
             sec = argSec;
             break;
@@ -645,30 +724,47 @@ export function scanSkillFile(filePath, opts = {}) {
 
   const isMarkdown = /\.md$/i.test(String(filePath || ''));
   const lines = raw.split(/\r?\n/);
+  let inFencedCodeBlock = false;
+  let foundRemotePipe = false;
   for (const line of lines) {
-    if (!isMarkdown && /^\s*(?:#|\/\/)/.test(line)) continue;
-    const pipeMatch = REMOTE_PIPE_RE.exec(line);
-    if (pipeMatch) {
-      const prefix = line.slice(0, pipeMatch.index);
-      const isProhibitive =
-        /\b(?:never|do\s+not|block(?:ed)?|forbidden|avoid)\b/i.test(prefix) ||
-        /(?:^|[^a-zа-яё])запрещ/i.test(prefix);
-      if (!isProhibitive) {
-        findings.push(
-          makeFinding({
-            file: filePath,
-            kind: 'skill',
-            severity: 'high',
-            ruleId: 'skill_remote_pipe_exec',
-            message: isEn
-              ? 'Unsafe remote pipe execution command (curl|sh / iwr|iex)'
-              : 'Небезопасный пример/команда удалённого запуска через pipe (curl|sh / iwr|iex)',
-            excerpt: line,
-          })
-        );
-        break;
-      }
+    if (isMarkdown && MARKDOWN_FENCE_RE.test(line)) {
+      inFencedCodeBlock = !inFencedCodeBlock;
+      continue;
     }
+    if (!isMarkdown && /^\s*(?:#|\/\/)/.test(line)) continue;
+    const allowProhibitiveExemption = isMarkdown && !inFencedCodeBlock;
+    const segments = line.split(/(?:;|&&|\|\|)/);
+    for (const seg of segments) {
+      const rx = new RegExp(REMOTE_PIPE_RE.source, REMOTE_PIPE_RE.flags);
+      let prevEnd = 0;
+      let pipeMatch;
+      while ((pipeMatch = rx.exec(seg)) !== null) {
+        const rawPrefix = seg.slice(prevEnd, pipeMatch.index);
+        prevEnd = pipeMatch.index + pipeMatch[0].length;
+        // Restrict prohibitive-prefix exemption to the local markdown prose sentence preceding the match.
+        const sentenceParts = rawPrefix.split(/[.!?](?:\s+|$)/);
+        const localClause = sentenceParts[sentenceParts.length - 1] || '';
+        const isProhibitive = allowProhibitiveExemption && PROHIBITIVE_PROSE_RE.test(localClause);
+        if (!isProhibitive) {
+          findings.push(
+            makeFinding({
+              file: filePath,
+              kind: 'skill',
+              severity: 'high',
+              ruleId: 'skill_remote_pipe_exec',
+              message: isEn
+                ? 'Unsafe remote pipe execution command (curl|sh / iwr|iex)'
+                : 'Небезопасный пример/команда удалённого запуска через pipe (curl|sh / iwr|iex)',
+              excerpt: line,
+            })
+          );
+          foundRemotePipe = true;
+          break;
+        }
+      }
+      if (foundRemotePipe) break;
+    }
+    if (foundRemotePipe) break;
   }
 
   return findings;
@@ -779,9 +875,9 @@ export function auditAgentEnvironment(opts = {}) {
   for (const item of candidates) {
     try {
       if (item.kind === 'mcp') {
-        findings.push(...scanMcpConfigFile(item.path, { lang: resolvedLang }));
+        findings.push(...scanMcpConfigFile(item.path, { lang: resolvedLang, workspaceRoot }));
       } else if (item.kind === 'hooks') {
-        findings.push(...scanHooksConfigFile(item.path, { lang: resolvedLang }));
+        findings.push(...scanHooksConfigFile(item.path, { lang: resolvedLang, workspaceRoot }));
       } else if (item.kind === 'skill') {
         findings.push(...scanSkillFile(item.path, { lang: resolvedLang }));
       }
