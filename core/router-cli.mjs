@@ -7,7 +7,7 @@
 
 import fs from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { atomicWriteJsonSync, removePathWithRetry, safeReadJsonSync, sleepSync, updateJsonAtomicSync, withFileLockSync } from './safe-json.mjs';
@@ -148,28 +148,97 @@ const BACKUP_CACHE_FILES = [
   { key: 'project-passport.json', candidates: ['project-passport.json'] }
 ];
 
+function resolveRealPathOrAncestor(absCandidate) {
+  let cur = resolve(absCandidate);
+  const tail = [];
+  let symlinkHops = 0;
+  for (let i = 0; i < 512; i++) {
+    let st = null;
+    try {
+      st = fs.lstatSync(cur);
+    } catch (err) {
+      if (err?.code === 'ENOENT') {
+        st = null;
+      } else {
+        return null;
+      }
+    }
+    if (st) {
+      if (st.isSymbolicLink()) {
+        try {
+          const realBase = fs.realpathSync(cur);
+          return tail.length > 0 ? resolve(realBase, ...tail.reverse()) : realBase;
+        } catch {
+          if (symlinkHops >= 16) return null;
+          try {
+            const rawLink = fs.readlinkSync(cur).replace(/^\\\\\?\\(?=[A-Za-z]:[\\/])/, '');
+            const linkTarget = isAbsolute(rawLink) ? resolve(rawLink) : resolve(dirname(cur), rawLink);
+            cur = tail.length > 0 ? resolve(linkTarget, ...tail.reverse()) : linkTarget;
+            tail.length = 0;
+            symlinkHops += 1;
+            continue;
+          } catch {
+            return null;
+          }
+        }
+      }
+      try {
+        const realBase = fs.realpathSync(cur);
+        return tail.length > 0 ? resolve(realBase, ...tail.reverse()) : realBase;
+      } catch {
+        return null;
+      }
+    }
+    const parent = dirname(cur);
+    if (!parent || parent === cur) break;
+    tail.push(basename(cur));
+    cur = parent;
+  }
+  return null;
+}
+
 function resolveSafeBackupPath(backupPath = '', { allowArbitraryPath = false } = {}) {
   const cacheDir = getCacheDir();
   const defaultPath = join(cacheDir, 'router-profile-backup.json');
-  if (!backupPath || typeof backupPath !== 'string' || !backupPath.trim()) {
-    return { ok: true, path: defaultPath };
+  let resolved = defaultPath;
+  if (backupPath !== undefined && backupPath !== null && backupPath !== '') {
+    if (typeof backupPath !== 'string') {
+      return { ok: false, path: '', error: 'Invalid backupPath: expected a string path' };
+    }
+    if (backupPath.includes('\0')) {
+      return { ok: false, path: '', error: 'Invalid backupPath: null bytes are not allowed' };
+    }
+    const trimmed = backupPath.trim();
+    if (!trimmed) {
+      return { ok: false, path: '', error: 'Invalid backupPath: whitespace-only path is not allowed' };
+    }
+    resolved = resolve(trimmed);
   }
-  const resolved = resolve(backupPath.trim());
   if (allowArbitraryPath === true) {
     return { ok: true, path: resolved };
   }
   const isInsideRoot = (candidate, rootDir) => {
-    const norm = (p) => resolve(p).replace(/\\/g, '/').replace(/\/+$/, '');
-    const c = process.platform === 'win32' ? norm(candidate).toLowerCase() : norm(candidate);
-    const r = process.platform === 'win32' ? norm(rootDir).toLowerCase() : norm(rootDir);
-    return c === r || c.startsWith(`${r}/`);
+    if (!candidate || !rootDir) return false;
+    const norm = (p) => (process.platform === 'win32' ? resolve(p).toLowerCase() : resolve(p));
+    const rel = relative(norm(rootDir), norm(candidate));
+    return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !rel.startsWith('../') && !isAbsolute(rel));
   };
-  const allowedRoots = [cacheDir, join(homedir(), '.gemini')];
-  if (!allowedRoots.some((root) => isInsideRoot(resolved, root))) {
+  const realTarget = resolveRealPathOrAncestor(resolved);
+  if (!realTarget) {
     return {
       ok: false,
       path: '',
-      error: `Path policy blocked arbitrary backupPath outside .cache/~/.gemini: ${backupPath}`,
+      error: `Path policy blocked unresolvable backupPath: ${backupPath || resolved}`,
+    };
+  }
+  const allowedRoots = [cacheDir, join(homedir(), '.gemini')]
+    .map((root) => resolveRealPathOrAncestor(root))
+    .filter(Boolean);
+  if (!allowedRoots.some((root) => isInsideRoot(realTarget, root))) {
+    return {
+      ok: false,
+      path: '',
+      error: `Path policy blocked arbitrary backupPath outside .cache/~/.gemini: ${backupPath || resolved}`,
     };
   }
   return { ok: true, path: resolved };
@@ -685,15 +754,27 @@ if (process.argv[1] && canonicalCliPath(process.argv[1]) === canonicalCliPath(fi
       process.exit(1);
     }
     const res = findSymbolUsagesAcrossRepo(dir, symbol);
+    if (!res || res.ok === false) {
+      console.error(res?.error || res?.formatted || `❌ [Usages Failed] Could not analyze usages for "${symbol}" in ${dir}`);
+      process.exit(1);
+    }
     console.log(res.formatted || JSON.stringify(res, null, 2));
   } else if (cmd === 'chronos') {
     const resetBaseline = args.includes('--reset');
     const dir = args.slice(1).find(a => !a.startsWith('--')) || process.cwd();
     const res = diffRepoChronos(dir, { resetBaseline });
+    if (!res || res.ok === false) {
+      console.error(res?.error || res?.formatted || `❌ [Chronos Failed] Could not diff repository at ${dir}`);
+      process.exit(1);
+    }
     console.log(res.formatted || JSON.stringify(res, null, 2));
   } else if (cmd === 'dead-exports') {
     const dir = args[1] || process.cwd();
     const res = findDeadExports(dir);
+    if (!res || res.ok === false) {
+      console.error(res?.error || res?.formatted || `❌ [Dead Exports Failed] Could not scan ${dir}`);
+      process.exit(1);
+    }
     console.log(res.formatted || JSON.stringify(res, null, 2));
   } else if (cmd === 'debt') {
     const debtArgs = args.slice(1);
@@ -709,7 +790,20 @@ if (process.argv[1] && canonicalCliPath(process.argv[1]) === canonicalCliPath(fi
       else if (!a.startsWith('-')) dir = a;
     }
     const res = scanShortcutDebt(dir, { marker, includeTests, lang: cliLang });
-    console.log(asJson ? JSON.stringify(res, null, 2) : res.formatted);
+    if (asJson) {
+      console.log(JSON.stringify(res, null, 2));
+    } else if (!res || res.ok === false) {
+      console.error(
+        res?.error ||
+        res?.formatted ||
+        (isEnCli
+          ? `❌ [Shortcut Debt Failed] Directory not found or unreadable: ${dir}`
+          : `❌ [Техдолг shortcut: ошибка] Директория не найдена или недоступна: ${dir}`)
+      );
+    } else {
+      console.log(res.formatted);
+    }
+    if (!res || res.ok === false) process.exit(1);
   } else if (cmd === 'slice') {
     const file = args[1];
     const symbol = args[2];
@@ -719,6 +813,10 @@ if (process.argv[1] && canonicalCliPath(process.argv[1]) === canonicalCliPath(fi
       process.exit(1);
     }
     const res = extractVariableSlice(file, symbol, { focusLine });
+    if (!res || res.ok === false) {
+      console.error(res?.error || res?.formatted || res?.summary || `❌ [Slice Failed] Could not slice "${symbol}" in ${file}`);
+      process.exit(1);
+    }
     console.log(res.formatted || res.summary || JSON.stringify(res, null, 2));
   } else if (cmd === 'patch-symbol') {
     const file = args[1];
@@ -946,12 +1044,20 @@ if (process.argv[1] && canonicalCliPath(process.argv[1]) === canonicalCliPath(fi
     }
   } else if (cmd === 'blocks') {
     const sub = args[1] || 'list';
-    if (sub === 'save' && args[2] && args[3]) {
+    if (sub === 'save') {
+      if (!args[2] || !args[3]) {
+        console.error('Usage: node router-cli.mjs blocks (list [query] | save <name> <command> [description])');
+        process.exit(1);
+      }
       const res = saveReusableBlock({ workspaceRoot: process.cwd(), name: args[2], command: args[3], description: args[4] || '' });
       console.log(JSON.stringify(res, null, 2));
       if (!res || res.ok === false) process.exit(1);
-    } else {
+    } else if (sub === 'list') {
       console.log(JSON.stringify({ ok: true, blocks: listReusableBlocks({ workspaceRoot: process.cwd(), query: args[2] || '' }) }, null, 2));
+    } else {
+      console.error(`Unknown blocks subcommand: ${sub}`);
+      console.error('Usage: node router-cli.mjs blocks (list [query] | save <name> <command> [description])');
+      process.exit(1);
     }
   } else if (cmd === 'distill-pitfalls') {
     const distillArgs = args.slice(1);
@@ -996,6 +1102,12 @@ if (process.argv[1] && canonicalCliPath(process.argv[1]) === canonicalCliPath(fi
     const res = knowledgeHub.listInstincts({ workspaceRoot: wsDir, includePromoted, minConfidence: 0.1, limit: 50 });
     if (asJson) {
       console.log(JSON.stringify(res, null, 2));
+    } else if (!res || res.ok === false) {
+      console.error(
+        isEnCli
+          ? `❌ [Project Instincts] Failed to query instincts: ${res?.error || 'unknown error'} (${wsDir})`
+          : `❌ [Инстинкты проекта] Ошибка чтения инстинктов: ${res?.error || 'неизвестная ошибка'} (${wsDir})`
+      );
     } else {
       const items = res.items || [];
       console.log(
@@ -1013,6 +1125,7 @@ if (process.argv[1] && canonicalCliPath(process.argv[1]) === canonicalCliPath(fi
         console.log(`  - [${it.id.slice(0, 8)}] ${confPct}% (x${it.evidenceCount}) ${tag}: ${it.pattern}`);
       }
     }
+    if (!res || res.ok === false) process.exit(1);
   } else if (cmd === 'evolve') {
     const evArgs = args.slice(1);
     let wsDir = process.cwd();
@@ -1109,6 +1222,12 @@ if (process.argv[1] && canonicalCliPath(process.argv[1]) === canonicalCliPath(fi
             anchoredLedger: handoffState.anchoredLedger || { constraints: [], rejected: [], openItems: [] },
           },
         }, null, 2));
+      } else if (!res || res.ok === false) {
+        console.error(
+          isEnCli
+            ? `❌ [3-Layer Session Memory] Query failed: ${res?.error || 'unknown error'} (${wsDir})`
+            : `❌ [3-слойная память сессий] Ошибка запроса: ${res?.error || 'неизвестная ошибка'} (${wsDir})`
+        );
       } else {
         if (ledgerPreview) {
           console.log(`${ledgerPreview}\n`);
@@ -1122,6 +1241,7 @@ if (process.argv[1] && canonicalCliPath(process.argv[1]) === canonicalCliPath(fi
           }
         }
       }
+      if (!res || res.ok === false) process.exit(1);
     }
   } else if (cmd === 'ccr') {
     const ccrArgs = args.slice(1);
@@ -1151,10 +1271,10 @@ if (process.argv[1] && canonicalCliPath(process.argv[1]) === canonicalCliPath(fi
     if (sub === 'init') {
       const targetDir = resolve(args.find((a, idx) => idx > 1 && !a.startsWith('-')) || process.cwd());
       const overwrite = args.includes('--overwrite');
-      const res = initAcceptanceGatesMarkdown(targetDir, { overwrite });
+      const res = initAcceptanceGatesMarkdown(targetDir, { overwrite, lang: cliLang });
       if (args.includes('--json')) {
         console.log(JSON.stringify(res, null, 2));
-      } else if (res.ok) {
+      } else if (res && res.ok) {
         console.log(
           isEnCli
             ? `🚧 [GATES.md] Created acceptance gates template: ${res.outPath} (${res.count} items)`
@@ -1163,11 +1283,11 @@ if (process.argv[1] && canonicalCliPath(process.argv[1]) === canonicalCliPath(fi
       } else {
         console.error(
           isEnCli
-            ? `⚠️ [GATES.md] ${res.reason || 'Failed to create file'} (${res.outPath})`
-            : `⚠️ [GATES.md] ${res.reason || 'Не удалось создать файл'} (${res.outPath})`
+            ? `⚠️ [GATES.md] ${res?.reason || 'Failed to create file'} (${res?.outPath || targetDir})`
+            : `⚠️ [GATES.md] ${res?.reason || 'Не удалось создать файл'} (${res?.outPath || targetDir})`
         );
-        process.exit(1);
       }
+      if (!res || res.ok === false) process.exit(1);
     } else {
       const startIdx = (sub === 'check' || sub === 'status') ? 1 : 0;
       const targetDir = resolve(args.find((a, idx) => idx > startIdx && !a.startsWith('-')) || process.cwd());

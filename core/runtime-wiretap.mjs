@@ -253,11 +253,14 @@ export function ingestRuntimeFault(opts = {}) {
     if (existingIdx >= 0) {
       deduplicated = true;
       const prev = list[existingIdx];
+      const hasNewLine = Number.isInteger(frame?.line) && frame.line > 0;
       savedFault = {
         ...prev,
         occurrences: Number(prev.occurrences || 1) + 1,
         lastSeenAt: nowIso,
         exitCode: parsedExitCode !== null ? parsedExitCode : prev.exitCode,
+        line: hasNewLine ? frame.line : (prev.line || 0),
+        normHash: hasNewLine ? normHash : prev.normHash,
         codeFrame: frame?.codeFrame || prev.codeFrame || '',
       };
       list.splice(existingIdx, 1);
@@ -375,23 +378,48 @@ function parseCommandTokens(cmdStr = '') {
   const tokens = [];
   let cur = '';
   let quote = '';
+  let hasToken = false;
   for (let i = 0; i < cmdStr.length; i++) {
     const ch = cmdStr[i];
     if (quote) {
-      if (ch === quote) quote = '';
-      else cur += ch;
+      if (quote === '"' && ch === '\\') {
+        let bsCount = 0;
+        while (i + bsCount < cmdStr.length && cmdStr[i + bsCount] === '\\') {
+          bsCount += 1;
+        }
+        if (i + bsCount < cmdStr.length && cmdStr[i + bsCount] === '"') {
+          cur += '\\'.repeat(Math.floor(bsCount / 2));
+          if (bsCount % 2 === 1) {
+            cur += '"';
+            i += bsCount;
+          } else {
+            quote = '';
+            i += bsCount;
+          }
+        } else {
+          cur += '\\'.repeat(bsCount);
+          i += bsCount - 1;
+        }
+      } else if (ch === quote) {
+        quote = '';
+      } else {
+        cur += ch;
+      }
     } else if (ch === '"' || ch === "'") {
       quote = ch;
+      hasToken = true;
     } else if (/\s/.test(ch)) {
-      if (cur) {
+      if (hasToken) {
         tokens.push(cur);
         cur = '';
+        hasToken = false;
       }
     } else {
       cur += ch;
+      hasToken = true;
     }
   }
-  if (cur) tokens.push(cur);
+  if (hasToken) tokens.push(cur);
   return tokens;
 }
 
@@ -548,6 +576,7 @@ export function runAutomatedGitBisect(opts = {}) {
   const wtDir = join(baseCache, `bisect-wt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
   const gitEnv = { ...process.env, LC_ALL: 'C', LANG: 'C', LANGUAGE: 'C' };
 
+  let bisectStarted = false;
   try {
     execFileSync('git', ['worktree', 'add', '--detach', wtDir, badSha], {
       cwd: repoRoot,
@@ -566,6 +595,7 @@ export function runAutomatedGitBisect(opts = {}) {
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     }) || '');
+    bisectStarted = true;
 
     const isWin = process.platform === 'win32';
     let resolvedBin = bin;
@@ -681,14 +711,23 @@ export function runAutomatedGitBisect(opts = {}) {
       windowsHide: true,
     }) || '').trim();
     const [fullSha = culpritCommit, subject = '', author = ''] = metaRaw.split(/\r?\n/);
-    const filesRaw = String(execFileSync('git', ['-c', 'core.quotepath=false', 'diff-tree', '--no-commit-id', '--name-only', '-r', culpritCommit], {
+    let filesRaw = String(execFileSync('git', ['-c', 'core.quotepath=false', 'diff-tree', '-m', '--first-parent', '--no-commit-id', '--name-only', '-r', culpritCommit], {
       cwd: wtDir,
       encoding: 'utf8',
       env: gitEnv,
       timeout: 5000,
       windowsHide: true,
     }) || '').trim();
-    const changedFiles = filesRaw ? filesRaw.split(/\r?\n/).filter(Boolean) : [];
+    if (!filesRaw) {
+      filesRaw = String(execFileSync('git', ['-c', 'core.quotepath=false', 'diff-tree', '-m', '--no-commit-id', '--name-only', '-r', culpritCommit], {
+        cwd: wtDir,
+        encoding: 'utf8',
+        env: gitEnv,
+        timeout: 5000,
+        windowsHide: true,
+      }) || '').trim();
+    }
+    const changedFiles = filesRaw ? Array.from(new Set(filesRaw.split(/\r?\n/).filter(Boolean))) : [];
 
     return {
       ok: true,
@@ -705,7 +744,7 @@ export function runAutomatedGitBisect(opts = {}) {
     return { ok: false, error: String(err?.stderr || err?.message || err) };
   } finally {
     try {
-      if (existsSync(wtDir)) {
+      if (bisectStarted && existsSync(join(wtDir, '.git'))) {
         execFileSync('git', ['bisect', 'reset'], { cwd: wtDir, env: gitEnv, windowsHide: true, stdio: 'ignore', timeout: 4000 });
       }
     } catch {}
