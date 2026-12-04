@@ -200,7 +200,7 @@ export function computeChecklistProgress(steps = [], intraStepOps = 0) {
     ? Math.min(0.65, 0.12 + Math.min(8, ops) * 0.065)
     : 0;
   const rawPct = Math.round(basePct + slicePct * intraFraction);
-  const minPct = doneCount > 0 ? Math.round(basePct) : (hasActiveWork ? 4 : 0);
+  const minPct = doneCount > 0 ? Math.min(MAX_RUNNING_PERCENT, Math.round(basePct)) : (hasActiveWork ? 4 : 0);
   const percent = clampInt(rawPct, minPct, MAX_RUNNING_PERCENT, minPct);
   return { currentStep, totalSteps, doneCount, percent };
 }
@@ -457,14 +457,18 @@ function dedupeAndNormalizeChatsMap(chatsObj = {}, registryObj = {}, brainDirs =
       !cleanWs &&
       (wasPoisonedWs || Boolean(rawVal.isUnscopedChat) || rawStoredProj === UNSCOPED_CHAT_PROJECT_RU);
     const cleanProj = wtMeta
-      ? (parentProjHint || (!isPoisonedProj && rawStoredProj !== wtMeta.worktreeDir ? rawStoredProj : '') || extractProjectName('', 'antigravity-model-router'))
+      ? (parentProjHint || (!isPoisonedProj && rawStoredProj !== wtMeta.worktreeDir && rawStoredProj !== UNSCOPED_CHAT_PROJECT_RU ? rawStoredProj : '') || extractProjectName('', 'antigravity-model-router'))
       : (isUnscoped
           ? UNSCOPED_CHAT_PROJECT_RU
-          : ((!isPoisonedProj ? rawStoredProj : '') || extractProjectName(cleanWs)));
-    const cleanProjEn = isUnscoped ? UNSCOPED_CHAT_PROJECT_EN : (rawVal.projectNameEn || cleanProj);
+          : ((!isPoisonedProj && rawStoredProj !== UNSCOPED_CHAT_PROJECT_RU ? rawStoredProj : '') || extractProjectName(cleanWs)));
+    const rawProjEn = String(rawVal.projectNameEn || '').trim();
+    const cleanProjEn = isUnscoped
+      ? UNSCOPED_CHAT_PROJECT_EN
+      : (rawProjEn && rawProjEn !== UNSCOPED_CHAT_PROJECT_EN ? rawProjEn : cleanProj);
     if (
       cleanWs !== (rawVal.workspaceRoot || '') ||
       cleanProj !== (rawVal.projectName || '') ||
+      cleanProjEn !== (rawVal.projectNameEn || '') ||
       Boolean(rawVal.isUnscopedChat) !== isUnscoped
     ) {
       mutated = true;
@@ -995,6 +999,7 @@ function buildPublicChatView(chat, subagents = [], { now = Date.now(), completed
     backgroundTasks: visibleBgTasks,
     backgroundTasksTotalCount: visibleBgTasks.length,
     completedAt: chat.completedAt || 0,
+    startedAt: chat.startedAt || 0,
     updatedAt: chat.updatedAt || 0,
   };
 }
@@ -1654,6 +1659,7 @@ function expireChatToIdle(chat, stepKey = '', now = Date.now()) {
     bgInFlight: false,
     inFlightTool: false,
     inFlightToolName: '',
+    completedAt: 0,
     updatedAt: safeNow,
   };
   if (stepKey) next.lastHandledStepKey = stepKey;
@@ -1687,11 +1693,12 @@ function sweepAndBuildVisibleChats(
           stepTitle: 'Ожидание задачи',
           stageLabel: 'Ожидание задачи',
           formattedText: 'Ожидание задачи',
+          completedAt: 0,
         };
       }
     } else if (c.status === 'error') {
       if (now - Number(c.updatedAt || now) >= 30000) {
-        chatsMap[id] = { ...c, status: 'idle', inFlightTool: false, inFlightToolName: '' };
+        chatsMap[id] = { ...c, status: 'idle', inFlightTool: false, inFlightToolName: '', completedAt: 0 };
       }
     } else if (isStaleChatEntry(c, now)) {
       chatsMap[id] = expireChatToIdle(c);
@@ -1714,14 +1721,34 @@ function sweepAndBuildVisibleChats(
 }
 
 function hydrateStateWithPrimary(state, activeChats = [], defaultProject = 'antigravity-model-router', workspaceRoot = '') {
+  // Precompute latest updatedAt per (runTier, projectName) so primary comparator obeys strict weak ordering
+  const projMaxUpdatedByTier = new Map();
+  for (const c of activeChats) {
+    const runTier = c.status === 'running' || c.status === 'waiting_user' ? 0 : 1;
+    const proj = String(c?.projectName || defaultProject).trim() || defaultProject;
+    const tierKey = `${runTier}\0${proj}`;
+    const ts = Number(c?.updatedAt || 0);
+    const prevMax = projMaxUpdatedByTier.get(tierKey);
+    if (prevMax === undefined || ts > prevMax) {
+      projMaxUpdatedByTier.set(tierKey, ts);
+    }
+  }
   const sorted = [...activeChats].sort((a, b) => {
     const aRun = a.status === 'running' || a.status === 'waiting_user' ? 0 : 1;
     const bRun = b.status === 'running' || b.status === 'waiting_user' ? 0 : 1;
     if (aRun !== bRun) return aRun - bRun;
-    if (a.projectName !== b.projectName) {
-      return Number(b.updatedAt || 0) - Number(a.updatedAt || 0);
+    const projA = String(a?.projectName || defaultProject).trim() || defaultProject;
+    const projB = String(b?.projectName || defaultProject).trim() || defaultProject;
+    if (projA !== projB) {
+      const updatedDiff =
+        (projMaxUpdatedByTier.get(`${bRun}\0${projB}`) ?? 0) -
+        (projMaxUpdatedByTier.get(`${aRun}\0${projA}`) ?? 0);
+      if (updatedDiff !== 0) return updatedDiff;
+      return projA.localeCompare(projB);
     }
-    return (a.chatNumber || 1) - (b.chatNumber || 1);
+    const numDiff = (a.chatNumber || 1) - (b.chatNumber || 1);
+    if (numDiff !== 0) return numDiff;
+    return String(a.conversationId || '').localeCompare(String(b.conversationId || ''));
   });
 
   // Group chats contiguously by project (ordered stably by earliest startedAt) so multi-project views never interleave or jump
@@ -2188,6 +2215,7 @@ export function getTaskProgressSnapshot(opts = {}) {
         chat.status = 'idle';
         chat.inFlightTool = false;
         chat.lastHandledStepKey = tInfo.stepKey || 'restart';
+        chat.completedAt = 0;
         chat.updatedAt = now;
         dirty = true;
       } else if (chat.isSubagent && (parentEval?.reason === 'killed' || parentEval?.reason === 'done')) {
@@ -2255,6 +2283,36 @@ export function getTaskProgressSnapshot(opts = {}) {
           if (isStaleChatEntry({ ...chat, status: 'waiting_user' }, now, tInfo.mtimeMs)) {
             Object.assign(chat, expireChatToIdle(chat, tInfo.stepKey));
             dirty = true;
+          } else if (chat.checklistStepsApplied && Array.isArray(chat.steps) && chat.steps.length > 0) {
+            const preservedSteps = chat.steps.map((s, i) => ({ ...s, index: i + 1 }));
+            const calc = computeChecklistProgress(preservedSteps, chat.checklistStepOps || 0);
+            if (
+              chat.status !== 'waiting_user' ||
+              chat.percent !== calc.percent ||
+              chat.currentStep !== calc.currentStep ||
+              chat.totalSteps !== calc.totalSteps
+            ) {
+              chat.status = 'waiting_user';
+              chat.percent = calc.percent;
+              chat.highWaterPercent = calc.percent;
+              chat.currentStep = calc.currentStep;
+              chat.highWaterStep = calc.currentStep;
+              chat.totalSteps = calc.totalSteps;
+              chat.stepTitle = 'Ожидание ответа пользователя';
+              chat.stageLabel = `Этап ${calc.currentStep} из ${calc.totalSteps}`;
+              chat.formattedText = buildFormattedProgressText({
+                status: 'waiting_user',
+                currentStep: calc.currentStep,
+                totalSteps: calc.totalSteps,
+                stepTitle: chat.stepTitle,
+              });
+              clearStaleEnLabels(chat);
+              chat.steps = preservedSteps;
+              chat.inFlightTool = false;
+              chat.inFlightToolName = '';
+              chat.updatedAt = now;
+              dirty = true;
+            }
           } else {
             const hasEdits = hasCodeEdits(chat, tInfo);
             const nextPct = hasEdits
@@ -2402,7 +2460,7 @@ export function getTaskProgressSnapshot(opts = {}) {
           chat.stepTitle = 'Завершено ✓';
           chat.steps = syncStepsArray(chat.steps || [], total, 'completed');
           chat.formattedText = `Завершено ✓ · Этап ${total} из ${total}`;
-          chat.completedAt = chat.completedAt || now;
+          chat.completedAt = rawChat.status === 'completed' && chat.completedAt ? chat.completedAt : now;
           dirty = true;
         } else if (isStaleChatEntry(chat, now)) {
           Object.assign(chat, expireChatToIdle(chat));
@@ -2424,6 +2482,7 @@ export function getTaskProgressSnapshot(opts = {}) {
         chat.stepTitle = 'Ожидание задачи';
         chat.stageLabel = 'Ожидание задачи';
         chat.formattedText = 'Ожидание задачи';
+        chat.completedAt = 0;
         dirty = true;
       }
     }
@@ -2432,6 +2491,7 @@ export function getTaskProgressSnapshot(opts = {}) {
     if (chat.status === 'running' || chat.status === 'waiting_user' || chat.status === 'completed' || chat.status === 'error') {
       if (chat.status === 'error' && now - Number(chat.updatedAt || now) >= 30000) {
         chat.status = 'idle';
+        chat.completedAt = 0;
         dirty = true;
       } else {
         activeEntries.push(chat);
@@ -2650,7 +2710,8 @@ export function initTaskProgressFromPrompt({
   ensureCacheDir();
   const now = Date.now();
   const cid = normalizeConversationId(conversationId);
-  const cleanWs = sanitizeWorkspaceRoot(workspaceRoot);
+  const rawCleanWs = sanitizeWorkspaceRoot(workspaceRoot);
+  const cleanWs = rawCleanWs && !isBrainOrTempWorkspacePath(rawCleanWs) ? rawCleanWs : '';
 
   return updateJsonAtomicSync(getTaskProgressFile(), createDefaultProgressState, (prev) => {
     const state = prev && typeof prev === 'object' ? { ...createDefaultProgressState(), ...prev } : createDefaultProgressState();
@@ -2680,10 +2741,19 @@ export function initTaskProgressFromPrompt({
     const tailSnapshot = resolvedTranscript
       ? inspectTranscriptTurnState(resolvedTranscript, now, { hostBootAt: Number(state.hostBootAt || 0) })
       : { exists: false };
-    const effectiveInitWsRaw = sanitizeWorkspaceRoot(
-      cleanWs || existingChat?.workspaceRoot || tailSnapshot?.detectedWorkspace || (parentCid ? chatsMap[parentCid]?.workspaceRoot || '' : '')
+    const pickValidInitWs = (...candidates) => {
+      for (const cand of candidates) {
+        const sanitized = sanitizeWorkspaceRoot(cand || '');
+        if (sanitized && !isBrainOrTempWorkspacePath(sanitized)) return sanitized;
+      }
+      return '';
+    };
+    const effectiveInitWs = pickValidInitWs(
+      cleanWs,
+      existingChat?.workspaceRoot,
+      tailSnapshot?.detectedWorkspace,
+      parentCid ? chatsMap[parentCid]?.workspaceRoot : ''
     );
-    const effectiveInitWs = effectiveInitWsRaw && !isBrainOrTempWorkspacePath(effectiveInitWsRaw) ? effectiveInitWsRaw : '';
     const isUnscopedInit = !effectiveInitWs && !isSub;
     const projName = effectiveInitWs
       ? extractProjectName(effectiveInitWs, parentProjHint || existingChat?.projectName || '')
@@ -2719,6 +2789,7 @@ export function initTaskProgressFromPrompt({
       let nextSteps = Array.isArray(existingChat.steps) ? existingChat.steps.map((s) => ({ ...s })) : [];
       const prevStepIdx = Math.max(0, Math.min(Math.max(0, nextSteps.length - 1), (existingChat.highWaterStep || existingChat.currentStep || 1) - 1));
       const hasEdits = hasCodeEdits(existingChat);
+      const preserveChecklist = Boolean(!isPlanReview && existingChat.checklistStepsApplied && nextSteps.length > 0);
       let resumedStep;
       let resumedPct;
       let resumedTitle;
@@ -2743,6 +2814,12 @@ export function initTaskProgressFromPrompt({
           ? clampInt(Math.max(basePriorPct, 82), 50, MAX_RUNNING_PERCENT, 86)
           : clampInt(Math.max(basePriorPct, 28), 16, MAX_PRE_EDIT_PERCENT, 30);
         resumedTitle = 'Ревью этапа архитектором';
+      } else if (preserveChecklist) {
+        nextSteps = nextSteps.map((s, idx) => ({ ...s, index: idx + 1 }));
+        const calc = computeChecklistProgress(nextSteps, existingChat.checklistStepOps || 0);
+        resumedStep = calc.currentStep;
+        resumedPct = calc.percent;
+        resumedTitle = nextSteps[resumedStep - 1]?.title || 'Выполнение согласованного плана';
       } else {
         if (existingChat.status === 'waiting_user' && nextSteps[prevStepIdx]) {
           nextSteps[prevStepIdx].kind = 'question';
@@ -2805,7 +2882,7 @@ export function initTaskProgressFromPrompt({
         stepTitle: resumedTitle,
         stageLabel: `Этап ${resumedStep} из ${nextSteps.length || existingChat.totalSteps}`,
         formattedText: buildFormattedProgressText({ status: 'running', currentStep: resumedStep, totalSteps: nextSteps.length || existingChat.totalSteps, stepTitle: resumedTitle }),
-        steps: syncStepsArray(nextSteps, resumedStep, 'running'),
+        steps: preserveChecklist ? nextSteps : syncStepsArray(nextSteps, resumedStep, 'running'),
         inFlightTool: false,
         inFlightToolName: '',
         workflowParentCheckedAt: Number(existingChat?.workflowParentCheckedAt || 0) || now,
@@ -3916,6 +3993,7 @@ export function recordTaskProgressOnPostTool({
       bgInFlight: false,
       lastPostToolAt: now,
       editedFilesCount,
+      completedAt: 0,
       updatedAt: now,
     };
     clearStaleEnLabels(updatedChat);
@@ -3951,7 +4029,8 @@ export function setExplicitTaskProgress({
   ensureCacheDir();
   const now = Date.now();
   const cid = normalizeConversationId(conversationId);
-  const cleanWs = sanitizeWorkspaceRoot(workspaceRoot);
+  const rawCleanWs = sanitizeWorkspaceRoot(workspaceRoot);
+  const cleanWs = rawCleanWs && !isBrainOrTempWorkspacePath(rawCleanWs) ? rawCleanWs : '';
 
   return updateJsonAtomicSync(getTaskProgressFile(), createDefaultProgressState, (prev) => {
     const state = prev && typeof prev === 'object' ? { ...createDefaultProgressState(), ...prev } : createDefaultProgressState();
@@ -3965,7 +4044,10 @@ export function setExplicitTaskProgress({
     const isDemoEntry = cid === 'demo' || cid.startsWith('demo-') || Boolean(existing?.isDemo) || Boolean(chatsMap.default?.isDemo);
     if ((effectiveParentCid === 'default' && !isDemoEntry) || effectiveParentCid === cid) effectiveParentCid = '';
 
-    const projName = extractProjectName(cleanWs || existing?.workspaceRoot || state.workspaceRoot || '');
+    const effectiveWsRaw = sanitizeWorkspaceRoot(cleanWs || existing?.workspaceRoot || state.workspaceRoot || '');
+    const effectiveWs = effectiveWsRaw && !isBrainOrTempWorkspacePath(effectiveWsRaw) ? effectiveWsRaw : '';
+    const isUnscopedChat = Boolean(!effectiveIsSub && !isDemoEntry && !effectiveWs && existing?.isUnscopedChat);
+    const projName = isUnscopedChat ? UNSCOPED_CHAT_PROJECT_RU : extractProjectName(effectiveWs);
     let chatNumber = existing?.chatNumber || 1;
     let registry = state.chatRegistry;
     if (!effectiveIsSub) {
@@ -4010,7 +4092,8 @@ export function setExplicitTaskProgress({
       parentConversationId: effectiveIsSub ? effectiveParentCid : '',
       agentKind: effectiveIsSub ? (agentKind || existing?.agentKind || 'subagent') : '',
       projectName: projName,
-      workspaceRoot: sanitizeWorkspaceRoot(cleanWs || existing?.workspaceRoot || state.workspaceRoot || ''),
+      projectNameEn: isUnscopedChat ? UNSCOPED_CHAT_PROJECT_EN : projName,
+      workspaceRoot: effectiveWs,
       isDemo: cid === 'demo' || cid === 'default' || cid.startsWith('demo-'),
       status: cleanStatus,
       currentStep: cleanStatus === 'idle' ? 0 : safeCurrent,
@@ -4038,12 +4121,14 @@ export function setExplicitTaskProgress({
     } else {
       clearStaleEnLabels(updatedChat);
     }
+    if (isUnscopedChat) updatedChat.isUnscopedChat = true;
+    else delete updatedChat.isUnscopedChat;
 
     chatsMap[cid] = updatedChat;
     state.chatRegistry = registry;
     state.chats = chatsMap;
-    const visible = sweepAndBuildVisibleChats(chatsMap, state, cid, now, DEFAULT_COMPLETED_HOLD_MS, null, projName, cleanWs);
-    return hydrateStateWithPrimary(state, visible, projName, cleanWs);
+    const visible = sweepAndBuildVisibleChats(chatsMap, state, cid, now, DEFAULT_COMPLETED_HOLD_MS, null, projName, effectiveWs);
+    return hydrateStateWithPrimary(state, visible, projName, effectiveWs);
   });
 }
 
@@ -4129,13 +4214,12 @@ export function finalizeTaskProgressOnStop({
         ? (Number(existing.preStopPercent || 0) || Number(existing.highWaterPercent || 0) || 65)
         : (Number(existing.percent || 0) || Number(existing.highWaterPercent || 0) || 25);
       const nextPct = clampInt(rawPrevPct, 15, MAX_RUNNING_PERCENT, 25);
-      chatsMap[cid] = clearStaleEnLabels({
+      const bgChat = clearStaleEnLabels({
         ...existing,
         transcriptPath: stopTranscript || transcriptPath || existing.transcriptPath || '',
         workspaceRoot: effectiveWs,
         projectName: projName,
         projectNameEn: isUnscopedChat ? UNSCOPED_CHAT_PROJECT_EN : projName,
-        ...(isUnscopedChat ? { isUnscopedChat: true } : {}),
         status: 'running',
         currentStep: curStep,
         totalSteps,
@@ -4161,21 +4245,24 @@ export function finalizeTaskProgressOnStop({
         bgInFlight: true,
         lastStopReason: termStr,
         fullyIdle: false,
+        completedAt: 0,
         updatedAt: now,
       });
+      if (isUnscopedChat) bgChat.isUnscopedChat = true;
+      else delete bgChat.isUnscopedChat;
+      chatsMap[cid] = bgChat;
       state.chats = chatsMap;
       const visible = sweepAndBuildVisibleChats(chatsMap, state, cid, now, DEFAULT_COMPLETED_HOLD_MS, brainDirs, projName, effectiveWs);
       return hydrateStateWithPrimary(state, visible, projName, effectiveWs);
     }
 
     if (isTerminalHandoff) {
-      chatsMap[cid] = {
+      const handoffChat = {
         ...existing,
         transcriptPath: transcriptPath || existing.transcriptPath || '',
         workspaceRoot: effectiveWs,
         projectName: projName,
         projectNameEn: isUnscopedChat ? UNSCOPED_CHAT_PROJECT_EN : projName,
-        ...(isUnscopedChat ? { isUnscopedChat: true } : {}),
         status: existing.status === 'idle' || existing.status === 'completed' ? 'running' : (existing.status || 'running'),
         orchestratorSession: Boolean(existing.orchestratorSession || isOrchestratorMode || /^TERMINAL_STEP_TYPE$/i.test(termStr)),
         pendingPlanHandoff: Boolean(existing.pendingPlanHandoff || /^TERMINAL_STEP_TYPE$/i.test(termStr)),
@@ -4183,8 +4270,12 @@ export function finalizeTaskProgressOnStop({
         inFlightToolName: '',
         lastStopReason: termStr,
         fullyIdle: Boolean(fullyIdle),
+        completedAt: 0,
         updatedAt: now,
       };
+      if (isUnscopedChat) handoffChat.isUnscopedChat = true;
+      else delete handoffChat.isUnscopedChat;
+      chatsMap[cid] = handoffChat;
       state.chats = chatsMap;
       const visible = sweepAndBuildVisibleChats(chatsMap, state, cid, now, DEFAULT_COMPLETED_HOLD_MS, brainDirs, projName, effectiveWs);
       return hydrateStateWithPrimary(state, visible, projName, effectiveWs);
@@ -4194,13 +4285,12 @@ export function finalizeTaskProgressOnStop({
       const canceledBgSource = stopTurnInfo?.exists ? stopTurnInfo.backgroundTasks : existing.backgroundTasks;
       const canceledBgTasks = normalizeBackgroundTasksList(canceledBgSource, { forceCancelRunning: true, recordDurationSamples: true, now });
       const idleChat = expireChatToIdle(existing, stopTurnInfo?.stepKey || existing.lastHandledStepKey || '');
-      chatsMap[cid] = {
+      const canceledChat = {
         ...idleChat,
         transcriptPath: stopTranscript || transcriptPath || existing.transcriptPath || '',
         workspaceRoot: effectiveWs,
         projectName: projName,
         projectNameEn: isUnscopedChat ? UNSCOPED_CHAT_PROJECT_EN : projName,
-        ...(isUnscopedChat ? { isUnscopedChat: true } : {}),
         pendingPlanHandoff: false,
         orchestratorSession: Boolean(existing.orchestratorSession || isOrchestratorMode),
         backgroundTasks: canceledBgTasks,
@@ -4211,6 +4301,9 @@ export function finalizeTaskProgressOnStop({
         fullyIdle: Boolean(fullyIdle),
         updatedAt: now,
       };
+      if (isUnscopedChat) canceledChat.isUnscopedChat = true;
+      else delete canceledChat.isUnscopedChat;
+      chatsMap[cid] = canceledChat;
       state.chats = chatsMap;
       const visible = sweepAndBuildVisibleChats(chatsMap, state, cid, now, DEFAULT_COMPLETED_HOLD_MS, brainDirs, projName, effectiveWs);
       return hydrateStateWithPrimary(state, visible, projName, effectiveWs);
@@ -4238,13 +4331,12 @@ export function finalizeTaskProgressOnStop({
       ? Number(existing.preStopStep || 0)
       : clampInt(existing.highWaterStep || existing.currentStep || totalSteps, 1, totalSteps, totalSteps);
 
-    chatsMap[cid] = clearStaleEnLabels({
+    const finalizedChat = clearStaleEnLabels({
       ...existing,
       transcriptPath: transcriptPath || existing.transcriptPath || '',
       workspaceRoot: effectiveWs,
       projectName: projName,
       projectNameEn: isUnscopedChat ? UNSCOPED_CHAT_PROJECT_EN : projName,
-      ...(isUnscopedChat ? { isUnscopedChat: true } : {}),
       status: nextStatus,
       currentStep: nextStep,
       totalSteps,
@@ -4278,9 +4370,12 @@ export function finalizeTaskProgressOnStop({
       lastStopReason: termStr,
       fullyIdle: Boolean(fullyIdle),
       ...(isErr && stopTurnInfo?.stepKey ? { lastHandledStepKey: stopTurnInfo.stepKey } : {}),
-      completedAt: isErr ? 0 : (existing.completedAt || now),
+      completedAt: isErr ? 0 : (existing.status === 'completed' && existing.completedAt ? existing.completedAt : now),
       updatedAt: now,
     });
+    if (isUnscopedChat) finalizedChat.isUnscopedChat = true;
+    else delete finalizedChat.isUnscopedChat;
+    chatsMap[cid] = finalizedChat;
 
     state.chats = chatsMap;
     const visible = sweepAndBuildVisibleChats(chatsMap, state, cid, now, DEFAULT_COMPLETED_HOLD_MS, brainDirs, projName, effectiveWs);
