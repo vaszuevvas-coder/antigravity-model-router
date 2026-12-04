@@ -9,10 +9,15 @@ import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 
 import {
   buildWinRtTtsPowerShellScript,
+  normalizeRussianVoiceoverText,
   synthesizeEdgeNeuralSegment,
   synthesizeRussianVoiceover,
 } from '../scripts/lib/edge-tts-v2.mjs';
-import { createFfmpegPipeController } from '../scripts/lib/media-runtime.mjs';
+import {
+  createFfmpegPipeController,
+  decodeMonoWavSamples,
+  findBrowserExecutable,
+} from '../scripts/lib/media-runtime.mjs';
 
 registerSuiteLifecycle(test);
 
@@ -327,4 +332,431 @@ test('AUD-458: createFfmpegPipeController.abort() kills FFmpeg before destroying
   const pendingWrite = ctrlBp.writeFrame(Buffer.from('frame-data'));
   ctrlBp.abort();
   await assert.rejects(() => pendingWrite, /FFmpeg failed \(aborted\)/);
+});
+
+test('AUD-376: normalizeRussianVoiceoverText applies customMap overrides regardless of key casing', () => {
+  const out = normalizeRussianVoiceoverText('Память RAM и The Tunnel работают быстро', {
+    RAM: 'ОЗУ',
+    'The Tunnel': 'Таннел',
+  });
+  assert.ok(out.includes('ОЗУ'), `Expected custom RAM override, got: ${out}`);
+  assert.equal(/оперативк/i.test(out), false, `Built-in ram lexicon must not shadow customMap RAM: ${out}`);
+  assert.ok(out.includes('Таннел'), `Expected custom The Tunnel override, got: ${out}`);
+  assert.equal(/Зэ Таннел/i.test(out), false, `Built-in the tunnel lexicon must not shadow customMap: ${out}`);
+
+  const lowerOut = normalizeRussianVoiceoverText('быстрый ram и THE TUNNEL', {
+    RAM: 'озу',
+    'The Tunnel': 'Таннел',
+  });
+  assert.equal(lowerOut, 'быстрый озу и ТАННЕЛ');
+});
+
+test('AUD-373: Google and WinRT fallbacks forward execFileSyncImpl/ffprobeTimeoutMs/timeoutMs and cancel non-OK Google bodies', async () => {
+  const tmpDir = makeTempDir('amr-aud373-');
+  try {
+    const failConnect = () => {
+      const sock = new EventEmitter();
+      sock.write = () => {};
+      sock.destroy = () => {};
+      setImmediate(() => sock.emit('error', new Error('edge_down')));
+      return sock;
+    };
+
+    // 1) Google fallback forwards execFileSyncImpl + ffprobeTimeoutMs into probeAudioDurationSec
+    const googleProbeCalls = [];
+    const googleRes = await synthesizeRussianVoiceover(
+      [{ id: 'g1', text: 'Привет новый мир' }],
+      tmpDir,
+      {
+        connectFn: failConnect,
+        maxEdgeAttempts: 1,
+        ffprobeTimeoutMs: 4321,
+        fetchImpl: async (url) => {
+          if (String(url).includes('translate.google.com')) {
+            return {
+              ok: true,
+              status: 200,
+              arrayBuffer: async () => Buffer.alloc(512, 0x33),
+            };
+          }
+          throw new Error('clock_down');
+        },
+        execFileSyncImpl: (cmd, args, opts) => {
+          googleProbeCalls.push({ cmd, args, timeout: opts?.timeout });
+          if (cmd === 'ffprobe') return '4.50\n';
+          throw new Error(`unexpected cmd: ${cmd}`);
+        },
+      }
+    );
+    assert.equal(googleRes[0].engine, 'google-tts-fallback');
+    assert.equal(googleRes[0].durationSec, 4.5);
+    assert.equal(googleProbeCalls.length, 2, 'Google fallback and final probe must both use injected execFileSyncImpl');
+    assert.ok(googleProbeCalls.every((c) => c.cmd === 'ffprobe' && c.timeout === 4321));
+    const googleWordTotalMs = googleRes[0].words.reduce((acc, w) => acc + w.durationMs, 0);
+    assert.ok(Math.abs(googleWordTotalMs - 4500) <= 20, `Expected word timings ~4500ms, got ${googleWordTotalMs}`);
+
+    // 2) Non-OK Google TTS response cancels body stream AND WinRT fallback forwards ffprobeTimeoutMs
+    let cancelCalls = 0;
+    const winrtProbeCalls = [];
+    const winrtRes = await synthesizeRussianVoiceover(
+      [{ id: 'w1', text: 'Проверка резервного синтеза' }],
+      tmpDir,
+      {
+        connectFn: failConnect,
+        maxEdgeAttempts: 1,
+        platform: 'win32',
+        ffprobeTimeoutMs: 3456,
+        fetchImpl: async (url) => {
+          if (String(url).includes('translate.google.com')) {
+            return {
+              ok: false,
+              status: 503,
+              body: {
+                cancel: async () => {
+                  cancelCalls += 1;
+                },
+              },
+            };
+          }
+          throw new Error('clock_down');
+        },
+        execFileSyncImpl: (cmd, args, opts) => {
+          if (cmd === 'powershell') return '';
+          if (cmd === 'ffmpeg') {
+            const outMp3 = args[args.length - 1];
+            fs.writeFileSync(outMp3, Buffer.alloc(512, 0x44));
+            return '';
+          }
+          if (cmd === 'ffprobe') {
+            winrtProbeCalls.push({ timeout: opts?.timeout });
+            return '3.20\n';
+          }
+          throw new Error(`unexpected cmd: ${cmd}`);
+        },
+      }
+    );
+    assert.equal(cancelCalls, 1, 'Non-OK Google TTS response must cancel response body');
+    assert.equal(winrtRes[0].engine, 'winrt-pavel-fallback');
+    assert.equal(winrtProbeCalls.length, 2);
+    assert.ok(winrtProbeCalls.every((c) => c.timeout === 3456));
+    const winrtWordTotalMs = winrtRes[0].words.reduce((acc, w) => acc + w.durationMs, 0);
+    assert.ok(Math.abs(winrtWordTotalMs - 3200) <= 20, `Expected WinRT word timings ~3200ms, got ${winrtWordTotalMs}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AUD-375: synthesizeWinRtFallbackSegment rejects empty or truncated (<256 byte) MP3 outputs and removes corrupt file', async () => {
+  const tmpDir = makeTempDir('amr-aud375-');
+  try {
+    const failConnect = () => {
+      const sock = new EventEmitter();
+      sock.write = () => {};
+      sock.destroy = () => {};
+      setImmediate(() => sock.emit('error', new Error('edge_down')));
+      return sock;
+    };
+    const failFetch = async () => {
+      throw new Error('google_down');
+    };
+
+    for (const badBytes of [0, 120]) {
+      const segId = `trunc-${badBytes}`;
+      const outPath = path.join(tmpDir, `${segId}.mp3`);
+      await assert.rejects(
+        () => synthesizeRussianVoiceover(
+          [{ id: segId, text: 'Тест короткого файла' }],
+          tmpDir,
+          {
+            connectFn: failConnect,
+            maxEdgeAttempts: 1,
+            fetchImpl: failFetch,
+            platform: 'win32',
+            execFileSyncImpl: (cmd, args) => {
+              if (cmd === 'powershell') return '';
+              if (cmd === 'ffmpeg') {
+                fs.writeFileSync(args[args.length - 1], Buffer.alloc(badBytes, 0x11));
+                return '';
+              }
+              throw new Error(`unexpected cmd: ${cmd}`);
+            },
+          }
+        ),
+        /empty\/truncated audio/i
+      );
+      assert.equal(fs.existsSync(outPath), false, `Corrupt ${badBytes}-byte MP3 must be unlinked`);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AUD-374: synthesizeRussianVoiceover rejects Windows DOS device names/illegal chars and breaks retries on deterministic FS errors', async () => {
+  const tmpDir = makeTempDir('amr-aud374-');
+  try {
+    let connectCalls = 0;
+    const badIds = ['NUL', 'con', 'PRN', 'AUX', 'COM1', 'LPT9.extra', 'seg<1>', 'seg?1', 'seg*1', 'seg"1', 'seg|1', 'seg\x07', 'seg.'];
+    for (const badId of badIds) {
+      await assert.rejects(
+        () => synthesizeRussianVoiceover(
+          [{ id: badId, text: 'Привет' }],
+          tmpDir,
+          {
+            fetchImpl: async () => { throw new Error('clock_down'); },
+            connectFn: () => {
+              connectCalls += 1;
+              throw new Error('should_not_connect');
+            },
+          }
+        ),
+        /Invalid voiceover segment id/
+      );
+    }
+    assert.equal(connectCalls, 0, 'Invalid segment IDs must fail fast before Edge connect');
+
+    // Deterministic FS write error (EISDIR when target .mp3 path is an existing directory)
+    // must break out of retry loop immediately without 6 retries or Google/WinRT fallbacks
+    const blockingDir = path.join(tmpDir, 'dir_collision.mp3');
+    fs.mkdirSync(blockingDir, { recursive: true });
+    let edgeAttempts = 0;
+    let googleCalls = 0;
+    let psCalls = 0;
+    await assert.rejects(
+      () => synthesizeRussianVoiceover(
+        [{ id: 'dir_collision', text: 'Привет мир' }],
+        tmpDir,
+        {
+          maxEdgeAttempts: 6,
+          platform: 'win32',
+          connectFn: () => {
+            edgeAttempts += 1;
+            return createTrackedEdgeSocket({ audioBytes: 1024 });
+          },
+          fetchImpl: async (url) => {
+            if (String(url).includes('translate.google.com')) googleCalls += 1;
+            throw new Error('clock_down');
+          },
+          execFileSyncImpl: (cmd) => {
+            if (cmd === 'powershell') psCalls += 1;
+            return '';
+          },
+        }
+      ),
+      (err) => err && (err.code === 'EISDIR' || err.code === 'EPERM' || err.code === 'EACCES')
+    );
+    assert.equal(edgeAttempts, 1, 'Deterministic local FS error must not retry 6 times');
+    assert.equal(googleCalls, 0, 'Deterministic local FS error must not fall back to Google TTS');
+    assert.equal(psCalls, 0, 'Deterministic local FS error must not fall back to WinRT TTS');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AUD-377: synthesizeRussianVoiceover honors seg.allowSsmlBreaks=false and fails fast on marker-only segments', async () => {
+  const tmpDir = makeTempDir('amr-aud377-');
+  try {
+    // 1) Per-segment allowSsmlBreaks: false overrides options.allowSsmlBreaks: true
+    const res = await synthesizeRussianVoiceover(
+      [{ id: 'optout', text: 'Первая фраза | [pause:200ms] <breath/> вторая фраза', allowSsmlBreaks: false }],
+      tmpDir,
+      {
+        allowSsmlBreaks: true,
+        fetchImpl: async () => { throw new Error('clock_down'); },
+        connectFn: () => createTrackedEdgeSocket({ audioBytes: 1024 }),
+        execFileSyncImpl: () => '2.0\n',
+      }
+    );
+    assert.equal(res[0].ttsText.includes('|'), false, 'Pipe pause marker must be stripped when seg.allowSsmlBreaks=false');
+    assert.equal(res[0].ttsText.includes('[pause:'), false, 'Pause tag must be stripped when seg.allowSsmlBreaks=false');
+    assert.equal(res[0].ttsText.includes('<breath'), false, 'Breath tag must be stripped when seg.allowSsmlBreaks=false');
+    assert.match(res[0].ttsText, /Первая фраза,\s*вторая фраза/);
+
+    // 2) Marker-only segments must fail fast without retrying Edge or running fallbacks
+    for (const allowSsmlBreaks of [false, true]) {
+      let edgeCalls = 0;
+      let googleCalls = 0;
+      await assert.rejects(
+        () => synthesizeRussianVoiceover(
+          [{ id: `markers-${allowSsmlBreaks}`, text: '<|sfx:sigh|> | [pause:120ms] <breath/>' }],
+          tmpDir,
+          {
+            allowSsmlBreaks,
+            maxEdgeAttempts: 6,
+            connectFn: () => {
+              edgeCalls += 1;
+              return createTrackedEdgeSocket({ audioBytes: 1024 });
+            },
+            fetchImpl: async (url) => {
+              if (String(url).includes('translate.google.com')) googleCalls += 1;
+              throw new Error('clock_down');
+            },
+          }
+        ),
+        /requires non-empty text/
+      );
+      assert.equal(edgeCalls, 0, `Marker-only segment (allowSsmlBreaks=${allowSsmlBreaks}) must not invoke Edge`);
+      assert.equal(googleCalls, 0, `Marker-only segment (allowSsmlBreaks=${allowSsmlBreaks}) must not invoke Google`);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AUD-462: findBrowserExecutable never probes CWD-relative paths when LOCALAPPDATA is empty or relative', () => {
+  assert.equal(typeof findBrowserExecutable, 'function');
+  if (process.platform !== 'win32') return;
+
+  const tmpDir = makeTempDir('amr-aud462-');
+  try {
+    const fakeEdgeRel = path.join(tmpDir, 'Microsoft', 'Edge', 'Application', 'msedge.exe');
+    fs.mkdirSync(path.dirname(fakeEdgeRel), { recursive: true });
+    fs.writeFileSync(fakeEdgeRel, 'fake-binary');
+
+    const moduleUrl = new URL('../scripts/lib/media-runtime.mjs', import.meta.url).href;
+    const probeInChild = (envOverrides) => {
+      const out = execFileSync(
+        process.execPath,
+        ['-e', `import(${JSON.stringify(moduleUrl)}).then((m) => process.stdout.write(JSON.stringify(m.findBrowserExecutable())))`],
+        {
+          cwd: tmpDir,
+          encoding: 'utf8',
+          windowsHide: true,
+          timeout: 15000,
+          env: {
+            ...process.env,
+            CDP_BROWSER_PATH: '',
+            CHROME_PATH: '',
+            EDGE_PATH: '',
+            ProgramFiles: path.join(tmpDir, '__nonexistent_pf__'),
+            'ProgramFiles(x86)': path.join(tmpDir, '__nonexistent_pf86__'),
+            ...envOverrides,
+          },
+        }
+      );
+      return JSON.parse(out);
+    };
+
+    assert.equal(probeInChild({ LOCALAPPDATA: '' }), null, 'Empty LOCALAPPDATA must not resolve CWD-relative msedge.exe');
+    assert.equal(probeInChild({ LOCALAPPDATA: '.' }), null, 'Relative LOCALAPPDATA must not resolve CWD-relative msedge.exe');
+    assert.equal(
+      probeInChild({ LOCALAPPDATA: tmpDir }),
+      fakeEdgeRel,
+      'Absolute LOCALAPPDATA must still discover browser executable'
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AUD-460: createFfmpegPipeController rejects finish() on early code-0 exit during backpressure and records fatalErr on stdin close', async () => {
+  const makeBackpressureFf = () => {
+    const ff = new EventEmitter();
+    ff.pid = 0;
+    ff.exitCode = null;
+    ff.signalCode = null;
+    ff.killed = false;
+    ff.stderr = new EventEmitter();
+    ff.stdin = new EventEmitter();
+    ff.stdin.destroyed = false;
+    ff.stdin.writableEnded = false;
+    ff.stdin.write = () => false;
+    ff.stdin.end = () => { ff.stdin.writableEnded = true; };
+    ff.stdin.destroy = () => { ff.stdin.destroyed = true; };
+    ff.kill = () => { ff.killed = true; };
+    return ff;
+  };
+
+  // 1) FFmpeg exits with code 0 while writeFrame is waiting on backpressure
+  const ff1 = makeBackpressureFf();
+  const ctrl1 = createFfmpegPipeController(ff1, { writeTimeoutMs: 5000, finishTimeoutMs: 5000 });
+  const write1 = ctrl1.writeFrame(Buffer.from('frame'));
+  queueMicrotask(() => {
+    ff1.exitCode = 0;
+    ff1.emit('close', 0, null);
+  });
+  await assert.rejects(() => write1, /FFmpeg exited during write/);
+  await assert.rejects(() => ctrl1.finish(), /FFmpeg exited during write/);
+
+  // 2) ff.stdin closes while draining, followed by code-0 exit -> finish() must still reject
+  const ff2 = makeBackpressureFf();
+  const ctrl2 = createFfmpegPipeController(ff2, { writeTimeoutMs: 5000, finishTimeoutMs: 5000 });
+  const write2 = ctrl2.writeFrame(Buffer.from('frame'));
+  queueMicrotask(() => {
+    ff2.stdin.destroyed = true;
+    ff2.stdin.emit('close');
+    ff2.exitCode = 0;
+    ff2.emit('close', 0, null);
+  });
+  await assert.rejects(() => write2, /stdin closed while draining/);
+  await assert.rejects(() => ctrl2.finish(), /stdin closed while draining/);
+
+  // 3) writeFrame called after stdin already destroyed sets fatalErr so subsequent finish() rejects
+  const ff3 = makeBackpressureFf();
+  ff3.stdin.destroyed = true;
+  const ctrl3 = createFfmpegPipeController(ff3, { finishTimeoutMs: 5000 });
+  await assert.rejects(() => ctrl3.writeFrame(Buffer.from('frame')), /stdin closed early/);
+  ff3.exitCode = 0;
+  ff3.emit('close', 0, null);
+  await assert.rejects(() => ctrl3.finish(), /stdin closed early/);
+});
+
+test('AUD-459: createFfmpegPipeController.finish() rejects immediately on synchronous ff.stdin.end() error without hanging', async () => {
+  for (const finishTimeoutMs of [0, 60000]) {
+    const ff = new EventEmitter();
+    ff.pid = 0;
+    ff.exitCode = null;
+    ff.signalCode = null;
+    ff.killed = false;
+    ff.stderr = new EventEmitter();
+    ff.stdin = new EventEmitter();
+    ff.stdin.destroyed = false;
+    ff.stdin.writableEnded = false;
+    ff.stdin.write = () => true;
+    ff.stdin.end = () => {
+      throw new Error('EPIPE_SYNC_END');
+    };
+    ff.stdin.destroy = () => { ff.stdin.destroyed = true; };
+    ff.kill = () => { ff.killed = true; };
+
+    const ctrl = createFfmpegPipeController(ff, { finishTimeoutMs });
+    await assert.rejects(() => ctrl.finish(), /EPIPE_SYNC_END/);
+    await assert.rejects(() => ctrl.finish(), /EPIPE_SYNC_END/);
+  }
+});
+
+test('AUD-461: decodeMonoWavSamples validates RIFF/WAVE header and returns empty array when data chunk is missing', () => {
+  // 1) Non-WAV buffer >= 44 bytes must return empty Float32Array
+  const garbage = Buffer.alloc(64, 0x5a);
+  assert.equal(decodeMonoWavSamples(garbage).length, 0);
+
+  // 2) Truncated RIFF/WAVE with fmt + LIST metadata (>= 44 bytes) and NO data chunk must return empty
+  const noData = Buffer.alloc(64);
+  noData.write('RIFF', 0, 'ascii');
+  noData.writeUInt32LE(56, 4);
+  noData.write('WAVE', 8, 'ascii');
+  noData.write('fmt ', 12, 'ascii');
+  noData.writeUInt32LE(16, 16);
+  noData.writeUInt16LE(1, 20);
+  noData.writeUInt16LE(1, 22);
+  noData.writeUInt32LE(24000, 24);
+  noData.writeUInt32LE(48000, 28);
+  noData.writeUInt16LE(2, 32);
+  noData.writeUInt16LE(16, 34);
+  noData.write('LIST', 36, 'ascii');
+  noData.writeUInt32LE(20, 40);
+  noData.write('INFOTEST_METADATA_20', 44, 'ascii');
+  assert.equal(decodeMonoWavSamples(noData).length, 0);
+
+  // 3) Valid RIFF/WAVE with LIST metadata followed by real data chunk decodes only data samples
+  const withListAndData = Buffer.alloc(64 + 12);
+  noData.copy(withListAndData, 0, 0, 64);
+  withListAndData.writeUInt32LE(68, 4);
+  withListAndData.write('data', 64, 'ascii');
+  withListAndData.writeUInt32LE(4, 68);
+  withListAndData.writeInt16LE(16384, 72);
+  withListAndData.writeInt16LE(-16384, 74);
+  const samples = decodeMonoWavSamples(withListAndData);
+  assert.equal(samples.length, 2);
+  assert.ok(Math.abs(samples[0] - 0.5) < 0.001);
+  assert.ok(Math.abs(samples[1] + 0.5) < 0.001);
 });

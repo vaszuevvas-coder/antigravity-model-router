@@ -18,17 +18,27 @@ export function findBrowserExecutable() {
 
   const candidates = [];
   if (process.platform === 'win32') {
-    const localAppData = process.env.LOCALAPPDATA || '';
-    const pf = process.env.ProgramFiles || 'C:\\Program Files';
-    const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
-    candidates.push(
-      path.join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-      path.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-      path.join(localAppData, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-      path.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-      path.join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-      path.join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-    );
+    const localAppData = (process.env.LOCALAPPDATA || '').trim();
+    const pf = (process.env.ProgramFiles || '').trim() || 'C:\\Program Files';
+    const pf86 = (process.env['ProgramFiles(x86)'] || '').trim() || 'C:\\Program Files (x86)';
+    if (path.isAbsolute(pf86)) {
+      candidates.push(path.join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'));
+    }
+    if (path.isAbsolute(pf)) {
+      candidates.push(path.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'));
+    }
+    if (localAppData && path.isAbsolute(localAppData)) {
+      candidates.push(path.join(localAppData, 'Microsoft', 'Edge', 'Application', 'msedge.exe'));
+    }
+    if (path.isAbsolute(pf)) {
+      candidates.push(path.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'));
+    }
+    if (path.isAbsolute(pf86)) {
+      candidates.push(path.join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe'));
+    }
+    if (localAppData && path.isAbsolute(localAppData)) {
+      candidates.push(path.join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe'));
+    }
   } else if (process.platform === 'darwin') {
     candidates.push(
       '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -44,7 +54,7 @@ export function findBrowserExecutable() {
   }
 
   for (const p of candidates) {
-    if (p && fs.existsSync(p)) return p;
+    if (p && path.isAbsolute(p) && fs.existsSync(p)) return p;
   }
   return null;
 }
@@ -126,8 +136,11 @@ export function createFfmpegPipeController(
       exited = true;
       exitCode = code;
       if (code === 0 && !fatalErr) {
-        failDrainWaiters(new Error('FFmpeg exited during write'));
-        finishOk();
+        if (drainWaiters.size > 0) {
+          finishErr(new Error('FFmpeg exited during write'));
+        } else {
+          finishOk();
+        }
       } else {
         const reason = fatalErr || new Error(`${errorPrefix} (${code ?? signal}): ${ffStderr.slice(-600)}`);
         finishErr(reason);
@@ -139,7 +152,9 @@ export function createFfmpegPipeController(
   const writeFrame = async (buf) => {
     if (fatalErr) throw fatalErr;
     if (exited || !ff.stdin || ff.stdin.destroyed || ff.stdin.writableEnded) {
-      throw fatalErr || new Error(`FFmpeg stdin closed early (${exitCode}): ${ffStderr.slice(-600)}`);
+      const err = fatalErr || new Error(`FFmpeg stdin closed early (${exitCode}): ${ffStderr.slice(-600)}`);
+      fatalErr = fatalErr || err;
+      throw fatalErr;
     }
     let ok = false;
     try {
@@ -151,7 +166,9 @@ export function createFfmpegPipeController(
     if (ok) return;
     if (fatalErr) throw fatalErr;
     if (exited || ff.stdin.destroyed || ff.stdin.writableEnded) {
-      throw fatalErr || new Error(`FFmpeg exited during backpressure (${exitCode}): ${ffStderr.slice(-600)}`);
+      const err = fatalErr || new Error(`FFmpeg exited during backpressure (${exitCode}): ${ffStderr.slice(-600)}`);
+      fatalErr = fatalErr || err;
+      throw fatalErr;
     }
     await new Promise((resolve, reject) => {
       let drainTimer = null;
@@ -174,7 +191,9 @@ export function createFfmpegPipeController(
       function onStdinClose() {
         drainWaiters.delete(waiter);
         waiter.cleanup();
-        reject(fatalErr || new Error(`FFmpeg stdin closed while draining (${exitCode}): ${ffStderr.slice(-600)}`));
+        const err = fatalErr || new Error(`FFmpeg stdin closed while draining (${exitCode}): ${ffStderr.slice(-600)}`);
+        fatalErr = fatalErr || err;
+        reject(fatalErr);
       }
       if (Number.isFinite(writeTimeoutMs) && writeTimeoutMs > 0) {
         drainTimer = setTimeout(() => {
@@ -199,7 +218,10 @@ export function createFfmpegPipeController(
         ff.stdin.end();
       }
     } catch (err) {
-      fatalErr = fatalErr || err;
+      const wrapped = err instanceof Error ? err : new Error(String(err));
+      fatalErr = fatalErr || wrapped;
+      finishErr(fatalErr);
+      throw fatalErr;
     }
     if (Number.isFinite(finishTimeoutMs) && finishTimeoutMs > 0) {
       let finishTimer = null;
@@ -257,18 +279,26 @@ export function decodeMonoWavSamples(wavBuf) {
   if (!Buffer.isBuffer(wavBuf) || wavBuf.length < 44) {
     return new Float32Array(0);
   }
+  if (wavBuf.toString('ascii', 0, 4) !== 'RIFF' || wavBuf.toString('ascii', 8, 12) !== 'WAVE') {
+    return new Float32Array(0);
+  }
   let pos = 12;
-  let dataOffset = 44;
-  let dataLength = Math.max(0, wavBuf.length - 44);
+  let foundData = false;
+  let dataOffset = 0;
+  let dataLength = 0;
   while (pos + 8 <= wavBuf.length) {
     const id = wavBuf.toString('ascii', pos, pos + 4);
     const sz = wavBuf.readUInt32LE(pos + 4);
     if (id === 'data') {
+      foundData = true;
       dataOffset = pos + 8;
       dataLength = Math.max(0, Math.min(sz, wavBuf.length - dataOffset));
       break;
     }
     pos += 8 + sz + (sz % 2);
+  }
+  if (!foundData || dataLength < 2) {
+    return new Float32Array(0);
   }
   const safeBytes = Math.max(0, Math.min(dataLength, wavBuf.length - dataOffset));
   const count = Math.floor(safeBytes / 2);

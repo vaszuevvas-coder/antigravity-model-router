@@ -352,7 +352,17 @@ function preserveCaseMatch(source, replacement) {
 export function normalizeRussianVoiceoverText(text = '', customMap = {}) {
   let out = String(text || '').replace(/\s+/g, ' ').trim();
   if (!out) return '';
-  const merged = { ...RUSSIAN_TTS_LEXICON, ...(customMap && typeof customMap === 'object' ? customMap : {}) };
+  const merged = Object.create(null);
+  for (const [k, v] of Object.entries(RUSSIAN_TTS_LEXICON)) {
+    if (!k) continue;
+    merged[k.toLowerCase()] = v;
+  }
+  if (customMap && typeof customMap === 'object') {
+    for (const [k, v] of Object.entries(customMap)) {
+      if (!k) continue;
+      merged[k.toLowerCase()] = v;
+    }
+  }
   const keys = Object.keys(merged).sort((a, b) => b.length - a.length);
   for (const key of keys) {
     if (!key) continue;
@@ -843,7 +853,14 @@ function estimateWordTimingsFromText(text, totalMs) {
   });
 }
 
-async function synthesizeGoogleFallbackSegment({ text, outMp3Path, fetchImpl = fetch }) {
+async function synthesizeGoogleFallbackSegment({
+  text,
+  outMp3Path,
+  fetchImpl = fetch,
+  execFileSyncImpl,
+  ffprobeTimeoutMs,
+  timeoutMs,
+}) {
   const cleanText = String(text || '').trim();
   if (!cleanText) {
     throw new Error('synthesizeGoogleFallbackSegment requires non-empty text');
@@ -856,7 +873,10 @@ async function synthesizeGoogleFallbackSegment({ text, outMp3Path, fetchImpl = f
   for (const part of parts) {
     const url = `https://translate.google.com/translate_tts?ie=UTF-8&tl=ru&client=tw-ob&q=${encodeURIComponent(part)}`;
     const r = await fetchImpl(url, { signal: AbortSignal.timeout(10000) });
-    if (!r.ok) throw new Error(`Google TTS HTTP ${r.status}`);
+    if (!r.ok) {
+      try { await r?.body?.cancel?.(); } catch {}
+      throw new Error(`Google TTS HTTP ${r.status}`);
+    }
     bufs.push(Buffer.from(await r.arrayBuffer()));
   }
   const merged = Buffer.concat(bufs);
@@ -864,7 +884,12 @@ async function synthesizeGoogleFallbackSegment({ text, outMp3Path, fetchImpl = f
     throw new Error(`Google TTS returned empty/truncated audio (${merged.length} bytes)`);
   }
   fs.writeFileSync(outMp3Path, merged);
-  const probedSec = probeAudioDurationSec(outMp3Path);
+  const probeOpts = {
+    ...(execFileSyncImpl ? { execFileSyncImpl } : {}),
+    ...(ffprobeTimeoutMs !== undefined ? { ffprobeTimeoutMs } : {}),
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+  };
+  const probedSec = probeAudioDurationSec(outMp3Path, probeOpts);
   const estMs = Math.max(800, cleanText.split(/\s+/).filter(Boolean).length * 320);
   const durMs = probedSec > 0 ? Math.round(probedSec * 1000) : estMs;
   return {
@@ -917,7 +942,13 @@ $reader.ReadBytes($bytes)
 `;
 }
 
-function synthesizeWinRtFallbackSegment({ text, outMp3Path, execFileSyncImpl = execFileSync }) {
+function synthesizeWinRtFallbackSegment({
+  text,
+  outMp3Path,
+  execFileSyncImpl = execFileSync,
+  ffprobeTimeoutMs,
+  timeoutMs,
+}) {
   const cleanText = String(text || '').trim();
   if (!cleanText) {
     throw new Error('synthesizeWinRtFallbackSegment requires non-empty text');
@@ -950,16 +981,36 @@ function synthesizeWinRtFallbackSegment({ text, outMp3Path, execFileSyncImpl = e
     try { fs.unlinkSync(wavPath); } catch {}
     try { fs.unlinkSync(txtPath); } catch {}
   }
-  const probedSec = probeAudioDurationSec(outMp3Path, { execFileSyncImpl });
+  let outBytes = 0;
+  try {
+    outBytes = fs.statSync(outMp3Path).size;
+  } catch {
+    outBytes = 0;
+  }
+  if (outBytes < 256) {
+    try { fs.unlinkSync(outMp3Path); } catch {}
+    throw new Error(`WinRT TTS returned empty/truncated audio (${outBytes} bytes)`);
+  }
+  const probeOpts = {
+    execFileSyncImpl,
+    ...(ffprobeTimeoutMs !== undefined ? { ffprobeTimeoutMs } : {}),
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+  };
+  const probedSec = probeAudioDurationSec(outMp3Path, probeOpts);
   const estMs = Math.max(800, cleanText.split(/\s+/).filter(Boolean).length * 320);
   const durMs = probedSec > 0 ? Math.round(probedSec * 1000) : estMs;
   return {
     engine: 'winrt-pavel-fallback',
     audioPath: outMp3Path,
     words: estimateWordTimingsFromText(cleanText, durMs),
-    bytes: fs.statSync(outMp3Path).size,
+    bytes: outBytes,
   };
 }
+
+const INVALID_WIN_SEG_ID_RE = /[<>:"/\\|?*\x00-\x1f]/;
+const TRAILING_DOT_SPACE_RE = /[. ]$/;
+const WIN_RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
+const DETERMINISTIC_FS_ERR_CODES = new Set(['EINVAL', 'ENOENT', 'EACCES', 'EPERM', 'ENOSPC', 'EISDIR']);
 
 /**
  * Synthesizes an array of Russian voiceover segments with Edge Neural TTS v2 (+ fallbacks)
@@ -993,7 +1044,14 @@ export async function synthesizeRussianVoiceover(segments, outDir, rawOpts = {})
   for (const seg of segList) {
     if (!seg || typeof seg !== 'object' || !seg.id) continue;
     const segId = String(seg.id).trim();
-    if (!segId || segId === '.' || segId === '..' || /[/\\:\0]/.test(segId)) {
+    if (
+      !segId ||
+      segId === '.' ||
+      segId === '..' ||
+      INVALID_WIN_SEG_ID_RE.test(segId) ||
+      TRAILING_DOT_SPACE_RE.test(segId) ||
+      WIN_RESERVED_DEVICE_RE.test(segId)
+    ) {
       throw new Error(`Invalid voiceover segment id: "${seg.id}"`);
     }
     const mp3Path = path.resolve(resolvedOutDir, `${segId}.mp3`);
@@ -1001,16 +1059,17 @@ export async function synthesizeRussianVoiceover(segments, outDir, rawOpts = {})
     if (!relOut || relOut.startsWith('..') || path.isAbsolute(relOut) || relOut.includes(path.sep)) {
       throw new Error(`Segment path escapes outDir: "${segId}"`);
     }
+    const useSsmlExtras = Boolean(seg.allowSsmlBreaks ?? options.allowSsmlBreaks);
     const rawSegText = normalizeRussianVoiceoverText(
       stripControlTagsBeforePauseSplit(String(seg.ttsText || seg.text || '').trim(), {
-        breathAsPause: Boolean(seg.allowSsmlBreaks || options.allowSsmlBreaks),
+        breathAsPause: useSsmlExtras,
       })
     );
-    if (!rawSegText) {
+    const plainSegText = stripTtsMarkersForPlainText(rawSegText);
+    if (!rawSegText || !plainSegText) {
       throw new Error(`Voiceover segment "${segId}" requires non-empty text`);
     }
-    const useSsmlExtras = Boolean(seg.allowSsmlBreaks || options.allowSsmlBreaks);
-    const segText = useSsmlExtras ? rawSegText : stripTtsMarkersForPlainText(rawSegText);
+    const segText = useSsmlExtras ? rawSegText : plainSegText;
     const segRate = seg.rate || rate;
     const segPitch = seg.pitch || pitch;
     const segContour = useSsmlExtras ? (seg.contour || options.contour || '') : '';
@@ -1041,6 +1100,9 @@ export async function synthesizeRussianVoiceover(segments, outDir, rawOpts = {})
         break;
       } catch (edgeErr) {
         lastEdgeErr = edgeErr;
+        if (DETERMINISTIC_FS_ERR_CODES.has(edgeErr?.code)) {
+          throw edgeErr;
+        }
         // Refresh clock offset if Edge rejected Sec-MS-GEC with 403/upgrade error
         if (attempt < maxEdgeAttempts && /\b403\b|upgrade/i.test(String(edgeErr?.message || ''))) {
           try {
@@ -1056,11 +1118,21 @@ export async function synthesizeRussianVoiceover(segments, outDir, rawOpts = {})
       }
     }
     if (!res) {
-      const plainFallbackText = stripTtsMarkersForPlainText(rawSegText);
+      const plainFallbackText = plainSegText;
+      const fallbackProbeOpts = {
+        ...(options.execFileSyncImpl ? { execFileSyncImpl: options.execFileSyncImpl } : {}),
+        ...(options.ffprobeTimeoutMs !== undefined ? { ffprobeTimeoutMs: options.ffprobeTimeoutMs } : {}),
+        ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+      };
       let googleErr = null;
       let winRtErr = null;
       try {
-        res = await synthesizeGoogleFallbackSegment({ text: plainFallbackText, outMp3Path: mp3Path, fetchImpl });
+        res = await synthesizeGoogleFallbackSegment({
+          text: plainFallbackText,
+          outMp3Path: mp3Path,
+          fetchImpl,
+          ...fallbackProbeOpts,
+        });
       } catch (err) {
         googleErr = err;
         const targetPlatform = options.platform || process.platform;
@@ -1069,7 +1141,7 @@ export async function synthesizeRussianVoiceover(segments, outDir, rawOpts = {})
             res = synthesizeWinRtFallbackSegment({
               text: plainFallbackText,
               outMp3Path: mp3Path,
-              ...(options.execFileSyncImpl ? { execFileSyncImpl: options.execFileSyncImpl } : {}),
+              ...fallbackProbeOpts,
             });
           } catch (wErr) {
             winRtErr = wErr;
