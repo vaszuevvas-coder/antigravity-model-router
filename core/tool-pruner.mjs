@@ -609,6 +609,7 @@ export function compileUserIntentToTechSpec(userPrompt = '', rawOptions = {}) {
 
   const targetFiles = [];
   const targetFileSet = new Set();
+  const existingBasenames = new Set();
   const contracts = [];
   const contractSet = new Set();
   const verifyHints = [];
@@ -636,6 +637,7 @@ export function compileUserIntentToTechSpec(userPrompt = '', rawOptions = {}) {
           }
           if (normHitFile && !targetFileSet.has(hitKey) && targetFiles.length < 3) {
             targetFileSet.add(hitKey);
+            existingBasenames.add(normHitFile.split('/').pop().toLowerCase());
             targetFiles.push(syms.length > 0 ? `${normHitFile}(${syms.slice(0, 2).join(',')})` : normHitFile);
           }
           if (normHitFile && /(?:^|\/)tests?\/|\.test\.|\.spec\./i.test(normHitFile) && !verifySet.has(hitKey)) {
@@ -651,7 +653,6 @@ export function compileUserIntentToTechSpec(userPrompt = '', rawOptions = {}) {
     const fileScanText = promptText.length > 12000 ? promptText.slice(0, 12000) : promptText;
     const pathRefs = fileScanText.match(/(?<![a-zA-Z0-9_.\\/-])[a-zA-Z0-9_.-]+[\\/][a-zA-Z0-9_.\\/-]+\.[a-zA-Z0-9]{1,6}/g) || [];
     const rootRefs = fileScanText.match(/(?<![a-zA-Z0-9_.\\/-])[a-zA-Z0-9_-]+\.(?:mjs|cjs|js|ts|tsx|jsx|py|go|rs|java|cs|cpp|c|h|json|css|scss|html|vue|svelte|md|ya?ml|toml)\b/gi) || [];
-    const existingBasenames = new Set(targetFiles.map((f) => normalizeRelPath(f).split('/').pop().toLowerCase()));
     const addFileRef = (rawRef, skipIfBasenameExists = false) => {
       const fileRef = normalizeRelPath(rawRef);
       const refKey = normalizeDepKey(fileRef);
@@ -1668,10 +1669,10 @@ export function buildAdaptive3DOptionsBlueprint(rawOpts = {}) {
   const modelTag = isEn
     ? (recModelEn || recModelRu || (isProSub
         ? 'Orchestrator (Neon · High)'
-        : 'Orchestrator (Neon · High) / Orchestrator (Carbon · Medium/High)'))
+        : 'Orchestrator (Neon · High) / Orchestrator (Carbon · High)'))
     : (recModelRu || (isProSub
         ? 'Orchestrator (Neon · Высокий)'
-        : 'Orchestrator (Neon · Высокий) / Orchestrator (Carbon · Средний/Высокий)'));
+        : 'Orchestrator (Neon · Высокий) / Orchestrator (Carbon · Высокий)'));
 
   let slots;
   if ((m.depth === 'deep_arch' && m.breadth !== 'wide') || (m.riskMode === 'exploratory' && m.breadth === 'narrow')) {
@@ -1941,8 +1942,9 @@ export function estimateTaskGradeAndThinkingBudget(userPrompt = '', rawState = {
   const resolveFollowGrade = () =>
     context.prevProposedGrade ||
     (context.prevTurnGrade && context.prevTurnGrade !== 'S' ? context.prevTurnGrade : null) ||
+    (context.prevWasReadOnly ? 'M' : null) ||
     context.prevTurnGrade ||
-    (context.prevWasReadOnly ? 'M' : matrix3D.grade) ||
+    matrix3D.grade ||
     'M';
 
   const isExplicitStructuredReply = /^A1\s*:/i.test(promptText);
@@ -2261,7 +2263,7 @@ export function buildTerseModeDirective(mode = 'off') {
  */
 export function resolveAutoSpecMode(promptText = '', state = {}) {
   const text = String(promptText || '');
-  const m = /(?:^|\s)\/autospec(?:\s+(off|auto|always))?\b/i.exec(text);
+  const m = /(?:^|\s)\/autospec(?:\s+(?:chat|thinking))?(?:\s+(off|auto|always))?\b/i.exec(text);
   if (m) {
     return (m[1] || 'always').toLowerCase();
   }
@@ -2279,7 +2281,7 @@ export function resolveAutoSpecMode(promptText = '', state = {}) {
  */
 export function resolveAutoSpecOutput(promptText = '', state = {}) {
   const text = String(promptText || '');
-  const m = /(?:^|\s)\/autospec\s+(chat|thinking)\b/i.exec(text);
+  const m = /(?:^|\s)\/autospec(?:\s+(?:off|auto|always))?\s+(chat|thinking)\b/i.exec(text);
   if (m) return m[1].toLowerCase();
   if (/(?:^|\s)\/spec\s+chat\b/i.test(text)) return 'chat';
   if (/(?:^|\s)\/spec\s+thinking\b/i.test(text)) return 'thinking';

@@ -698,12 +698,24 @@ function fallbackRecallCompactionFacts({ convoId = 'default', wsPath = '', query
   return { recalled: top, formattedHint };
 }
 
-function scheduleBackgroundGpuWarm(wsPath, delayMs = 200, { bypassCooldown = false } = {}) {
+export function scheduleBackgroundGpuWarm(wsPath, delayMs = 200, { bypassCooldown = false, deps = null } = {}) {
   if (!wsPath || daemonShuttingDown) return;
   try {
-    const st = loadRamSettings();
+    const loadSettingsFn = typeof deps?.loadRamSettings === 'function' ? deps.loadRamSettings : loadRamSettings;
+    const loadGpuCfgFn = typeof deps?.loadGpuConfig === 'function' ? deps.loadGpuConfig : loadGpuConfig;
+    const probeGpuFn = typeof deps?.probeNvidiaGpu === 'function' ? deps.probeNvidiaGpu : probeNvidiaGpu;
+    const evalThermalFn = typeof deps?.evaluateGpuThermalAndLoadGuard === 'function'
+      ? deps.evaluateGpuThermalAndLoadGuard
+      : evaluateGpuThermalAndLoadGuard;
+    const ensureOllamaFn = typeof deps?.ensureOllamaRunning === 'function' ? deps.ensureOllamaRunning : ensureOllamaRunning;
+    const enforceVramFn = typeof deps?.enforceVramCapInOllama === 'function' ? deps.enforceVramCapInOllama : enforceVramCapInOllama;
+    const indexSkillVectorsFn = typeof deps?.indexSkillVectors === 'function' ? deps.indexSkillVectors : indexSkillVectors;
+    const warmVectorsFn = typeof deps?.warmWorkspaceVectorsOnce === 'function' ? deps.warmWorkspaceVectorsOnce : warmWorkspaceVectorsOnce;
+    const targetEngine = deps?.engine || engine;
+
+    const st = loadSettingsFn();
     if (!st.enabled) return;
-    const gpuCfg = loadGpuConfig();
+    const gpuCfg = loadGpuCfgFn();
     if (!gpuCfg.gpuEnabled) return;
     const absRoot = path.resolve(wsPath);
     const key = process.platform === 'win32' ? absRoot.toLowerCase() : absRoot;
@@ -733,26 +745,26 @@ function scheduleBackgroundGpuWarm(wsPath, delayMs = 200, { bypassCooldown = fal
       if (daemonShuttingDown || !registeredWorkspaces.has(key)) return;
       if (isForegroundGpuLeaseActive() || isLocalChatActive() || activeChatIpcCount > 0) return;
       try {
-        const hw = probeNvidiaGpu();
-        const bgGuard = evaluateGpuThermalAndLoadGuard(hw, { isBackground: true });
+        const hw = probeGpuFn();
+        const bgGuard = evalThermalFn(hw, { isBackground: true });
         if (bgGuard.throttled) return;
         if (hw?.available && hw.freeMb < 1500) return;
-        const ready = await ensureOllamaRunning(gpuCfg);
+        const ready = await ensureOllamaFn(gpuCfg);
         if (!ready?.ok || daemonShuttingDown) return;
         if (isForegroundGpuLeaseActive() || isLocalChatActive() || activeChatIpcCount > 0) return;
-        await enforceVramCapInOllama({ cfgOverride: gpuCfg }).catch(() => {});
+        await enforceVramFn({ cfgOverride: gpuCfg }).catch(() => {});
         if (!gpuCfg.gpuSemanticSearch || daemonShuttingDown) return;
         if (isForegroundGpuLeaseActive() || isLocalChatActive() || activeChatIpcCount > 0) return;
-        await indexSkillVectors({ cfgOverride: gpuCfg, priority: 'background' }).catch(() => {});
-        if (daemonShuttingDown || !registeredWorkspaces.has(key) || !loadRamSettings().enabled) return;
+        await indexSkillVectorsFn({ wsAbsRoot: absRoot, cfgOverride: gpuCfg, priority: 'background' }).catch(() => {});
+        if (daemonShuttingDown || !registeredWorkspaces.has(key) || !loadSettingsFn().enabled) return;
         if (isForegroundGpuLeaseActive() || isLocalChatActive() || activeChatIpcCount > 0) return;
-        const warmRes = await engine.warmWorkspaceAsync(absRoot);
+        const warmRes = await targetEngine.warmWorkspaceAsync(absRoot);
         const ws = warmRes?.files
           ? warmRes
-          : (warmRes?.ok ? engine.getOrCreateWorkspace(absRoot) : null);
+          : (warmRes?.ok ? targetEngine.getOrCreateWorkspace(absRoot) : null);
         if (ws && ws.files.size > 0 && !daemonShuttingDown) {
           if (isForegroundGpuLeaseActive() || isLocalChatActive() || activeChatIpcCount > 0) return;
-          await warmWorkspaceVectorsOnce(ws.absRoot, ws.files, {
+          await warmVectorsFn(ws.absRoot, ws.files, {
             maxNewFiles: 180,
             ensureEmbed: true,
             priority: 'background',
@@ -766,21 +778,39 @@ function scheduleBackgroundGpuWarm(wsPath, delayMs = 200, { bypassCooldown = fal
   } catch {}
 }
 
-function scheduleDebouncedFileReindex(wsAbsRoot, entry, targetEngine = engine, deferCount = 0) {
+export function scheduleDebouncedFileReindex(wsAbsRoot, entry, targetEngine = engine, deferCount = 0, opts = null) {
   if (daemonShuttingDown || !wsAbsRoot || !entry?.relPath || !entry?.buf) return;
   try {
+    const debounceMs = Number.isFinite(opts?.delayMs) && opts.delayMs >= 0 ? opts.delayMs : 1500;
+    const deferDelayMs = Number.isFinite(opts?.deferDelayMs) && opts.deferDelayMs >= 0 ? opts.deferDelayMs : 2000;
+    const loadSettingsFn = typeof opts?.loadRamSettings === 'function' ? opts.loadRamSettings : loadRamSettings;
+    const indexSingleFileFn = typeof opts?.indexSingleFileVector === 'function' ? opts.indexSingleFileVector : indexSingleFileVector;
+    const scheduleBgWarmFn = typeof opts?.scheduleBackgroundGpuWarm === 'function'
+      ? opts.scheduleBackgroundGpuWarm
+      : scheduleBackgroundGpuWarm;
+
     const wsKey = normWsKey(wsAbsRoot);
     const relPath = entry.relPath;
     const key = `${wsKey}::${relPath}`;
     const prev = debouncedReindexTimers.get(key);
-    if (prev) clearTimeout(prev);
+    if (prev) {
+      clearTimeout(prev);
+      debouncedReindexTimers.delete(key);
+    }
 
-    if (debouncedReindexTimers.size >= 64) {
-      for (const timerHandle of debouncedReindexTimers.values()) {
-        try { clearTimeout(timerHandle); } catch {}
+    const wsPrefix = `${wsKey}::`;
+    const wsTimers = [];
+    for (const [k, timerHandle] of debouncedReindexTimers.entries()) {
+      if (k.startsWith(wsPrefix)) {
+        wsTimers.push([k, timerHandle]);
       }
-      debouncedReindexTimers.clear();
-      scheduleBackgroundGpuWarm(wsAbsRoot, 2500, { bypassCooldown: true });
+    }
+    if (wsTimers.length >= 64) {
+      for (const [k, timerHandle] of wsTimers) {
+        try { clearTimeout(timerHandle); } catch {}
+        debouncedReindexTimers.delete(k);
+      }
+      scheduleBgWarmFn(wsAbsRoot, 2500, { bypassCooldown: true });
       return;
     }
 
@@ -791,20 +821,25 @@ function scheduleDebouncedFileReindex(wsAbsRoot, entry, targetEngine = engine, d
         if (daemonShuttingDown) return;
         try {
           if ((isLocalChatActive() || isForegroundGpuLeaseActive() || activeChatIpcCount > 0) && attempt < 4) {
-            scheduleTick(2000, attempt + 1);
+            scheduleTick(deferDelayMs, attempt + 1);
             return;
           }
-          const ws = targetEngine?.workspaces?.get(wsKey);
-          const liveEntry = ws?.files?.get(relPath) || entry;
+          if (!loadSettingsFn().enabled) return;
+          let liveEntry = entry;
+          if (targetEngine?.workspaces && typeof targetEngine.workspaces.get === 'function') {
+            const ws = targetEngine.workspaces.get(wsKey);
+            if (!ws || !ws.files || !ws.files.has(relPath)) return;
+            liveEntry = ws.files.get(relPath);
+          }
           if (!liveEntry?.buf) return;
-          await indexSingleFileVector(wsAbsRoot, relPath, liveEntry.buf, { priority: 'background' });
+          await indexSingleFileFn(wsAbsRoot, relPath, liveEntry.buf, { priority: 'background' });
         } catch {}
       }, delayMs);
       if (typeof timer.unref === 'function') timer.unref();
       debouncedReindexTimers.set(key, timer);
     };
 
-    scheduleTick(1500, deferCount);
+    scheduleTick(debounceMs, deferCount);
   } catch {}
 }
 
@@ -1107,6 +1142,7 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
       mode: 'report',
       maxClusters: Number(body.maxClusters) || 8,
       maxGodNodes: Number(body.maxGodNodes) || 6,
+      startWatcher: !isEphemeral,
     });
     return { status: 200, body: res };
   }
@@ -1139,6 +1175,7 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
     const res = targetEngine.findGraphPath(wsPath, body.from || '', body.to || '', {
       maxDepth,
       direction,
+      startWatcher: !isEphemeral,
     });
     return { status: 200, body: res };
   }
@@ -1562,9 +1599,34 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
   }
 
   if (method === 'POST' && url === '/gpu/distill') {
-    const resDistill = body?.filePath
-      ? await distillLocalFile(body)
-      : await distillText(body || {});
+    const runDistillFile = typeof opts.distillLocalFile === 'function' ? opts.distillLocalFile : distillLocalFile;
+    const runDistillText = typeof opts.distillText === 'function' ? opts.distillText : distillText;
+    const safeBody = body && typeof body === 'object' ? body : {};
+    const distillWorkspaceRoot = resolveDefaultWorkspace(
+      safeBody.workspaceRoot || safeBody.wsPath,
+      typeof safeBody.filePath === 'string' ? safeBody.filePath : ''
+    );
+    const commonOpts = {
+      workspaceRoot: distillWorkspaceRoot,
+      ...(safeBody.query !== undefined ? { query: safeBody.query } : {}),
+      ...(safeBody.mode !== undefined ? { mode: safeBody.mode } : {}),
+      ...(safeBody.maxOutputTokens !== undefined ? { maxOutputTokens: safeBody.maxOutputTokens } : {}),
+      ...(safeBody.timeoutMs !== undefined ? { timeoutMs: safeBody.timeoutMs } : {}),
+      ...(safeBody.lang !== undefined ? { lang: safeBody.lang } : {}),
+      ...(safeBody.strictTimeout !== undefined ? { strictTimeout: safeBody.strictTimeout } : {}),
+      ...(safeBody.minFreeVramMb !== undefined ? { minFreeVramMb: safeBody.minFreeVramMb } : {}),
+    };
+    const resDistill = safeBody.filePath
+      ? await runDistillFile({
+          ...commonOpts,
+          filePath: safeBody.filePath,
+          ...(safeBody.startLine !== undefined ? { startLine: safeBody.startLine } : {}),
+          ...(safeBody.endLine !== undefined ? { endLine: safeBody.endLine } : {}),
+        })
+      : await runDistillText({
+          ...commonOpts,
+          ...(safeBody.text !== undefined ? { text: safeBody.text } : {}),
+        });
     return { status: 200, body: resDistill };
   }
 
@@ -3144,6 +3206,7 @@ export async function executeMcpTool(name, args = {}, opts = {}) {
     case 'ram_graph_query': {
       if (!st.enabled) return ramDisabledRes('ram_graph_query');
       registerWs(wsRoot);
+      const isEphemeral = isEphemeralOrScratchWorkspace(wsRoot) || isEphemeralTestWorkspace(wsRoot);
       const res = activeEngine.queryKnowledgeGraph(wsRoot, {
         mode: safeArgs.mode || 'summary',
         from: safeArgs.from || '',
@@ -3153,6 +3216,7 @@ export async function executeMcpTool(name, args = {}, opts = {}) {
         direction: safeArgs.direction || 'both',
         maxClusters: safeArgs.maxClusters,
         maxGodNodes: safeArgs.maxGodNodes,
+        startWatcher: !isEphemeral,
       });
       return { text: res.formatted, isError: !res.ok };
     }

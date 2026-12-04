@@ -226,6 +226,33 @@ export function normalizeModelProfile(rawModelName = '') {
     };
   }
 
+  // 5b. Gemini Flash (non-lite Flash models, e.g. Gemini 2.5/3.8/4 Flash)
+  if (/(?:^|[^a-z])flash(?=$|[^a-z])/i.test(lower)) {
+    const isG4 = lower.includes('gemini 4') || lower.includes('gemini-4');
+    return {
+      id: lower.replace(/[^a-z0-9._-]+/g, '-').replace(/^-|-$/g, '') || 'gemini-flash',
+      rawName: raw,
+      label: raw.slice(0, 40),
+      shortLabel: raw.slice(0, 22),
+      displayRu: raw.slice(0, 26),
+      displayEn: raw.slice(0, 26),
+      tier: 'flash',
+      plannerTier: null,
+      executorTier: 'flash',
+      thinkingLevel,
+      thinkingLevelRu,
+      thinkingLevelEn,
+      isOrchestrator: false,
+      isCarbon: false,
+      isHydrogen: false,
+      isNeon: false,
+      isGemini4: isG4,
+      isFlash: true,
+      contextWindowTokens: 1_000_000,
+      defaultCompactionThreshold: LEGACY_DEFAULT_COMPACTION_THRESHOLD,
+    };
+  }
+
   if (raw && lower !== 'none' && lower !== 'inherit' && lower !== 'auto') {
     const isG4 = lower.includes('gemini 4') || lower.includes('gemini-4');
     const isGemini = isG4 || lower.includes('gemini');
@@ -1769,7 +1796,7 @@ function evaluateSelectorMatchBase({
 
   // 0. 3D-ветка A: Узкая или средняя по числу файлов (1–3F), ВЫСОКАЯ когнитивная глубина (Deep -> Direct Neon High/XHigh)
   if (depth === 'deep_arch' && (breadth === 'narrow' || breadth === 'moderate')) {
-    if ((modelProfile.isNeon && (lvl === 'high' || lvl === 'xhigh')) || (modelProfile.isCarbon && lvl === 'high')) {
+    if ((modelProfile.isNeon && (lvl === 'high' || lvl === 'xhigh')) || (modelProfile.isCarbon && (lvl === 'high' || !lvl))) {
       return {
         match: 'optimal',
         currentDisplayRu: cur,
@@ -1877,7 +1904,7 @@ function evaluateSelectorMatchBase({
 
   // 0. 3D-ветка D: Плотные/хрупкие файлы (>=450L / fragility) или критическое ядро (Critical-Blast) в 1–3 файлах -> Direct Neon High
   if (preferDirectExecution && depth === 'integrated' && (breadth === 'narrow' || breadth === 'moderate')) {
-    if ((modelProfile.isNeon && (lvl === 'high' || lvl === 'xhigh')) || (modelProfile.isCarbon && lvl === 'high')) {
+    if ((modelProfile.isNeon && (lvl === 'high' || lvl === 'xhigh')) || (modelProfile.isCarbon && (lvl === 'high' || !lvl))) {
       return {
         match: 'optimal',
         currentDisplayRu: cur,
@@ -1967,7 +1994,7 @@ function evaluateSelectorMatchBase({
         tipEn: cTip.tipEn,
       };
     }
-    if ((modelProfile.isCarbon && lvl === 'high') || (modelProfile.isNeon && lvl !== 'low')) {
+    if ((modelProfile.isCarbon && (lvl === 'high' || !lvl)) || (modelProfile.isNeon && lvl !== 'low')) {
       return {
         match: 'optimal',
         currentDisplayRu: cur,
@@ -1997,7 +2024,7 @@ function evaluateSelectorMatchBase({
     (breadth === 'wide' && depth === 'integrated' && isHighBlast)
   ) {
     if (
-      (modelProfile.isCarbon && lvl === 'high') ||
+      (modelProfile.isCarbon && (lvl === 'high' || !lvl)) ||
       (modelProfile.isNeon && (lvl === 'xhigh' || (lvl === 'high' && (isProSub || preferDirectExecution))))
     ) {
       const orchTip = !preferDirectExecution
@@ -2110,7 +2137,7 @@ function evaluateSelectorMatchBase({
         tipEn: cTip.tipEn,
       };
     }
-    if ((modelProfile.isCarbon && lvl === 'high') || (modelProfile.isNeon && lvl !== 'low')) {
+    if ((modelProfile.isCarbon && (lvl === 'high' || !lvl)) || (modelProfile.isNeon && lvl !== 'low')) {
       const orchTip = !preferDirectExecution
         ? `💡 Совет по режиму: в логе IDE указан ${cur} (если это одиночная модель, а не Оркестратор) — для обычной мульти-файловой задачи L быстрее и на 24% экономнее по квоте включить Orchestrator (Neon · Высокий).`
         : '';
