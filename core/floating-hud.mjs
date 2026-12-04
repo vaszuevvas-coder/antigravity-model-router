@@ -64,11 +64,13 @@ export function buildWpfFloatingHudScript(opts = {}) {
   const runtimeFile = safeOpts.runtimeFile ?? getHudRuntimeFile();
   const positionFile = safeOpts.positionFile ?? getHudPositionFile();
   const lang = safeOpts.lang ?? '';
-  const esc = (p) => String(p).replace(/'/g, "''");
-  const rawLang = String(lang || '').trim().toLowerCase();
-  const hudLang = rawLang === 'en' || rawLang === 'ru'
-    ? rawLang
-    : normalizeLang(readActiveUiLanguage(PLUGIN_ROOT), 'en');
+  const esc = (p) => String(p ?? '')
+    .replace(/[\0\r\n]/g, '')
+    .replace(/['\u2018\u2019\u201a\u201b]/g, '$&$&');
+  const explicitLang = normalizeLang(lang, 'en') === normalizeLang(lang, 'ru')
+    ? normalizeLang(lang, 'en')
+    : null;
+  const hudLang = explicitLang ?? normalizeLang(readActiveUiLanguage(PLUGIN_ROOT), 'en');
   const isEnHud = hudLang === 'en';
   const palette = {
     outerBg: '#E81E202B',
@@ -207,9 +209,9 @@ function Set-DefaultHudPosition {
 
 Set-DefaultHudPosition
 
-if (Test-Path $PositionFile) {
+if (Test-Path -LiteralPath $PositionFile) {
   try {
-    $posRaw = Get-Content -Path $PositionFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    $posRaw = Get-Content -LiteralPath $PositionFile -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($null -ne $posRaw.left -and $null -ne $posRaw.top) {
       $workArea = [System.Windows.SystemParameters]::WorkArea
       if ($posRaw.left -ge ($workArea.Left - 100) -and $posRaw.left -le ($workArea.Right - 80) -and
@@ -349,9 +351,9 @@ $timer.Add_Tick({
 
   # 3. Poll progress JSON & runtime stop flag every ~200ms (every 5 ticks)
   if (($script:tickCount % 5) -eq 0) {
-    if (Test-Path $RuntimeFile) {
+    if (Test-Path -LiteralPath $RuntimeFile) {
       try {
-        $rt = Get-Content -Path $RuntimeFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        $rt = Get-Content -LiteralPath $RuntimeFile -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($rt.stopRequested -eq $true -or $rt.enabled -eq $false) {
           $timer.Stop()
           $window.Close()
@@ -360,13 +362,13 @@ $timer.Add_Tick({
       } catch {}
     }
 
-    if (Test-Path $ProgressFile) {
+    if (Test-Path -LiteralPath $ProgressFile) {
       try {
-        $item = Get-Item $ProgressFile -ErrorAction SilentlyContinue
+        $item = Get-Item -LiteralPath $ProgressFile -ErrorAction SilentlyContinue
         if ($null -ne $item -and $item.LastWriteTimeUtc -ne $script:lastMtime) {
-          $script:lastMtime = $item.LastWriteTimeUtc
-          $p = Get-Content -Path $ProgressFile -Raw -Encoding UTF8 | ConvertFrom-Json
+          $p = Get-Content -LiteralPath $ProgressFile -Raw -Encoding UTF8 | ConvertFrom-Json
           if ($null -ne $p) {
+            $script:lastMtime = $item.LastWriteTimeUtc
             $script:targetPct = [double]($p.percent)
             ${isEnHud
               ? `if ($p.formattedTextEn) {
@@ -520,8 +522,9 @@ export function resetFloatingHudPosition() {
   ensureCacheDir();
   atomicWriteJsonSync(getHudPositionFile(), { left: null, top: null, resetAt: Date.now() });
   const st = getFloatingHudStatus();
-  if (st.running) {
-    return ensureFloatingHudRunning({ forceRestart: true });
+  if (process.platform === 'win32' && st.running) {
+    const stopRes = stopFloatingHud();
+    return { ok: true, reset: true, running: false, stoppedPid: stopRes.stoppedPid };
   }
   return { ok: true, reset: true };
 }
@@ -562,7 +565,12 @@ export function runFloatingHudDemo(opts = {}) {
     const t = setTimeout(() => {
       activeDemoTimers.delete(t);
       if (runSeq !== demoRunSeq) return;
-      fn();
+      try {
+        fn();
+      } catch (err) {
+        // Best-effort async demo step: isolate transient I/O errors so timer callbacks never crash the host process.
+        void err;
+      }
     }, delayMs);
     activeDemoTimers.add(t);
     if (typeof t.unref === 'function') t.unref();
