@@ -308,20 +308,31 @@ export async function launchBrowserCdp(browserExe, userDataDir, options = {}) {
       } catch {}
       if (!pageWsUrl && isProcRunning() && !signal?.aborted) {
         await new Promise((r) => {
-          const onAb = () => {
+          const cleanupSleep = () => {
             clearTimeout(t);
+            signal?.removeEventListener('abort', onWake);
+            proc.off?.('exit', onWake);
+          };
+          const onWake = () => {
+            cleanupSleep();
             r();
           };
           const t = setTimeout(() => {
-            signal?.removeEventListener('abort', onAb);
+            cleanupSleep();
             r();
           }, 80);
-          signal?.addEventListener('abort', onAb, { once: true });
+          signal?.addEventListener('abort', onWake, { once: true });
+          proc.once?.('exit', onWake);
         });
       }
     }
     if (signal?.aborted) {
       throw getAbortError();
+    }
+    if (!pageWsUrl && (proc.exitCode !== null || proc.signalCode !== null)) {
+      throw new Error(
+        `Browser terminated before CDP page target became ready (code=${proc.exitCode}, signal=${proc.signalCode})`
+      );
     }
     if (!pageWsUrl) {
       throw new Error('No CDP page target found');
@@ -546,6 +557,74 @@ async function animateMapCamera(cdp, framesDir, startIdx, {
   return idx;
 }
 
+export const GPU_MODEL_REDACTION_RE =
+  /(?:NVIDIA\s+)?(?:GeForce\s+)?(?:RTX|GTX)\s*\d{3,4}(?:\s*Ti)?(?:\s*SUPER)?|(?:AMD\s+)?Radeon(?:\s+(?:RX|PRO|Pro|Vega))?\s*(?:[A-Z]?\d{3,4}|VII)(?:\s*(?:XTX|XT|GRE|M|Pro))?|(?:Intel\s+)?Arc\s*[AB]\d{3,4}M?/gi;
+
+export function redactGpuModelText(text = '') {
+  return String(text || '').replace(GPU_MODEL_REDACTION_RE, 'Локальный Ollama GPU');
+}
+
+export async function waitForProjectGraphReadyInPage(opts = {}) {
+  const timeoutMs = Number.isFinite(opts?.timeoutMs) ? opts.timeoutMs : 14000;
+  const pollMs = Number.isFinite(opts?.pollMs) ? opts.pollMs : 80;
+  const settleMs = Number.isFinite(opts?.settleMs) ? opts.settleMs : 650;
+  if (typeof openProjectGraphModal === 'function') await openProjectGraphModal({ inlineOnly: true });
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (typeof pgState !== 'undefined' && Array.isArray(pgState.nodes) && pgState.nodes.length > 0 && !pgState.loading) {
+      break;
+    }
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+  const ready =
+    typeof pgState !== 'undefined' &&
+    Array.isArray(pgState.nodes) &&
+    pgState.nodes.length > 0 &&
+    !pgState.loading;
+  if (!ready) {
+    const nodeCount = typeof pgState !== 'undefined' && Array.isArray(pgState.nodes) ? pgState.nodes.length : 0;
+    const loadingState = typeof pgState !== 'undefined' ? Boolean(pgState.loading) : null;
+    const errDetail = typeof pgState !== 'undefined' && pgState?.error ? `, error=${pgState.error}` : '';
+    throw new Error(
+      `Project Graph load timed out or returned empty graph (nodes=${nodeCount}, loading=${loadingState}${errDetail})`
+    );
+  }
+  if (settleMs > 0) await new Promise((r) => setTimeout(r, settleMs));
+  if (!Array.isArray(pgState.nodes) || pgState.nodes.length === 0 || pgState.loading) {
+    throw new Error(
+      `Project Graph became empty or loading after settle (nodes=${pgState?.nodes?.length || 0}, loading=${Boolean(pgState?.loading)})`
+    );
+  }
+  return {
+    folderNodes: pgState.nodes.length,
+    folderEdges: pgState.edges?.length || 0,
+    stats: document.getElementById('pgStatsPill')?.textContent?.trim() || '',
+  };
+}
+
+export async function activateHotspotsAndAwaitChurnInPage(opts = {}) {
+  const timeoutMs = Number.isFinite(opts?.timeoutMs) ? opts.timeoutMs : 8000;
+  const pollMs = Number.isFinite(opts?.pollMs) ? opts.pollMs : 60;
+  const settleMs = Number.isFinite(opts?.settleMs) ? opts.settleMs : 120;
+  pgState.mode = 'global';
+  pgState.focusFile = '';
+  if (typeof pgSetLens === 'function') await pgSetLens('hotspots');
+  const churnDeadline = Date.now() + timeoutMs;
+  while (
+    Date.now() < churnDeadline &&
+    (!pgState?.churnLoaded || pgState?.churnLoading) &&
+    (pgState?.churnLoading || !pgState?.churnError)
+  ) {
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+  if (settleMs > 0) await new Promise((r) => setTimeout(r, settleMs));
+  return {
+    churnLoaded: Boolean(pgState?.churnLoaded),
+    churnLoading: Boolean(pgState?.churnLoading),
+    churnError: String(pgState?.churnError || ''),
+  };
+}
+
 async function main() {
   const browserExe = findBrowserExecutable();
   if (!browserExe) throw new Error('Headless Chromium/Edge binary not found');
@@ -634,7 +713,8 @@ async function main() {
     await cdp.send('Page.navigate', { url: `${originUrl}/` });
     await load1;
 
-    await cdp.evaluate(async () => {
+    await cdp.evaluate(async (gpuRedactSource, gpuRedactFlags) => {
+      const gpuRedactRe = new RegExp(gpuRedactSource, gpuRedactFlags);
       const deadline = Date.now() + 12000;
       let hydrated = false;
       while (Date.now() < deadline) {
@@ -676,8 +756,10 @@ async function main() {
           const walker = document.createTreeWalker(hwCard, NodeFilter.SHOW_TEXT);
           let tNode;
           while ((tNode = walker.nextNode())) {
-            if (/RTX\s*40\d\d|GeForce|Radeon/i.test(tNode.nodeValue || '')) {
-              tNode.nodeValue = tNode.nodeValue.replace(/(?:NVIDIA\s+)?(?:GeForce\s+)?RTX\s*\d{4}(?:\s*Ti)?(?:\s*SUPER)?/gi, 'Локальный Ollama GPU');
+            const prev = tNode.nodeValue || '';
+            const next = prev.replace(gpuRedactRe, 'Локальный Ollama GPU');
+            if (next !== prev) {
+              tNode.nodeValue = next;
             }
           }
         }
@@ -776,7 +858,7 @@ async function main() {
       if (window.__demoCursor) window.__demoCursor.move(380, 260);
       if (typeof flushVisibleBlockRenders === 'function') flushVisibleBlockRenders();
       cleanLivePanelForShowcase();
-    });
+    }, GPU_MODEL_REDACTION_RE.source, GPU_MODEL_REDACTION_RE.flags);
 
     const cockpitClicks = [];
     const cockpitTypeFrames = [];
@@ -858,20 +940,7 @@ async function main() {
     await cdp.evaluate(() => window.__demoCursor?.hide());
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 980, height: 900, deviceScaleFactor: 1, mobile: false });
 
-    const graphMeta = await cdp.evaluate(async () => {
-      if (typeof openProjectGraphModal === 'function') await openProjectGraphModal({ inlineOnly: true });
-      const deadline = Date.now() + 14000;
-      while (Date.now() < deadline) {
-        if (typeof pgState !== 'undefined' && Array.isArray(pgState.nodes) && pgState.nodes.length > 0 && !pgState.loading) break;
-        await new Promise((r) => setTimeout(r, 80));
-      }
-      await new Promise((r) => setTimeout(r, 650));
-      return {
-        folderNodes: pgState?.nodes?.length || 0,
-        folderEdges: pgState?.edges?.length || 0,
-        stats: document.getElementById('pgStatsPill')?.textContent?.trim() || '',
-      };
-    });
+    const graphMeta = await cdp.evaluate(waitForProjectGraphReadyInPage);
 
     const mapClicks = [];
     let gIdx = 1;
@@ -972,16 +1041,7 @@ async function main() {
     mapMilestones.hotspotsStartFrame = gIdx;
     // Hotspots lens
     gIdx = await moveAndClick('#pgLensHotspotsBtn', graphFramesDir, gIdx, mapClicks, 'map_lens_hotspots', async () => {
-      await cdp.evaluate(async () => {
-        pgState.mode = 'global';
-        pgState.focusFile = '';
-        if (typeof pgSetLens === 'function') await pgSetLens('hotspots');
-        const churnDeadline = Date.now() + 8000;
-        while (Date.now() < churnDeadline && (!pgState?.churnLoaded || pgState?.churnLoading)) {
-          await new Promise((r) => setTimeout(r, 60));
-        }
-        await new Promise((r) => setTimeout(r, 120));
-      });
+      await cdp.evaluate(activateHotspotsAndAwaitChurnInPage);
     });
     const hotCam = await cdp.evaluate(() => ({ x: pgState?.camX || 0, y: pgState?.camY || 0, scale: pgState?.camScale || 1 }));
     gIdx = await animateMapCamera(cdp, graphFramesDir, gIdx, {

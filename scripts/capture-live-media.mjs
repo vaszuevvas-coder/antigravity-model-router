@@ -133,8 +133,107 @@ function createIsolatedSidecarAppClass() {
   };
 }
 
-export async function launchBrowserCdp(browserExe, userDataDir) {
-  const proc = spawn(browserExe, [
+const activeBrowserProcs = new Map();
+
+function trackBrowserProc(proc) {
+  if (!proc) return () => {};
+  const token = Symbol('liveBrowserProc');
+  const remove = () => {
+    activeBrowserProcs.delete(token);
+  };
+  activeBrowserProcs.set(token, proc);
+  proc.once?.('exit', remove);
+  proc.once?.('close', remove);
+  return () => {
+    proc.off?.('exit', remove);
+    proc.off?.('close', remove);
+    remove();
+  };
+}
+
+export function getTrackedBrowserCount() {
+  return activeBrowserProcs.size;
+}
+
+function killTrackedBrowsers() {
+  for (const [token, proc] of Array.from(activeBrowserProcs.entries())) {
+    activeBrowserProcs.delete(token);
+    try {
+      killBrowser(proc);
+    } catch {}
+  }
+}
+
+export function restoreLiveCaptureEnv(envObj, prevEnv) {
+  if (!envObj || !prevEnv) return;
+  for (const [k, v] of Object.entries(prevEnv)) {
+    if (v === undefined) delete envObj[k];
+    else envObj[k] = v;
+  }
+}
+
+export function createLiveCaptureSignalHandler({
+  getCdp = () => null,
+  getApp = () => null,
+  getKnowledgeHub = () => null,
+  getDestroyOllamaKeepAliveAgents = () => null,
+  launchAbortController = null,
+  tmpDir = '',
+  prevEnv = null,
+  envObj = process.env,
+  killBrowsersFn = killTrackedBrowsers,
+  rmSyncFn = fs.rmSync,
+  exitFn = (code) => process.exit(code),
+} = {}) {
+  let signalHandled = false;
+  return function onSignal(sig) {
+    if (signalHandled) return;
+    signalHandled = true;
+    try {
+      launchAbortController?.abort?.(new Error(`Interrupted by ${sig}`));
+    } catch {}
+    try {
+      getCdp()?.close?.();
+    } catch {}
+    try {
+      killBrowsersFn();
+    } catch {}
+    try {
+      getApp()?.close?.();
+    } catch {}
+    try {
+      getDestroyOllamaKeepAliveAgents()?.();
+    } catch {}
+    try {
+      getKnowledgeHub()?.close?.();
+    } catch {}
+    try {
+      restoreLiveCaptureEnv(envObj, prevEnv);
+    } catch {}
+    if (tmpDir) {
+      try {
+        rmSyncFn(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 });
+      } catch {}
+    }
+    exitFn(sig === 'SIGINT' ? 130 : 143);
+  };
+}
+
+export async function launchBrowserCdp(browserExe, userDataDir, options = {}) {
+  const {
+    onSpawn = null,
+    signal = null,
+    spawnFn = spawn,
+    killFn = killBrowser,
+  } = options || {};
+  const getAbortError = () => (
+    signal?.reason instanceof Error ? signal.reason : new Error('Browser launch aborted')
+  );
+  if (signal?.aborted) {
+    throw getAbortError();
+  }
+
+  const proc = spawnFn(browserExe, [
     '--headless=new',
     '--disable-gpu',
     '--no-first-run',
@@ -146,8 +245,17 @@ export async function launchBrowserCdp(browserExe, userDataDir) {
     'about:blank',
   ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
 
+  const untrackProc = trackBrowserProc(proc);
   let ws = null;
+  const cleanupProc = () => {
+    untrackProc();
+    killFn(proc);
+  };
   try {
+    if (typeof onSpawn === 'function') onSpawn(proc);
+    if (signal?.aborted) {
+      throw getAbortError();
+    }
     const { cdpPort } = await new Promise((resolveUrl, rejectUrl) => {
       let logs = '';
       let settled = false;
@@ -159,6 +267,7 @@ export async function launchBrowserCdp(browserExe, userDataDir) {
         proc.stdout?.resume();
         proc.off('error', onError);
         proc.off('exit', onExit);
+        signal?.removeEventListener('abort', onAbort);
       };
       const fail = (err) => {
         if (settled) return;
@@ -180,27 +289,56 @@ export async function launchBrowserCdp(browserExe, userDataDir) {
         }
       };
       const onError = (err) => fail(err);
-      const onExit = (code, signal) => fail(new Error(`Browser exited early (${code ?? signal}):\n${logs}`));
+      const onExit = (code, sig) => fail(new Error(`Browser exited early (${code ?? sig}):\n${logs}`));
+      const onAbort = () => fail(getAbortError());
       proc.stderr?.on('data', onData);
       proc.stdout?.on('data', onData);
       proc.once('error', onError);
       proc.once('exit', onExit);
+      if (signal) {
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
     });
 
     let pageWsUrl = null;
     const deadline = Date.now() + 8000;
-    while (Date.now() < deadline && !pageWsUrl && proc.exitCode === null && proc.signalCode === null) {
+    const isProcRunning = () => proc.exitCode === null && proc.signalCode === null && !proc.killed;
+    while (Date.now() < deadline && !pageWsUrl && isProcRunning() && !signal?.aborted) {
       try {
-        const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`, {
-          signal: AbortSignal.timeout(Math.max(250, Math.min(1500, deadline - Date.now()))),
-        });
+        const reqTimeoutMs = Math.max(250, Math.min(1500, deadline - Date.now()));
+        const res = signal
+          ? await fetch(`http://127.0.0.1:${cdpPort}/json/list`, {
+              signal: AbortSignal.any([AbortSignal.timeout(reqTimeoutMs), signal]),
+            })
+          : await fetch(`http://127.0.0.1:${cdpPort}/json/list`, {
+              signal: AbortSignal.timeout(reqTimeoutMs),
+            });
         if (res.ok) {
           const list = await res.json();
           const t = Array.isArray(list) ? list.find((x) => x?.type === 'page' && x?.webSocketDebuggerUrl) : null;
           if (t) pageWsUrl = t.webSocketDebuggerUrl;
         }
       } catch {}
-      if (!pageWsUrl && proc.exitCode === null && proc.signalCode === null) await new Promise((r) => setTimeout(r, 80));
+      if (!pageWsUrl && isProcRunning() && !signal?.aborted) {
+        await new Promise((r) => {
+          const onAb = () => {
+            clearTimeout(t);
+            r();
+          };
+          const t = setTimeout(() => {
+            signal?.removeEventListener('abort', onAb);
+            r();
+          }, 80);
+          signal?.addEventListener('abort', onAb, { once: true });
+        });
+      }
+    }
+    if (signal?.aborted) {
+      throw getAbortError();
     }
     if (!pageWsUrl) {
       throw new Error('No CDP page target found');
@@ -214,6 +352,7 @@ export async function launchBrowserCdp(browserExe, userDataDir) {
         ws.removeEventListener('open', onOpen);
         ws.removeEventListener('error', onErr);
         ws.removeEventListener('close', onClose);
+        signal?.removeEventListener('abort', onAbort);
       };
       const onOpen = () => {
         if (settled) return;
@@ -233,6 +372,12 @@ export async function launchBrowserCdp(browserExe, userDataDir) {
         cleanup();
         rejectOpen(new Error('CDP WS closed during handshake'));
       };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        rejectOpen(getAbortError());
+      };
       const timer = setTimeout(() => {
         if (settled) return;
         settled = true;
@@ -242,6 +387,13 @@ export async function launchBrowserCdp(browserExe, userDataDir) {
       ws.addEventListener('open', onOpen, { once: true });
       ws.addEventListener('error', onErr, { once: true });
       ws.addEventListener('close', onClose, { once: true });
+      if (signal) {
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
     });
 
     let nextId = 1;
@@ -329,12 +481,12 @@ export async function launchBrowserCdp(browserExe, userDataDir) {
       close() {
         failAll(new Error('CDP client closed'));
         try { ws.close(); } catch {}
-        killBrowser(proc);
+        cleanupProc();
       },
     };
   } catch (err) {
     try { ws?.close?.(); } catch {}
-    killBrowser(proc);
+    cleanupProc();
     throw err;
   }
 }
@@ -571,6 +723,53 @@ export async function measureRealEngineTelemetry() {
   };
 }
 
+export function installDemoCursorInPage() {
+  if (document.getElementById('demoCursorStyle')) return;
+  const st = document.createElement('style');
+  st.id = 'demoCursorStyle';
+  st.textContent =
+    '#demoCursor{position:fixed;z-index:999999;pointer-events:none;width:22px;height:22px;transform:translate(-2px,-2px);display:none;}' +
+    '#demoRipple{position:fixed;z-index:999998;pointer-events:none;width:36px;height:36px;border-radius:50%;border:2px solid #2dd4bf;background:rgba(45,212,191,0.22);transform:translate(-50%,-50%) scale(0.3);opacity:0;}';
+  document.head.appendChild(st);
+  const cur = document.createElement('div');
+  cur.id = 'demoCursor';
+  cur.innerHTML = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none"><path d="M4 3l14 7.5-6.2 1.9L9.4 19 4 3z" fill="#f3f4f6" stroke="#2dd4bf" stroke-width="1.8" stroke-linejoin="round"/></svg>';
+  const rip = document.createElement('div');
+  rip.id = 'demoRipple';
+  document.body.appendChild(cur);
+  document.body.appendChild(rip);
+  let curX = 240, curY = 240, startX = 240, startY = 240;
+  window.__demoCursor = {
+    pos: () => ({ x: curX, y: curY }),
+    beginMove: () => { startX = curX; startY = curY; },
+    move(x, y) {
+      curX = x; curY = y;
+      cur.style.display = 'block';
+      cur.style.left = Math.round(x) + 'px';
+      cur.style.top = Math.round(y) + 'px';
+    },
+    moveInterp(toX, toY, t) {
+      this.move(startX + (toX - startX) * t, startY + (toY - startY) * t);
+    },
+    ripple(x, y, phase) {
+      rip.style.left = Math.round(x) + 'px';
+      rip.style.top = Math.round(y) + 'px';
+      rip.style.opacity = String(Math.max(0, 1 - phase));
+      rip.style.transform = 'translate(-50%,-50%) scale(' + (0.35 + phase * 0.95).toFixed(2) + ')';
+    },
+    hideRipple() { rip.style.opacity = '0'; },
+    hide() { cur.style.display = 'none'; rip.style.opacity = '0'; },
+    centerOf(sel) {
+      const el = document.querySelector(sel);
+      if (!el) return null;
+      if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0) return null;
+      const r = el.getBoundingClientRect();
+      if (!r || !(r.width > 0 && r.height > 0)) return null;
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    },
+  };
+}
+
 async function main() {
   const browserExe = findBrowserExecutable();
   if (!browserExe) throw new Error('Headless Chromium/Edge binary not found');
@@ -587,6 +786,19 @@ async function main() {
   let cdp = null;
   let shutdownCpuPool = null;
   let destroyOllamaKeepAliveAgents = null;
+  let knowledgeHub = null;
+  const launchAbortController = new AbortController();
+  const onSignal = createLiveCaptureSignalHandler({
+    getCdp: () => cdp,
+    getApp: () => app,
+    getKnowledgeHub: () => knowledgeHub,
+    getDestroyOllamaKeepAliveAgents: () => destroyOllamaKeepAliveAgents,
+    launchAbortController,
+    tmpDir,
+    prevEnv,
+  });
+  process.on('SIGINT', onSignal);
+  process.on('SIGTERM', onSignal);
 
   try {
     fs.mkdirSync(OUT_MEDIA_DIR, { recursive: true });
@@ -636,12 +848,15 @@ async function main() {
     const { startSidecarPanel } = await import('../sidecars/panel/server.mjs');
     ({ destroyOllamaKeepAliveAgents } = await import('../core/gpu/gpu-shared-state.mjs'));
     ({ shutdownCpuPool } = await import('../core/cpu-worker-pool.mjs'));
+    ({ knowledgeHub } = await import('../core/sqlite-knowledge-hub.mjs'));
 
     console.log('[2/4] Booting real sidecar panel & headless Edge CDP...');
     const SidecarAppCls = createIsolatedSidecarAppClass();
     app = await startSidecarPanel({ port: 0, SidecarAppClass: SidecarAppCls, expectedToken: '' });
     const originUrl = `http://127.0.0.1:${app.port}`;
-    cdp = await launchBrowserCdp(browserExe, path.join(tmpDir, 'profile'));
+    cdp = await launchBrowserCdp(browserExe, path.join(tmpDir, 'profile'), {
+      signal: launchAbortController.signal,
+    });
 
     await cdp.send('Page.enable');
     await cdp.send('Runtime.enable');
@@ -742,51 +957,6 @@ async function main() {
       for (let tid = 1; tid < 5000; tid++) { try { clearInterval(tid); } catch {} }
       cleanLivePanelForShowcase();
 
-      // Inject synthetic Swiss Teal pointer & click ripple for live interactive capture
-      if (!document.getElementById('demoCursorStyle')) {
-        const st = document.createElement('style');
-        st.id = 'demoCursorStyle';
-        st.textContent =
-          '#demoCursor{position:fixed;z-index:999999;pointer-events:none;width:22px;height:22px;transform:translate(-2px,-2px);display:none;}' +
-          '#demoRipple{position:fixed;z-index:999998;pointer-events:none;width:36px;height:36px;border-radius:50%;border:2px solid #2dd4bf;background:rgba(45,212,191,0.22);transform:translate(-50%,-50%) scale(0.3);opacity:0;}';
-        document.head.appendChild(st);
-        const cur = document.createElement('div');
-        cur.id = 'demoCursor';
-        cur.innerHTML = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none"><path d="M4 3l14 7.5-6.2 1.9L9.4 19 4 3z" fill="#f3f4f6" stroke="#2dd4bf" stroke-width="1.8" stroke-linejoin="round"/></svg>';
-        const rip = document.createElement('div');
-        rip.id = 'demoRipple';
-        document.body.appendChild(cur);
-        document.body.appendChild(rip);
-        let curX = 240, curY = 240, startX = 240, startY = 240;
-        window.__demoCursor = {
-          pos: () => ({ x: curX, y: curY }),
-          beginMove: () => { startX = curX; startY = curY; },
-          move(x, y) {
-            curX = x; curY = y;
-            cur.style.display = 'block';
-            cur.style.left = Math.round(x) + 'px';
-            cur.style.top = Math.round(y) + 'px';
-          },
-          moveInterp(toX, toY, t) {
-            this.move(startX + (toX - startX) * t, startY + (toY - startY) * t);
-          },
-          ripple(x, y, phase) {
-            rip.style.left = Math.round(x) + 'px';
-            rip.style.top = Math.round(y) + 'px';
-            rip.style.opacity = String(Math.max(0, 1 - phase));
-            rip.style.transform = 'translate(-50%,-50%) scale(' + (0.35 + phase * 0.95).toFixed(2) + ')';
-          },
-          hideRipple() { rip.style.opacity = '0'; },
-          hide() { cur.style.display = 'none'; rip.style.opacity = '0'; },
-          centerOf(sel) {
-            const el = document.querySelector(sel);
-            if (!el) return null;
-            const r = el.getBoundingClientRect();
-            return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-          },
-        };
-      }
-
       // Populate Smart Composer with a realistic prompt + @file context
       const ta = document.getElementById('smartComposerInput');
       if (ta) {
@@ -797,6 +967,8 @@ async function main() {
       await new Promise((r) => setTimeout(r, 300));
       cleanLivePanelForShowcase();
     });
+    // Inject synthetic Swiss Teal pointer & click ripple for live interactive capture
+    await cdp.evaluate(installDemoCursorInPage);
 
     const saveShot = async (fileName) => {
       const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
@@ -1227,18 +1399,20 @@ async function main() {
       mapFrameCount,
     }));
   } finally {
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
     try { cdp?.close?.(); } catch {}
+    try { killTrackedBrowsers(); } catch {}
     try { await app?.close?.(); } catch {}
     try { await shutdownCpuPool?.(); } catch {}
     try { destroyOllamaKeepAliveAgents?.(); } catch {}
     try {
-      const { knowledgeHub } = await import('../core/sqlite-knowledge-hub.mjs');
+      if (!knowledgeHub) {
+        ({ knowledgeHub } = await import('../core/sqlite-knowledge-hub.mjs'));
+      }
       knowledgeHub?.close?.();
     } catch {}
-    for (const [k, v] of Object.entries(prevEnv)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
+    restoreLiveCaptureEnv(process.env, prevEnv);
     try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 }); } catch {}
   }
 }

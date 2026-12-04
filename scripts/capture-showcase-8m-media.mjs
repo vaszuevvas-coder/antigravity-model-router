@@ -143,10 +143,12 @@ export function createIsolatedSidecarAppClass() {
   };
 }
 
-async function launchBrowserCdp(browserExe, userDataDir) {
-  const proc = spawn(browserExe, [
+export function buildShowcaseBrowserArgs(userDataDir) {
+  return [
     '--headless=new',
-    '--disable-gpu',
+    '--use-angle=swiftshader',
+    '--enable-unsafe-swiftshader',
+    '--enable-webgl',
     '--no-first-run',
     '--no-default-browser-check',
     '--remote-debugging-port=0',
@@ -154,7 +156,14 @@ async function launchBrowserCdp(browserExe, userDataDir) {
     '--force-color-profile=srgb',
     `--user-data-dir=${userDataDir}`,
     'about:blank',
-  ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  ];
+}
+
+async function launchBrowserCdp(browserExe, userDataDir) {
+  const proc = spawn(browserExe, buildShowcaseBrowserArgs(userDataDir), {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
 
   let ws = null;
   try {
@@ -506,6 +515,131 @@ export async function captureSettingsCockpitSequence({ cdp, collectCockpitRects,
     if (typeof setPanelFullTab === 'function') setPanelFullTab('cockpit', { silent: true });
     await new Promise((r) => setTimeout(r, 220));
   });
+}
+
+export const VALID_PG_NODE_LIMIT_OPTIONS = Object.freeze(['220', '1500', '5000', '15000']);
+
+export async function collectMapToolbarRectsSequence({ cdp, collectCockpitRects }) {
+  await collectCockpitRects({
+    'map:pgLevelFoldersBtn': '#pgLevelFoldersBtn',
+    'map:pgLevelFilesBtn': '#pgLevelFilesBtn',
+    'map:pgLevelSymbolsBtn': '#pgLevelSymbolsBtn',
+    'map:pgLensArchBtn': '#pgLensArchBtn',
+    'map:pgLensBlastBtn': '#pgLensBlastBtn',
+    'map:pgLensCyclesBtn': '#pgLensCyclesBtn',
+    'map:pgLensHotspotsBtn': '#pgLensHotspotsBtn',
+    'map:pgLensPathBtn': '#pgLensPathBtn',
+    'map:pgViewPopoverBtn': '#pgViewPopoverBtn',
+  });
+  await cdp.evaluate(async () => {
+    if (typeof pgState === 'undefined' || pgState.openPopover !== 'view') {
+      if (typeof pgToggleToolbarPopover === 'function') pgToggleToolbarPopover('view');
+    }
+    await new Promise((r) => setTimeout(r, 60));
+  });
+  try {
+    await collectCockpitRects({
+      'map:pgToggleWebglBtn': '#pgToggleWebglBtn',
+      'map:pgLimitSelect': '#pgLimitSelect',
+    });
+  } finally {
+    await cdp.evaluate(() => {
+      if (typeof pgCloseToolbarPopovers === 'function') pgCloseToolbarPopovers();
+    });
+  }
+}
+
+export async function setNodeLimitAndAwaitGraphInPage(limitValue, opts = {}) {
+  const allowedLimits = ['220', '1500', '5000', '15000'];
+  const strVal = String(limitValue ?? '').trim();
+  if (!allowedLimits.includes(strVal)) {
+    throw new Error(`Invalid #pgLimitSelect option: "${strVal}" (expected one of ${allowedLimits.join(', ')})`);
+  }
+  const viewLevel = opts?.viewLevel || '';
+  const lens = opts?.lens || '';
+  const enableWebgl = Boolean(opts?.enableWebgl);
+  const timeoutMs = Number.isFinite(opts?.timeoutMs) ? opts.timeoutMs : 18000;
+  const pollMs = Number.isFinite(opts?.pollMs) ? opts.pollMs : 80;
+  const settleMs = Number.isFinite(opts?.settleMs) ? opts.settleMs : 250;
+
+  if (typeof pgState !== 'undefined' && pgState) {
+    if (pgState.mode !== 'global') {
+      pgState.mode = 'global';
+      pgState.focusFile = '';
+    }
+    if (viewLevel && pgState.viewLevel === 'symbols' && typeof pgSetViewLevel === 'function') {
+      await pgSetViewLevel(viewLevel);
+    }
+  }
+
+  const sel = typeof document !== 'undefined' ? document.getElementById('pgLimitSelect') : null;
+  if (sel) {
+    if (sel.options && sel.options.length > 0) {
+      const hasOption = Array.from(sel.options).some((opt) => String(opt?.value) === strVal);
+      if (!hasOption) {
+        throw new Error(`#pgLimitSelect does not contain option "${strVal}"`);
+      }
+    }
+    sel.value = strVal;
+  }
+
+  let startedViaLimitChange = false;
+  if (typeof pgChangeNodeLimit === 'function') {
+    await pgChangeNodeLimit(strVal);
+    startedViaLimitChange = Boolean(typeof pgState !== 'undefined' && pgState?.loading);
+  } else if (typeof pgState !== 'undefined' && pgState) {
+    pgState.maxNodes = Number(strVal);
+  }
+  if (!startedViaLimitChange && typeof pgLoadGraph === 'function') {
+    await pgLoadGraph({ silent: true });
+  }
+
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (
+      typeof pgState !== 'undefined' &&
+      !pgState.loading &&
+      Array.isArray(pgState.nodes) &&
+      pgState.nodes.length > 0
+    ) {
+      break;
+    }
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+
+  if (
+    typeof pgState === 'undefined' ||
+    pgState.loading ||
+    !Array.isArray(pgState.nodes) ||
+    pgState.nodes.length === 0
+  ) {
+    const nodeCount = typeof pgState !== 'undefined' && Array.isArray(pgState.nodes) ? pgState.nodes.length : 0;
+    const isLoading = typeof pgState !== 'undefined' ? Boolean(pgState.loading) : null;
+    throw new Error(
+      `Project Graph reload for node limit ${strVal} timed out or returned empty graph (loading=${isLoading}, nodes=${nodeCount})`
+    );
+  }
+
+  if (viewLevel && typeof pgSetViewLevel === 'function') {
+    await pgSetViewLevel(viewLevel);
+  }
+  if (lens && typeof pgSetLens === 'function') {
+    await pgSetLens(lens);
+  }
+  if (enableWebgl && pgState && !pgState.webglActive && pgState.renderMode !== 'webgl2' && typeof pgToggleFilter === 'function') {
+    pgToggleFilter('webgl');
+  }
+  if (settleMs > 0) {
+    await new Promise((r) => setTimeout(r, settleMs));
+  }
+  return {
+    limit: Number(strVal),
+    nodes: pgState.nodes.length,
+    loading: Boolean(pgState.loading),
+    viewLevel: pgState.viewLevel || '',
+    lens: pgState.lens || '',
+    renderMode: pgState.renderMode || '',
+  };
 }
 
 export function focusHubNodeInPage() {
@@ -1080,18 +1214,7 @@ async function main() {
 
     let hubInfo = null;
     if (shouldCaptureMapStates) {
-    await collectCockpitRects({
-      'map:pgLevelFoldersBtn': '#pgLevelFoldersBtn',
-      'map:pgLevelFilesBtn': '#pgLevelFilesBtn',
-      'map:pgLevelSymbolsBtn': '#pgLevelSymbolsBtn',
-      'map:pgLensArchBtn': '#pgLensArchBtn',
-      'map:pgLensBlastBtn': '#pgLensBlastBtn',
-      'map:pgLensCyclesBtn': '#pgLensCyclesBtn',
-      'map:pgLensHotspotsBtn': '#pgLensHotspotsBtn',
-      'map:pgLensPathBtn': '#pgLensPathBtn',
-      'map:pgToggleWebglBtn': '#pgToggleWebglBtn',
-      'map:pgLimitSelect': '#pgLimitSelect',
-    });
+    await collectMapToolbarRectsSequence({ cdp, collectCockpitRects });
 
     await snapMap('map_folders');
 
@@ -1156,19 +1279,10 @@ async function main() {
     await snapMap('map_symbols_zoom');
 
     // Mega 1.5k nodes + WebGL2
-    await cdp.evaluate(async () => {
-      if (typeof pgSetViewLevel === 'function') await pgSetViewLevel('files');
-      await new Promise((r) => setTimeout(r, 400));
-      const sel = document.getElementById('pgLimitSelect');
-      if (sel) {
-        sel.value = '1500';
-        if (typeof pgChangeNodeLimit === 'function') await pgChangeNodeLimit('1500');
-      }
-      await new Promise((r) => setTimeout(r, 1200));
-      if (pgState && !pgState.webglActive && pgState.renderMode !== 'webgl2' && typeof pgToggleFilter === 'function') {
-        pgToggleFilter('webgl');
-      }
-      await new Promise((r) => setTimeout(r, 500));
+    await cdp.evaluate(setNodeLimitAndAwaitGraphInPage, '1500', {
+      viewLevel: 'files',
+      enableWebgl: true,
+      settleMs: 500,
     });
     await snapMap('map_mega_1500');
     } // end shouldCaptureMapStates
@@ -1215,15 +1329,10 @@ async function main() {
       deviceScaleFactor: 1,
       mobile: false,
     });
-    await cdp.evaluate(async () => {
-      const sel = document.getElementById('pgLimitSelect');
-      if (sel) {
-        sel.value = '400';
-        if (typeof pgChangeNodeLimit === 'function') await pgChangeNodeLimit('400');
-      }
-      if (typeof pgSetViewLevel === 'function') await pgSetViewLevel('files');
-      if (typeof pgSetLens === 'function') await pgSetLens('arch');
-      await new Promise((r) => setTimeout(r, 700));
+    await cdp.evaluate(setNodeLimitAndAwaitGraphInPage, '220', {
+      viewLevel: 'files',
+      lens: 'arch',
+      settleMs: 250,
     });
     const mapAnchor = await cdp.evaluate(() => {
       const nodes = (pgState.nodes || []).filter((n) => !n.isFolder);
@@ -1306,14 +1415,10 @@ async function main() {
 
     // Clip 3: Live 1500-node Mega WebGL2 Graph -> Symbols AST Zoom (150 frames = 5.0s)
     const clipMegaRel = 'clips/clip_map_mega_webgl.mp4';
-    await cdp.evaluate(async () => {
-      if (typeof pgSetLens === 'function') await pgSetLens('arch');
-      const sel = document.getElementById('pgLimitSelect');
-      if (sel) {
-        sel.value = '1500';
-        if (typeof pgChangeNodeLimit === 'function') await pgChangeNodeLimit('1500');
-      }
-      await new Promise((r) => setTimeout(r, 850));
+    await cdp.evaluate(setNodeLimitAndAwaitGraphInPage, '1500', {
+      viewLevel: 'files',
+      lens: 'arch',
+      settleMs: 250,
     });
     await recordLiveClip(cdp, path.join(OUT_ROOT, clipMegaRel), {
       frames: 150,
