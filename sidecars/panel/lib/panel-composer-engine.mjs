@@ -12,6 +12,7 @@ import { safeReadJsonSync } from '../../../core/safe-json.mjs';
 import { isCompletedSentenceDraft, sanitizeGhostContinuation } from '../../../core/local-gpu-engine.mjs';
 import { isValidWorkspaceDir } from './panel-security.mjs';
 import {
+  clampSafeInt,
   getCascadeStateCachePath,
   getHandoffMirrorCachePath,
   getTaskProgressCachePath,
@@ -36,7 +37,7 @@ export function buildComposerAtSuggestions(opts = {}) {
   const uiLang = safe.lang ? normalizeLang(safe.lang, 'ru') : 'ru';
   const rawQuery = typeof safe.query === 'string' ? safe.query.trim().toLowerCase() : '';
   const needle = rawQuery.replace(/^@/, '');
-  const limit = Number.isFinite(Number(safe.limit)) ? Math.max(1, Math.min(20, Math.round(Number(safe.limit)))) : 10;
+  const limit = clampSafeInt(safe.limit, 1, 50, 10);
 
   const candidates = [];
   const push = (token, kind, labelRu, detailRu, labelEn = labelRu, detailEn = detailRu) => {
@@ -56,8 +57,8 @@ export function buildComposerAtSuggestions(opts = {}) {
   push('@git:staged', 'git', 'Индекс staged', 'Подготовленные изменения git diff --cached', 'Staged diff', 'Staged changes (git diff --cached)');
 
   const faults = Array.isArray(safe.wiretapFaults) ? safe.wiretapFaults : [];
-  if (faults.length > 0) {
-    const f0 = faults[0];
+  const f0 = faults.find((f) => f && typeof f === 'object');
+  if (f0) {
     const faultDetail = `${f0.file || 'runtime'}: ${String(f0.summary || '').slice(0, 60)}`;
     push('@error:last', 'error', 'Последний сбой', faultDetail, 'Last error', faultDetail);
   } else {
@@ -240,9 +241,9 @@ export function prioritizeContextForDraft(draft = '', context = {}) {
   const baseSymbols = Array.isArray(context?.symbols)
     ? context.symbols.map((s) => String(s || '').trim()).filter(Boolean)
     : [];
-  const symbolsByFile = context?.symbolsByFile && typeof context.symbolsByFile === 'object'
+  const symbolsByFile = context?.symbolsByFile && typeof context.symbolsByFile === 'object' && !Array.isArray(context.symbolsByFile)
     ? context.symbolsByFile
-    : {};
+    : Object.create(null);
   const cascadeAlert = context?.cascadeAlert && typeof context.cascadeAlert === 'object'
     ? context.cascadeAlert
     : null;
@@ -318,14 +319,19 @@ export function prioritizeContextForDraft(draft = '', context = {}) {
     seenSyms.add(s);
     prioritizedSymbols.push(s);
   };
+  const readSymbolsForFile = (key) => {
+    if (!key || !Object.hasOwn(symbolsByFile, key)) return [];
+    const entry = symbolsByFile[key];
+    return Array.isArray(entry) ? entry : [];
+  };
   for (const f of scopedFiles) {
     const norm = f.replace(/\\/g, '/');
-    const list = symbolsByFile[norm] || symbolsByFile[f] || [];
+    const normList = readSymbolsForFile(norm);
+    const list = normList.length > 0 ? normList : readSymbolsForFile(f);
     for (const sym of list) pushSym(sym);
   }
   if (alertFile) {
-    const list = symbolsByFile[alertFile] || [];
-    for (const sym of list) pushSym(sym);
+    for (const sym of readSymbolsForFile(alertFile)) pushSym(sym);
   }
   for (const s of baseSymbols) pushSym(s);
 
@@ -503,11 +509,17 @@ let autocompleteCtxCache = { ts: 0, wsRoot: '', stateSig: '', value: null };
 let autocompleteCtxEpoch = 0;
 
 const inFlightAutocompleteCtxByRoot = new Map();
+const latestCtxGenByRoot = new Map();
 
 let autocompleteCtxRefreshQueue = null;
 
 export function getAutocompleteCtxRefreshQueue() {
-  if (!autocompleteCtxRefreshQueue) {
+  if (!autocompleteCtxRefreshQueue || autocompleteCtxRefreshQueue.isDisposed) {
+    if (autocompleteCtxRefreshQueue?.isDisposed) {
+      autocompleteCtxEpoch += 1;
+      inFlightAutocompleteCtxByRoot.clear();
+      latestCtxGenByRoot.clear();
+    }
     autocompleteCtxRefreshQueue = new Queue({
       maxSize: 32,
       maxAgeMs: 5000,
@@ -523,6 +535,7 @@ export function invalidateAutocompleteContextCache() {
   autocompleteCtxEpoch += 1;
   autocompleteCtxCache = { ts: 0, wsRoot: '', stateSig: '', value: null };
   inFlightAutocompleteCtxByRoot.clear();
+  latestCtxGenByRoot.clear();
 }
 
 function readFastAutocompleteSyncSignature(wsRoot = '') {
@@ -649,13 +662,20 @@ function isExistingWorkspaceRelativeFile(wsRoot = '', relFile = '') {
 
 async function rebuildAutocompleteWorkspaceContext(wsRoot = '', stateSig = '') {
   const cacheKey = wsRoot || '__default__';
+  const sigKey = String(stateSig || '');
+  const refreshQueue = getAutocompleteCtxRefreshQueue();
   const startEpoch = autocompleteCtxEpoch;
-  const inflightKey = `${cacheKey}::${startEpoch}`;
+  const inflightKey = `${cacheKey}::${startEpoch}::${sigKey}`;
   if (inFlightAutocompleteCtxByRoot.has(inflightKey)) {
     return await inFlightAutocompleteCtxByRoot.get(inflightKey);
   }
 
-  const loadContextPromise = getAutocompleteCtxRefreshQueue().enqueue(
+  const reqGen = (latestCtxGenByRoot.get(cacheKey) || 0) + 1;
+  latestCtxGenByRoot.set(cacheKey, reqGen);
+  const ctxGroupKey = `ctx:${cacheKey}`.slice(0, 128);
+  refreshQueue.supersedePending((entry) => entry.groupKey === ctxGroupKey);
+
+  const loadContextPromise = refreshQueue.enqueue(
     async ({ signal } = {}) => {
       const loadHandoff = async () => {
         try {
@@ -822,12 +842,16 @@ async function rebuildAutocompleteWorkspaceContext(wsRoot = '', stateSig = '') {
         cascadeAlert,
         chips,
       };
-      if (autocompleteCtxEpoch === startEpoch && !signal?.aborted) {
+      if (
+        autocompleteCtxEpoch === startEpoch &&
+        latestCtxGenByRoot.get(cacheKey) === reqGen &&
+        !signal?.aborted
+      ) {
         autocompleteCtxCache = { ts: Date.now(), wsRoot, stateSig: resolvedSig, value: ctxVal };
       }
       return ctxVal;
     },
-    { label: `ctx-sync:${cacheKey}`, groupKey: `ctx:${cacheKey}`, maxAgeMs: 5000, timeoutMs: 2500 }
+    { label: `ctx-sync:${cacheKey}`, groupKey: ctxGroupKey, maxAgeMs: 5000, timeoutMs: 2500 }
   );
 
   inFlightAutocompleteCtxByRoot.set(inflightKey, loadContextPromise);
@@ -876,7 +900,7 @@ export async function getAutocompleteWorkspaceContext(explicitRoot = '', { allow
         recentGoals: [],
         repoFiles: [],
         symbols: [],
-        symbolsByFile: {},
+        symbolsByFile: Object.create(null),
         cascadeAlert: null,
         chips: [],
       };
@@ -951,10 +975,13 @@ export function resolveProjectIdForWorkspace({
           if (targetKeys.size > 0) {
             const metaUris = [];
             if (Array.isArray(meta.workspaceUris)) metaUris.push(...meta.workspaceUris);
+            if (Array.isArray(meta.workspace_uris)) metaUris.push(...meta.workspace_uris);
             if (Array.isArray(meta.workspaces)) {
               for (const w of meta.workspaces) {
                 if (w?.workspaceFolderAbsoluteUri) metaUris.push(w.workspaceFolderAbsoluteUri);
+                if (w?.workspace_folder_absolute_uri) metaUris.push(w.workspace_folder_absolute_uri);
                 if (w?.gitRootAbsoluteUri) metaUris.push(w.gitRootAbsoluteUri);
+                if (w?.git_root_absolute_uri) metaUris.push(w.git_root_absolute_uri);
               }
             }
             const matched = metaUris.some((u) => {
@@ -1046,7 +1073,12 @@ function detectNewlyCreatedBrainConversationId(tStartMs, env = process.env) {
       if (!existsSync(brainDir)) continue;
       for (const entry of readdirSync(brainDir)) {
         if (!UUID_V4_LIKE_RE.test(entry)) continue;
-        const st = statSync(join(brainDir, entry));
+        let st;
+        try {
+          st = statSync(join(brainDir, entry));
+        } catch {
+          continue;
+        }
         if (!st.isDirectory()) continue;
         const ts = Math.max(Number(st.birthtimeMs || 0), Number(st.ctimeMs || 0), Number(st.mtimeMs || 0));
         if (ts >= (tStartMs - 1500) && ts >= newestTs) {
@@ -1060,6 +1092,27 @@ function detectNewlyCreatedBrainConversationId(tStartMs, env = process.env) {
   return '';
 }
 
+function extractAgentApiRpcError(parsed) {
+  if (!parsed || typeof parsed !== 'object' || !parsed.error) return '';
+  const rawErr = parsed.error;
+  if (typeof rawErr === 'string') return rawErr.trim();
+  if (typeof rawErr === 'object') {
+    const directMsg =
+      (typeof rawErr.message === 'string' && rawErr.message.trim()) ||
+      (typeof rawErr.error === 'string' && rawErr.error.trim()) ||
+      (typeof rawErr.detail === 'string' && rawErr.detail.trim()) ||
+      '';
+    if (directMsg) return directMsg;
+    try {
+      const serialized = JSON.stringify(rawErr);
+      return serialized && serialized !== '{}' && serialized !== '[]' ? serialized : '';
+    } catch {
+      return String(rawErr).trim();
+    }
+  }
+  return String(rawErr).trim();
+}
+
 function runAgentApiCliAsync(args, callEnv, env = process.env, { signal = null } = {}) {
   if (signal?.aborted) {
     return Promise.resolve({ ok: false, aborted: true, parsed: null, error: 'Aborted' });
@@ -1070,42 +1123,49 @@ function runAgentApiCliAsync(args, callEnv, env = process.env, { signal = null }
   const execArgs = useDirectExe ? ['agentapi', ...args] : args;
 
   return new Promise((resolveRun) => {
-    execFile(
-      exeFile,
-      execArgs,
-      {
-        encoding: 'utf8',
-        env: callEnv,
-        shell: false,
-        windowsHide: true,
-        timeout: 15000,
-        maxBuffer: 2 * 1024 * 1024,
-        ...(signal ? { signal } : {}),
-      },
-      (err, stdout, stderr) => {
-        const outText = typeof stdout === 'string' ? stdout.trim() : '';
-        const errText = typeof stderr === 'string' ? stderr.trim() : '';
-        let parsed = null;
-        if (outText) {
-          try {
-            parsed = JSON.parse(outText);
-          } catch {}
+    try {
+      execFile(
+        exeFile,
+        execArgs,
+        {
+          encoding: 'utf8',
+          env: callEnv,
+          shell: false,
+          windowsHide: true,
+          timeout: 15000,
+          maxBuffer: 2 * 1024 * 1024,
+          ...(signal ? { signal } : {}),
+        },
+        (err, stdout, stderr) => {
+          const outText = typeof stdout === 'string' ? stdout.trim() : '';
+          const errText = typeof stderr === 'string' ? stderr.trim() : '';
+          let parsed = null;
+          if (outText) {
+            try {
+              parsed = JSON.parse(outText);
+            } catch {}
+          }
+          const rpcError = extractAgentApiRpcError(parsed);
+          if (err || rpcError) {
+            resolveRun({
+              ok: false,
+              aborted: Boolean(signal?.aborted || err?.name === 'AbortError' || err?.code === 'ABORT_ERR'),
+              parsed,
+              error: rpcError || errText || (err && err.message) || 'agentapi execution failed',
+            });
+            return;
+          }
+          resolveRun({ ok: true, parsed: parsed || {}, error: '' });
         }
-        const rpcError = parsed && typeof parsed.error === 'string' && parsed.error.trim()
-          ? parsed.error.trim()
-          : '';
-        if (err || rpcError) {
-          resolveRun({
-            ok: false,
-            aborted: Boolean(signal?.aborted || err?.name === 'AbortError' || err?.code === 'ABORT_ERR'),
-            parsed,
-            error: rpcError || errText || (err && err.message) || 'agentapi execution failed',
-          });
-          return;
-        }
-        resolveRun({ ok: true, parsed: parsed || {}, error: '' });
-      }
-    );
+      );
+    } catch (syncErr) {
+      resolveRun({
+        ok: false,
+        aborted: Boolean(signal?.aborted || syncErr?.name === 'AbortError' || syncErr?.code === 'ABORT_ERR'),
+        parsed: null,
+        error: (syncErr && syncErr.message) || 'agentapi execution failed',
+      });
+    }
   });
 }
 
@@ -1167,6 +1227,10 @@ export class Queue {
 
   get size() {
     return Math.max(0, this._items.length - this._head);
+  }
+
+  get isDisposed() {
+    return Boolean(this._disposed);
   }
 
   isEmpty() {
@@ -1724,7 +1788,7 @@ export async function dispatchChatMessageFromSidecar({
       error: pickLang(uiLang, 'Отправка отменена по таймауту', 'Chat dispatch aborted'),
     };
   }
-  const cleanMessage = typeof message === 'string' ? message.trim() : '';
+  const cleanMessage = typeof message === 'string' ? message.replace(/\0+/g, '').trim() : '';
   if (!cleanMessage) {
     return { ok: false, code: 'EMPTY_MESSAGE', error: pickLang(uiLang, 'Пустой текст запроса', 'Prompt message is empty') };
   }

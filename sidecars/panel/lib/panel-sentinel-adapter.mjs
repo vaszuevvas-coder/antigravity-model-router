@@ -17,14 +17,22 @@ export function invalidateSentinelPanelCache() {
   inFlightSentinelFetches.clear();
 }
 
-export function writeSentinelPanelCache(wsRoot, currentState = {}, value = null) {
+function resolveSentinelOverrideCacheKey(currentState = {}) {
   const st = currentState && typeof currentState === 'object' ? currentState : {};
+  return {
+    enabled: typeof st.sentinelEnabled === 'boolean' ? st.sentinelEnabled : null,
+    shadowTests: typeof st.sentinelShadowTests === 'boolean' ? st.sentinelShadowTests : null,
+  };
+}
+
+export function writeSentinelPanelCache(wsRoot, currentState = {}, value = null) {
+  const { enabled, shadowTests } = resolveSentinelOverrideCacheKey(currentState);
   sentinelPanelCache.epoch = (Number(sentinelPanelCache.epoch) || 0) + 1;
   Object.assign(sentinelPanelCache, {
     ts: Date.now(),
     wsKey: normDaemonWsKey(wsRoot) || '',
-    enabled: st.sentinelEnabled !== false,
-    shadowTests: Boolean(st.sentinelShadowTests),
+    enabled,
+    shadowTests,
     value,
   });
 }
@@ -49,7 +57,7 @@ function buildDefaultSentinelSnapshot(currentState = {}) {
     enabled,
     state: st.sentinelEnabled === false ? 'disabled' : 'idle',
     currentTaskRu: st.sentinelEnabled === false ? 'Выключен' : 'Ожидание простоя',
-    currentTaskEn: st.sentinelEnabled === false ? 'Disabled' : 'Idle (waiting)',
+    currentTaskEn: st.sentinelEnabled === false ? 'Disabled' : 'Waiting for idle',
     preemptedCount: 0,
     speculativeHits: 0,
     shadowGuard: {
@@ -90,18 +98,34 @@ export function normalizeSentinelSnapshotPayload(rawSnap, currentState = {}) {
   const src = rawSnap.sentinel && typeof rawSnap.sentinel === 'object' ? rawSnap.sentinel : rawSnap;
   const srcDisabled = src.enabled === false || String(src.state || '').trim().toLowerCase() === 'disabled';
   const overrideStaleDisabled = explicitEnabled && srcDisabled;
+  const effectiveDisabled = explicitDisabled || (srcDisabled && !overrideStaleDisabled);
+  const effectiveState = effectiveDisabled
+    ? 'disabled'
+    : (overrideStaleDisabled ? 'idle' : String(src.state || base.state || 'idle').trim().toLowerCase());
+  const srcTaskRu = typeof src.currentTaskRu === 'string' && src.currentTaskRu.trim() ? src.currentTaskRu : '';
+  const srcTaskEn = typeof src.currentTaskEn === 'string' && src.currentTaskEn.trim() ? src.currentTaskEn : '';
+
+  let currentTaskRu = srcTaskRu;
+  let currentTaskEn = srcTaskEn;
+  if (effectiveDisabled) {
+    currentTaskRu = 'Выключен';
+    currentTaskEn = 'Disabled';
+  } else if (overrideStaleDisabled) {
+    currentTaskRu = 'Ожидание простоя';
+    currentTaskEn = 'Waiting for idle';
+  } else if (effectiveState === 'idle') {
+    currentTaskRu = srcTaskRu || 'Ожидание простоя';
+    currentTaskEn = srcTaskEn || 'Waiting for idle';
+  }
+
   return {
     ...base,
     ...src,
     ok: true,
-    ...(explicitDisabled ? { enabled: false, state: 'disabled' } : {}),
+    ...(effectiveDisabled ? { enabled: false, state: 'disabled' } : {}),
     ...(overrideStaleDisabled ? { enabled: true, state: 'idle' } : {}),
-    currentTaskRu: (explicitDisabled || overrideStaleDisabled)
-      ? base.currentTaskRu
-      : ((typeof src.currentTaskRu === 'string' && src.currentTaskRu.trim()) ? src.currentTaskRu : base.currentTaskRu),
-    currentTaskEn: (explicitDisabled || overrideStaleDisabled)
-      ? base.currentTaskEn
-      : ((typeof src.currentTaskEn === 'string' && src.currentTaskEn.trim()) ? src.currentTaskEn : base.currentTaskEn),
+    currentTaskRu,
+    currentTaskEn,
     shadowGuard: {
       ...base.shadowGuard,
       ...(src.shadowGuard && typeof src.shadowGuard === 'object' ? src.shadowGuard : {}),
@@ -152,8 +176,7 @@ function prioritizeRamDaemonCandidatesForWorkspace(candidates = [], wsRoot = '')
 
 export async function fetchSentinelPanelStatus(wsRoot, currentState = {}, { force = false } = {}) {
   const st = currentState && typeof currentState === 'object' ? currentState : {};
-  const enabled = st.sentinelEnabled !== false;
-  const shadowTests = Boolean(st.sentinelShadowTests);
+  const { enabled, shadowTests } = resolveSentinelOverrideCacheKey(st);
   const wsKey = normDaemonWsKey(wsRoot) || '';
   const now = Date.now();
   if (
