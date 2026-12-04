@@ -79,7 +79,9 @@ const CRITIC_GLOBALS = new Set([
 ]);
 
 function stripJsCommentsStringsRegex(rawCode = '') {
-  const code = String(rawCode || '').replace(/^#![^\r\n]*/, (m) => ' '.repeat(m.length));
+  const code = String(rawCode || '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/^#![^\n]*/, (m) => ' '.repeat(m.length));
   const out = [];
   const tplStack = [];
   const len = code.length;
@@ -328,9 +330,12 @@ function collectDeclaredJsIdentifiers(strippedCode = '') {
         depth--;
       } else if (depth === 0) {
         if (c === ';') break;
-        if (c === '\n' && !/[=,+\-*/?:&|({[\s]$/.test(strippedCode.slice(start, idx))) {
-          // Stop if line already finished a simple declaration
-          if (strippedCode.slice(start, idx).includes('=')) break;
+        if (c === '\n') {
+          const declPrefix = strippedCode.slice(start, idx).replace(/[ \t]+$/, '');
+          if (declPrefix.includes('=') && !/[=,+\-*/?:&|({[\s]$/.test(declPrefix)) {
+            // Stop if line already finished a simple declaration
+            break;
+          }
         }
         if ((c === 'i' && strippedCode.slice(idx, idx + 2) === 'in' && !/[a-zA-Z0-9_$]/.test(strippedCode[idx - 1] || '') && !/[a-zA-Z0-9_$]/.test(strippedCode[idx + 2] || '')) ||
             (c === 'o' && strippedCode.slice(idx, idx + 2) === 'of' && !/[a-zA-Z0-9_$]/.test(strippedCode[idx - 1] || '') && !/[a-zA-Z0-9_$]/.test(strippedCode[idx + 2] || ''))) {
@@ -392,11 +397,11 @@ export function scanAddedIdentifiersForRefBugs(oldText = '', newText = '', ext =
     return { ok: true, issues: [] };
   }
 
-  const oldLinesSet = new Set(String(oldText || '').replace(/\r\n/g, '\n').split('\n'));
+  const oldLinesSet = new Set(String(oldText || '').replace(/\r\n?/g, '\n').split('\n'));
   const strippedFull = stripJsCommentsStringsRegex(newText);
   const declared = collectDeclaredJsIdentifiers(strippedFull);
   const strippedLines = strippedFull.split('\n');
-  const rawNewLines = newText.replace(/\r\n/g, '\n').split('\n');
+  const rawNewLines = newText.replace(/\r\n?/g, '\n').split('\n');
 
   const issues = [];
   const seenIssues = new Set();
@@ -568,6 +573,7 @@ export async function critiqueEditedDiffLocally(opts = {}) {
   const codeBlock = scopeHeader && !added.includes(scopeHeader)
     ? `// Enclosing scope: ${scopeHeader}\n${added}`
     : added;
+  const safeCodeBlock = redactSecretsInText(codeBlock);
 
   const criticSchema = {
     type: 'object',
@@ -584,7 +590,7 @@ export async function critiqueEditedDiffLocally(opts = {}) {
       ? 'Output strict JSON: {"status":"OK","issue":""} if clean, or {"status":"BUG","issue":"<1 short sentence>"} if there is a real bug.'
       : 'Reply strictly with "OK" if clean, or "BUG: <1 short sentence>" if there is a real bug.',
     '```',
-    codeBlock.slice(0, 1800),
+    safeCodeBlock.slice(0, 1800),
     '```',
   ].join('\n');
 
@@ -625,11 +631,11 @@ export async function critiqueEditedDiffLocally(opts = {}) {
     const parsed = parseStrictBackgroundJson(rawReply);
     if (parsed && String(parsed?.status || '').toUpperCase() === 'BUG' && String(parsed?.issue || '').trim()) {
       bugDetected = true;
-      cleanIssue = String(parsed.issue).trim().slice(0, 180);
+      cleanIssue = redactSecretsInText(String(parsed.issue).trim()).slice(0, 180);
     }
     if (!bugDetected && /^BUG\s*:/i.test(cleanReply)) {
       bugDetected = true;
-      cleanIssue = cleanReply.replace(/^BUG\s*:\s*/i, '').trim().slice(0, 180);
+      cleanIssue = redactSecretsInText(cleanReply.replace(/^BUG\s*:\s*/i, '').trim()).slice(0, 180);
     }
     if (bugDetected && cleanIssue) {
       const bugOut = {
@@ -747,14 +753,6 @@ function extractRagRangesByFile(ragSources = [], ragContext = '', knownFilesNorm
         (k.includes('/') && k === citedNorm)
       ) {
         matched.push(...list);
-      }
-    }
-    if (matched.length === 0 && knownFilesNorm.length > 0) {
-      for (const kf of knownFilesNorm) {
-        const kfLow = kf.toLowerCase();
-        if (rangesByFile.has(kfLow) && getPosixBasename(kfLow) === citedBase) {
-          matched.push(...rangesByFile.get(kfLow));
-        }
       }
     }
     return matched;
@@ -1020,8 +1018,8 @@ export function auditLocalChatAnswerGrounding(answer = '', groundingIndex = {}) 
   const unverifiedLineCitations = [];
   const { resolveRangesForCited } = extractRagRangesByFile(ragSources, ragContext, knownFilesNorm);
   const lineCitePatterns = [
-    /\b([A-Za-z0-9_./-]+\.(?:mjs|cjs|js|ts|tsx|jsx|json|md|html|css|py|go|rs))`?\s*(?::|#)\s*L?(\d{1,6})(?:\s*-\s*L?(\d{1,6}))?/gi,
-    /`([A-Za-z0-9_./-]+\.(?:mjs|cjs|js|ts|tsx|jsx|json|md|html|css|py|go|rs))`\s*\[L(\d{1,6})(?:\s*-\s*L?(\d{1,6}))?\]/gi,
+    /\b([A-Za-z0-9_./\\-]+\.(?:mjs|cjs|js|ts|tsx|jsx|json|md|html|css|py|go|rs))`?\s*(?::|#)\s*L?(\d{1,6})(?:\s*-\s*L?(\d{1,6}))?/gi,
+    /`([A-Za-z0-9_./\\-]+\.(?:mjs|cjs|js|ts|tsx|jsx|json|md|html|css|py|go|rs))`\s*\[L(\d{1,6})(?:\s*-\s*L?(\d{1,6}))?\]/gi,
   ];
   const seenLineCite = new Set();
   for (const re of lineCitePatterns) {
@@ -1034,7 +1032,10 @@ export function auditLocalChatAnswerGrounding(answer = '', groundingIndex = {}) 
       if (!matchesKnownRepoFile(fCite, knownFilesNorm)) continue;
       const allowedRanges = resolveRangesForCited(fCite);
       if (!allowedRanges || allowedRanges.length === 0) continue;
-      const inAnyRange = allowedRanges.some((r) => lStart >= (r.start - 5) && lEnd <= (r.end + 5));
+      const inAnyRange =
+        Number.isFinite(lEnd) &&
+        lEnd >= lStart &&
+        allowedRanges.some((r) => lStart >= (r.start - 5) && lEnd <= (r.end + 5));
       if (!inAnyRange) {
         const citeStr = lEnd !== lStart ? `${fCite}:L${lStart}-L${lEnd}` : `${fCite}:L${lStart}`;
         if (!seenLineCite.has(citeStr)) {
@@ -1126,9 +1127,13 @@ export async function verifyChatClaimsLocally(rawOpts = {}) {
     cfgOverride = null,
     httpJsonFn = null,
     signal = null,
+    numCtx = 0,
+    hw = null,
+    loadedModels = [],
+    tagSource = null,
   } = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
-  const cleanAnswer = String(answer || '').trim();
-  const cleanCtx = String(ragContext || '').trim();
+  const cleanAnswer = redactSecretsInText(String(answer || '').trim());
+  const cleanCtx = redactSecretsInText(String(ragContext || '').trim());
   if (!cleanAnswer || !cleanCtx) {
     return { ok: true, verified: true, unsupportedClaims: [] };
   }
@@ -1158,6 +1163,11 @@ export async function verifyChatClaimsLocally(rawOpts = {}) {
     additionalProperties: false,
   };
 
+  const parsedNumCtx = Number(numCtx);
+  const effectiveNumCtx = Number.isFinite(parsedNumCtx) && parsedNumCtx >= 512
+    ? Math.round(parsedNumCtx)
+    : resolveResidentNumCtx(cfg, hw, loadedModels, tagSource);
+
   const payload = {
     model: model || cfg.gpuChatModel || DEFAULT_GPU_CONFIG.gpuChatModel,
     stream: false,
@@ -1177,7 +1187,7 @@ export async function verifyChatClaimsLocally(rawOpts = {}) {
     options: {
       temperature: 0,
       num_predict: 160,
-      num_ctx: resolveResidentNumCtx(cfg),
+      num_ctx: effectiveNumCtx,
     },
   };
   if (await resolveModelThinkingCapability(payload.model, cfg, httpJsonFn)) {
@@ -1213,7 +1223,7 @@ export async function verifyChatClaimsLocally(rawOpts = {}) {
     const parsed = parseStrictBackgroundJson(raw);
     if (!parsed) return { ok: false, verified: true, unsupportedClaims: [] };
     const unsupportedClaims = Array.isArray(parsed?.unsupportedClaims)
-      ? parsed.unsupportedClaims.map((c) => String(c || '').trim()).filter(Boolean).slice(0, 5)
+      ? parsed.unsupportedClaims.map((c) => redactSecretsInText(String(c || '').trim())).filter(Boolean).slice(0, 5)
       : [];
     const verified = parsed?.verified !== false && unsupportedClaims.length === 0;
     return { ok: true, verified, unsupportedClaims };
@@ -1354,7 +1364,7 @@ export async function runLocalProjectChat(rawOpts = {}) {
   let targetTag = normalizeOllamaTag(targetModel);
   let targetEstVramMb = estimateModelVramMb(targetModel, tagSource, [], cfg.gpuEmbedModel);
   const preWarmTarget = loadedModels.some((m) => normalizeOllamaTag(m?.name || m?.model || '') === targetTag);
-  if (!preWarmTarget && hw?.available && hw?.vramReliable && Number(hw.freeMb) > 0 && targetEstVramMb > 0) {
+  if (!preWarmTarget && hasReliableFreeVramMb(hw) && targetEstVramMb > 0) {
     const recPre = reconcileLoadedModelsVram(loadedModels, tagSource, hw);
     const reclaimableChatMb = recPre.loadedModels
       .filter((m) => !isOllamaEmbedModel(m.name, cfg.gpuEmbedModel))
@@ -1857,15 +1867,21 @@ export async function runLocalProjectChat(rawOpts = {}) {
     const claimRagContext = extraRagBlocksStr
       ? packRagWithExtraBlocks(cappedRag || safeRagRaw, extraRagBlocksStr, 7500)
       : effectiveRagRaw;
-    claimVerification = await verifyChatClaimsLocally({
-      answer,
-      ragContext: claimRagContext,
-      model: targetModel,
-      timeoutMs: Math.min(10000, effectiveTimeoutMs - (Date.now() - t0)),
-      cfgOverride: cfg,
-      httpJsonFn,
-      signal,
-    });
+    gpuRuntime.activeLocalChatCount += 1;
+    try {
+      claimVerification = await verifyChatClaimsLocally({
+        answer,
+        ragContext: claimRagContext,
+        model: targetModel,
+        numCtx: numCtxUsed,
+        timeoutMs: Math.min(10000, effectiveTimeoutMs - (Date.now() - t0)),
+        cfgOverride: cfg,
+        httpJsonFn,
+        signal,
+      });
+    } finally {
+      gpuRuntime.activeLocalChatCount = Math.max(0, gpuRuntime.activeLocalChatCount - 1);
+    }
     if (signal?.aborted || claimVerification?.aborted) {
       return { ok: false, aborted: true, answer: '', error: 'Ollama request aborted' };
     }
@@ -1909,12 +1925,24 @@ export async function runLocalProjectChat(rawOpts = {}) {
   };
 }
 
+function hasReliableFreeVramMb(hw) {
+  return Boolean(
+    hw?.available &&
+    hw?.vramReliable &&
+    hw.freeMb !== null &&
+    hw.freeMb !== undefined &&
+    (typeof hw.freeMb === 'number' || (typeof hw.freeMb === 'string' && hw.freeMb.trim() !== '')) &&
+    Number.isFinite(Number(hw.freeMb)) &&
+    Number(hw.freeMb) >= 0
+  );
+}
+
 async function applyLiveVramGuardAndEvict({ cfg, targetModel, fit, loadedModels, tagSource, hw, callHttp }) {
   let resolvedModel = targetModel;
   const targetTag = normalizeOllamaTag(resolvedModel);
   let targetEstVramMb = estimateModelVramMb(resolvedModel, tagSource, [], cfg.gpuEmbedModel);
   const preWarmTarget = loadedModels.some((m) => normalizeOllamaTag(m?.name || m?.model || '') === targetTag);
-  if (!preWarmTarget && hw?.available && hw?.vramReliable && Number(hw.freeMb) > 0 && targetEstVramMb > 0) {
+  if (!preWarmTarget && hasReliableFreeVramMb(hw) && targetEstVramMb > 0) {
     const recPre = reconcileLoadedModelsVram(loadedModels, tagSource, hw);
     const reclaimableChatMb = recPre.loadedModels
       .filter((m) => !isOllamaEmbedModel(m.name, cfg.gpuEmbedModel))
@@ -1934,15 +1962,16 @@ async function applyLiveVramGuardAndEvict({ cfg, targetModel, fit, loadedModels,
       }
     }
   }
-  await unloadModelsExceedingBudget({
+  const unloadRes = await unloadModelsExceedingBudget({
     cfg,
     loadedModels,
     tagModels: tagSource,
     hw,
     callHttp,
     reserveForModel: { name: resolvedModel, estVramMb: targetEstVramMb, isEmbed: false },
-  }).catch(() => {});
-  return resolvedModel;
+  }).catch(() => null);
+  const remainingModels = Array.isArray(unloadRes?.remainingRaw) ? unloadRes.remainingRaw : loadedModels;
+  return { model: resolvedModel, remainingModels };
 }
 
 /**
@@ -2006,6 +2035,9 @@ export async function generateIdleModuleSymbolCard(rawOpts = {}) {
       }
     }
     let targetModel = cfg.gpuChatModel || DEFAULT_GPU_CONFIG.gpuChatModel;
+    let probedHw = null;
+    let remainingLoadedModels = [];
+    let probedTagSource = null;
     if (!httpJsonFn || rawOpts?.enforceVramGuard === true) {
       const rawVramCallHttp = httpJsonFn || ollamaHttpJson;
       const vramCallHttp = (m, p, b, t, e, o) => rawVramCallHttp(m, p, b, t, e, {
@@ -2039,7 +2071,7 @@ export async function generateIdleModuleSymbolCard(rawOpts = {}) {
         }
         return { ok: false, aborted: false, skippedVramCap: true, error: fit.reasonEn || fit.reasonRu || 'VRAM limit exceeded' };
       }
-      targetModel = await applyLiveVramGuardAndEvict({
+      const guardRes = await applyLiveVramGuardAndEvict({
         cfg,
         targetModel,
         fit,
@@ -2048,6 +2080,10 @@ export async function generateIdleModuleSymbolCard(rawOpts = {}) {
         hw,
         callHttp: vramCallHttp,
       });
+      targetModel = guardRes.model;
+      probedHw = hw;
+      remainingLoadedModels = guardRes.remainingModels;
+      probedTagSource = tagSource;
       if (bgCtrl.signal.aborted || signal?.aborted) {
         return { ok: false, aborted: true, error: 'Ollama request aborted' };
       }
@@ -2077,7 +2113,7 @@ export async function generateIdleModuleSymbolCard(rawOpts = {}) {
       options: {
         temperature: 0.1,
         num_predict: 200,
-        num_ctx: resolveResidentNumCtx(cfg),
+        num_ctx: resolveResidentNumCtx(cfg, probedHw, remainingLoadedModels, probedTagSource),
       },
     };
 
@@ -2212,6 +2248,9 @@ export async function reviewGitDiffHunkLocally(rawOpts = {}) {
       }
     }
     let targetModel = cfg.gpuChatModel || DEFAULT_GPU_CONFIG.gpuChatModel;
+    let probedHw = null;
+    let remainingLoadedModels = [];
+    let probedTagSource = null;
     if (!httpJsonFn || rawOpts?.enforceVramGuard === true) {
       const rawVramCallHttp = httpJsonFn || ollamaHttpJson;
       const vramCallHttp = (m, p, b, t, e, o) => rawVramCallHttp(m, p, b, t, e, {
@@ -2245,7 +2284,7 @@ export async function reviewGitDiffHunkLocally(rawOpts = {}) {
         }
         return { ok: false, aborted: false, skippedVramCap: true, findings: [], error: fit.reasonEn || fit.reasonRu || 'VRAM limit exceeded' };
       }
-      targetModel = await applyLiveVramGuardAndEvict({
+      const guardRes = await applyLiveVramGuardAndEvict({
         cfg,
         targetModel,
         fit,
@@ -2254,6 +2293,10 @@ export async function reviewGitDiffHunkLocally(rawOpts = {}) {
         hw,
         callHttp: vramCallHttp,
       });
+      targetModel = guardRes.model;
+      probedHw = hw;
+      remainingLoadedModels = guardRes.remainingModels;
+      probedTagSource = tagSource;
       if (bgCtrl.signal.aborted || signal?.aborted) {
         return { ok: false, aborted: true, findings: [], error: 'Ollama request aborted' };
       }
@@ -2285,7 +2328,7 @@ export async function reviewGitDiffHunkLocally(rawOpts = {}) {
       options: {
         temperature: 0.05,
         num_predict: 360,
-        num_ctx: resolveResidentNumCtx(cfg),
+        num_ctx: resolveResidentNumCtx(cfg, probedHw, remainingLoadedModels, probedTagSource),
       },
     };
 
@@ -2451,6 +2494,9 @@ export async function consolidateMemoryEpisodesLocally(rawOpts = {}) {
     }
 
     let targetModel = cfg.gpuChatModel || DEFAULT_GPU_CONFIG.gpuChatModel;
+    let probedHw = null;
+    let remainingLoadedModels = [];
+    let probedTagSource = null;
     if (!httpJsonFn || enforceVramGuard === true) {
       const rawVramCallHttp = httpJsonFn || ollamaHttpJson;
       const vramCallHttp = (m, p, b, t, e, o) => rawVramCallHttp(m, p, b, t, e, {
@@ -2484,7 +2530,7 @@ export async function consolidateMemoryEpisodesLocally(rawOpts = {}) {
         }
         return { ok: false, aborted: false, skippedVramCap: true, candidates: [], rejected: [], error: fit.reasonEn || fit.reasonRu || 'VRAM limit exceeded' };
       }
-      targetModel = await applyLiveVramGuardAndEvict({
+      const guardRes = await applyLiveVramGuardAndEvict({
         cfg,
         targetModel,
         fit,
@@ -2493,6 +2539,10 @@ export async function consolidateMemoryEpisodesLocally(rawOpts = {}) {
         hw,
         callHttp: vramCallHttp,
       });
+      targetModel = guardRes.model;
+      probedHw = hw;
+      remainingLoadedModels = guardRes.remainingModels;
+      probedTagSource = tagSource;
       if (bgCtrl.signal.aborted || signal?.aborted) {
         return { ok: false, aborted: true, candidates: [], rejected: [], error: 'Ollama request aborted' };
       }
@@ -2550,7 +2600,7 @@ export async function consolidateMemoryEpisodesLocally(rawOpts = {}) {
       options: {
         temperature: 0.05,
         num_predict: 420,
-        num_ctx: resolveResidentNumCtx(cfg),
+        num_ctx: resolveResidentNumCtx(cfg, probedHw, remainingLoadedModels, probedTagSource),
       },
     };
 
