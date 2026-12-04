@@ -79,9 +79,9 @@ export function isCompletedSentenceDraft(draft = '') {
   if (/[А-Яа-яЁё]$/.test(lastTok)) return true;
   if (/\.[A-Za-z][A-Za-z0-9]{0,5}$/.test(lastTok)) return true;
   if (
-    /[А-Яа-яЁё]\s+[A-Za-z]{4,}$/.test(withoutTrailingDot) &&
-    !/[\\/0-9_.-]/.test(lastTok) &&
-    !/^(?:index|server|client|config|package|plugin|router|script|styles?)$/i.test(lastTok)
+    /[A-Za-zА-Яа-яЁё0-9)\]"'»`]\s+[A-Za-z]{3,}$/.test(withoutTrailingDot) &&
+    /^[A-Za-z]{3,}$/.test(lastTok) &&
+    !/^(?:index|server|client|config|package|plugin|router|script|styles?|ui)$/i.test(lastTok)
   ) {
     return true;
   }
@@ -845,15 +845,86 @@ const GROUNDING_RU_TECH_STEM_PAIRS = [
   [/(?<![А-Яа-яЁё])вебсокет[а-яё]*(?![А-Яа-яЁё])/i, 'websocket'],
 ];
 
+function parseBalancedCallChainSegments(expr) {
+  const segments = [];
+  let i = 0;
+  const n = expr.length;
+  while (i < n) {
+    const segStart = i;
+    while (i < n && /[A-Za-z0-9_$]/.test(expr[i])) i += 1;
+    const name = expr.slice(segStart, i);
+    if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name)) return null;
+    let called = false;
+    const nestedArgs = [];
+    while (i < n && expr[i] === '(') {
+      called = true;
+      const argStart = i + 1;
+      let depth = 1;
+      let quote = '';
+      i += 1;
+      while (i < n && depth > 0) {
+        const ch = expr[i];
+        if (quote) {
+          if (ch === '\\') {
+            i += 2;
+            continue;
+          }
+          if (ch === quote) quote = '';
+        } else if (ch === '\'' || ch === '"' || ch === '`') {
+          quote = ch;
+        } else if (ch === '(') {
+          depth += 1;
+        } else if (ch === ')') {
+          depth -= 1;
+        }
+        i += 1;
+      }
+      if (depth !== 0 || quote) return null;
+      nestedArgs.push(expr.slice(argStart, i - 1));
+    }
+    segments.push({ name, called, nestedArgs });
+    if (i < n) {
+      if (expr[i] !== '.') return null;
+      i += 1;
+      if (i >= n) return null;
+    }
+  }
+  return segments.length > 0 ? segments : null;
+}
+
 export function extractTerminalIdentifierFromExpr(rawExpr = '', { allowArgs = false } = {}) {
   let expr = String(rawExpr || '').trim();
   if (!expr) return '';
-  if (allowArgs) {
-    const openIdx = expr.indexOf('(');
-    if (openIdx > 0 && expr.endsWith(')') && !expr.slice(openIdx + 1, -1).includes('(')) {
-      expr = expr.slice(0, openIdx).trim();
+  if (allowArgs && expr.includes('(')) {
+    const segments = parseBalancedCallChainSegments(expr);
+    if (!segments) return '';
+    const lastSeg = segments[segments.length - 1];
+    const lastName = lastSeg?.name || '';
+    if (lastName.length >= 2 && !GROUNDING_STANDARD_IDENTIFIERS_LOWER.has(lastName.toLowerCase())) {
+      return lastName;
     }
-  } else if (expr.endsWith('()')) {
+    // For chained calls ending in a standard method (e.g. `obj.fakeMethod().then()`),
+    // surface the rightmost non-standard called segment so callers cannot bypass grounding.
+    for (let i = segments.length - 2; i >= 0; i--) {
+      const seg = segments[i];
+      if (seg.called && seg.name.length >= 2 && !GROUNDING_STANDARD_IDENTIFIERS_LOWER.has(seg.name.toLowerCase())) {
+        return seg.name;
+      }
+    }
+    // If all outer callees are standard (e.g. `Promise.resolve(inventedInner())`), check nested call callees.
+    for (let i = segments.length - 1; i >= 0; i--) {
+      for (const argText of segments[i].nestedArgs) {
+        for (const m of argText.matchAll(/\b([A-Za-z_$][A-Za-z0-9_$]{1,})\s*\(/g)) {
+          const innerCallee = m[1];
+          if (innerCallee.length >= 2 && !GROUNDING_STANDARD_IDENTIFIERS_LOWER.has(innerCallee.toLowerCase())) {
+            return innerCallee;
+          }
+        }
+      }
+    }
+    return lastName.length >= 2 ? lastName : '';
+  }
+  if (!allowArgs && expr.endsWith('()')) {
     expr = expr.slice(0, -2).trim();
   }
   if (!expr) return '';
@@ -1222,6 +1293,16 @@ export function verifyGhostContinuationGrounding(draft = '', continuation = '', 
     if (termIdent) {
       pushExtractedSym(termIdent);
     }
+    if (inner.includes('(')) {
+      for (const m of inner.matchAll(/\b([A-Za-z_$][A-Za-z0-9_$]{2,})\s*\(/g)) {
+        pushExtractedSym(m[1]);
+      }
+      if (!termIdent) {
+        for (const m of inner.matchAll(/\b([a-z]+[A-Z][A-Za-z0-9_]*)\b/g)) pushExtractedSym(m[1]);
+        for (const m of inner.matchAll(/\b([A-Z][a-z0-9]+[A-Z][A-Za-z0-9_]*)\b/g)) pushExtractedSym(m[1]);
+        for (const m of inner.matchAll(/\b([a-z]{2,}_[a-z0-9_]{2,})\b/g)) pushExtractedSym(m[1]);
+      }
+    }
   }
 
   // Mask URLs, file paths, and backticked spans before scanning prose for fn(), camelCase, snake_case, PascalCase
@@ -1300,9 +1381,18 @@ export function verifyGhostContinuationGrounding(draft = '', continuation = '', 
 
   // 6. Cross-file symbol affinity check (blocks chimera pairings like ui.html + unrelated safe-json symbol)
   if (verifiedSymbols.length > 0 && symbolsByFile) {
-    const allMentionedFiles = extractCitedFilePathsFromText(`${draftStr} ${contStr}`, knownFilesNorm).filter((f) =>
-      matchesKnownRepoFile(f, knownFilesNorm)
-    );
+    const joinWithoutSpace = Boolean(draftStr && !/\s$/.test(draftStr) && contStr && !/^\s/.test(contStr));
+    const combinedDraftAndCont = joinWithoutSpace ? `${draftStr}${contStr}` : `${draftStr} ${contStr}`;
+    const mentionedSet = new Set();
+    const allMentionedFiles = [];
+    for (const f of [...extractCitedFilePathsFromText(combinedDraftAndCont, knownFilesNorm), ...verifiedFiles]) {
+      const fNormLower = normalizeGroundingPosixPath(f).toLowerCase();
+      if (!fNormLower || mentionedSet.has(fNormLower)) continue;
+      if (matchesKnownRepoFile(f, knownFilesNorm)) {
+        mentionedSet.add(fNormLower);
+        allMentionedFiles.push(f);
+      }
+    }
     if (allMentionedFiles.length > 0) {
       const symMapEntries = Object.entries(symbolsByFile);
       if (symMapEntries.length > 0) {
@@ -1311,25 +1401,37 @@ export function verifyGhostContinuationGrounding(draft = '', continuation = '', 
         for (const mf of allMentionedFiles) {
           const mfNorm = normalizeGroundingPosixPath(mf).toLowerCase();
           const mfBase = getPosixBasename(mfNorm);
-          let matchedList = null;
+          const hasSlash = mfNorm.includes('/');
+          const matchedLists = [];
+          let exactMatched = false;
           for (const [k, list] of symMapEntries) {
             const kNorm = normalizeGroundingPosixPath(k).toLowerCase();
-            if (
-              kNorm === mfNorm ||
-              (mfNorm.includes('/') && kNorm.endsWith(`/${mfNorm}`)) ||
-              (!mfNorm.includes('/') && getPosixBasename(kNorm) === mfBase)
-            ) {
-              matchedList = Array.isArray(list) ? list : null;
+            if (kNorm === mfNorm) {
+              exactMatched = true;
+              if (Array.isArray(list) && list.length > 0) matchedLists.push(list);
               break;
             }
           }
-          if (!matchedList || matchedList.length === 0) {
+          if (!exactMatched) {
+            for (const [k, list] of symMapEntries) {
+              const kNorm = normalizeGroundingPosixPath(k).toLowerCase();
+              const isMatch = hasSlash
+                ? kNorm.endsWith(`/${mfNorm}`)
+                : getPosixBasename(kNorm) === mfBase;
+              if (isMatch && Array.isArray(list) && list.length > 0) {
+                matchedLists.push(list);
+              }
+            }
+          }
+          if (matchedLists.length === 0) {
             allFilesMapped = false;
             break;
           }
-          for (const s of matchedList) {
-            for (const expanded of buildKnownSymbolSet([s])) {
-              scopedSymbolPool.add(expanded);
+          for (const matchedList of matchedLists) {
+            for (const s of matchedList) {
+              for (const expanded of buildKnownSymbolSet([s])) {
+                scopedSymbolPool.add(expanded);
+              }
             }
           }
         }
@@ -1569,7 +1671,7 @@ export async function generatePromptContinuation({
   let targetTag = normalizeOllamaTag(targetModel);
   let targetEstVramMb = estimateModelVramMb(targetModel, tagSource, [], cfg.gpuEmbedModel);
   const preWarmTarget = loadedModels.some((m) => normalizeOllamaTag(m?.name || m?.model || '') === targetTag);
-  if (!preWarmTarget && hw?.available && hw?.vramReliable && Number(hw.freeMb) > 0 && targetEstVramMb > 0) {
+  if (!preWarmTarget && hw?.available && hw?.vramReliable && hasFiniteNonNegativeFreeMb(hw) && targetEstVramMb > 0) {
     const recPre = reconcileLoadedModelsVram(loadedModels, tagSource, hw);
     const reclaimableChatMb = recPre.loadedModels
       .filter((m) => !isOllamaEmbedModel(m.name, cfg.gpuEmbedModel))
@@ -1782,17 +1884,25 @@ export async function generatePromptContinuation({
 
 const MAX_LOCAL_VISION_IMAGE_BYTES = 4 * 1024 * 1024;
 
+function hasFiniteNonNegativeFreeMb(hw) {
+  const raw = hw?.freeMb;
+  if (typeof raw !== 'number' && (typeof raw !== 'string' || !raw.trim())) return false;
+  const num = Number(raw);
+  return Number.isFinite(num) && num >= 0;
+}
+
 /**
- * Разбирает прикреплённый UI-скриншот (base64, <= 4 МБ) локальной мультимодальной моделью Gemma 4 без затрат облака.
+ * Applies live free-VRAM downgrade guard and reserves budget via unloadModelsExceedingBudget.
+ * Returns both the resolved model name and the post-unload loaded models list.
  * @param {object} [opts={}]
- * @returns {Promise<object>}
+ * @returns {Promise<{ model: string, loadedModels: Array<object> }>}
  */
 async function applyLiveFreeVramAndReserve({ cfg, targetModel, fit, loadedModels, tagSource, hw, callHttp }) {
   let resolvedModel = targetModel;
   const targetTag = normalizeOllamaTag(resolvedModel);
   let targetEstVramMb = estimateModelVramMb(resolvedModel, tagSource, [], cfg.gpuEmbedModel);
   const preWarmTarget = loadedModels.some((m) => normalizeOllamaTag(m?.name || m?.model || '') === targetTag);
-  if (!preWarmTarget && hw?.available && hw?.vramReliable && Number(hw.freeMb) > 0 && targetEstVramMb > 0) {
+  if (!preWarmTarget && hw?.available && hw?.vramReliable && hasFiniteNonNegativeFreeMb(hw) && targetEstVramMb > 0) {
     const recPre = reconcileLoadedModelsVram(loadedModels, tagSource, hw);
     const reclaimableChatMb = recPre.loadedModels
       .filter((m) => !isOllamaEmbedModel(m.name, cfg.gpuEmbedModel))
@@ -1812,15 +1922,16 @@ async function applyLiveFreeVramAndReserve({ cfg, targetModel, fit, loadedModels
       }
     }
   }
-  await unloadModelsExceedingBudget({
+  const unloadRes = await unloadModelsExceedingBudget({
     cfg,
     loadedModels,
     tagModels: tagSource,
     hw,
     callHttp,
     reserveForModel: { name: resolvedModel, estVramMb: targetEstVramMb, isEmbed: false },
-  }).catch(() => {});
-  return resolvedModel;
+  }).catch(() => null);
+  const postUnloadModels = Array.isArray(unloadRes?.remainingRaw) ? unloadRes.remainingRaw : loadedModels;
+  return { model: resolvedModel, loadedModels: postUnloadModels };
 }
 
 async function callChatWithThinkFallback(callHttp, body, timeoutMs, endpoint, reqOpts = {}) {
@@ -1862,6 +1973,9 @@ export async function analyzeUiScreenshotLocally(opts = {}) {
 
   const userHint = typeof safeOpts.userHint === 'string' ? safeOpts.userHint.trim().slice(0, 600) : '';
   let targetModel = cfg.gpuChatModel || DEFAULT_GPU_CONFIG.gpuChatModel;
+  let hw = null;
+  let loadedModels = [];
+  let tagSource = null;
   if (!httpJsonFn || safeOpts.enforceVramGuard === true) {
     const vramCallHttp = httpJsonFn || ollamaHttpJson;
     if (!httpJsonFn) {
@@ -1870,10 +1984,10 @@ export async function analyzeUiScreenshotLocally(opts = {}) {
         return { ok: false, error: ready?.error || (isEn ? 'Ollama not reachable' : 'Ollama недоступна') };
       }
     }
-    const hw = hwProbeFn ? hwProbeFn() : probeNvidiaGpu();
+    hw = hwProbeFn ? hwProbeFn() : probeNvidiaGpu();
     const psRes = await vramCallHttp('GET', '/api/ps', null, 800, cfg.gpuEndpoint).catch(() => null);
-    const loadedModels = Array.isArray(psRes?.data?.models) ? psRes.data.models : [];
-    const tagSource = httpJsonFn
+    loadedModels = Array.isArray(psRes?.data?.models) ? psRes.data.models : [];
+    tagSource = httpJsonFn
       ? await vramCallHttp('GET', '/api/tags', null, 800, cfg.gpuEndpoint).then((r) => (r?.ok && Array.isArray(r.data?.models) ? r.data.models : null)).catch(() => null)
       : await getCachedOrFetchOllamaTagMap(cfg).catch(() => null);
     const fit = evaluateVramModelFit({ cfg: { ...cfg, gpuChatModel: targetModel }, tagModels: tagSource, loadedModels, hw });
@@ -1890,7 +2004,7 @@ export async function analyzeUiScreenshotLocally(opts = {}) {
         error: isEn ? (fit.reasonEn || fit.reasonRu || 'VRAM limit exceeded') : (fit.reasonRu || fit.reasonEn || 'Превышен лимит VRAM'),
       };
     }
-    targetModel = await applyLiveFreeVramAndReserve({
+    const reserved = await applyLiveFreeVramAndReserve({
       cfg,
       targetModel,
       fit,
@@ -1899,6 +2013,8 @@ export async function analyzeUiScreenshotLocally(opts = {}) {
       hw,
       callHttp: vramCallHttp,
     });
+    targetModel = reserved.model;
+    loadedModels = reserved.loadedModels;
   }
   const timeoutMs = clampInt(safeOpts.timeoutMs, 1500, 60_000, 18_000);
   const body = {
@@ -1928,7 +2044,7 @@ export async function analyzeUiScreenshotLocally(opts = {}) {
     options: {
       temperature: 0.1,
       num_predict: 380,
-      num_ctx: Math.min(8192, Math.max(4096, Number(cfg.gpuContextTokens) || 4096)),
+      num_ctx: resolveResidentNumCtx(cfg, hw, loadedModels, tagSource),
     },
   };
 
@@ -2029,7 +2145,7 @@ export async function generateLocalCommitSummary(opts = {}) {
     return { ok: false, error: isEn ? 'No changed files to generate commit message' : 'Нет изменённых файлов для генерации коммита' };
   }
 
-  const safeDiff = redactSecretsInText(rawDiff.slice(0, 10_000));
+  const safeDiff = redactSecretsInText(rawDiff).slice(0, 10_000);
   const fallback = buildDeterministicCommitFallback({ diffText: safeDiff, changedFiles, issuesCount, lang });
   const httpJsonFn = typeof safeOpts.httpJsonFn === 'function' ? safeOpts.httpJsonFn : null;
   const hwProbeFn = typeof safeOpts.hwProbeFn === 'function' ? safeOpts.hwProbeFn : null;
@@ -2039,16 +2155,19 @@ export async function generateLocalCommitSummary(opts = {}) {
   }
 
   let targetModel = cfg.gpuChatModel || DEFAULT_GPU_CONFIG.gpuChatModel;
+  let hw = null;
+  let loadedModels = [];
+  let tagSource = null;
   if (!httpJsonFn || safeOpts.enforceVramGuard === true) {
     const vramCallHttp = httpJsonFn || ollamaHttpJson;
     if (!httpJsonFn) {
       const ready = await ensureOllamaRunning(cfg).catch(() => ({ ok: false }));
       if (!ready?.ok) return fallback;
     }
-    const hw = hwProbeFn ? hwProbeFn() : probeNvidiaGpu();
+    hw = hwProbeFn ? hwProbeFn() : probeNvidiaGpu();
     const psRes = await vramCallHttp('GET', '/api/ps', null, 800, cfg.gpuEndpoint).catch(() => null);
-    const loadedModels = Array.isArray(psRes?.data?.models) ? psRes.data.models : [];
-    const tagSource = httpJsonFn
+    loadedModels = Array.isArray(psRes?.data?.models) ? psRes.data.models : [];
+    tagSource = httpJsonFn
       ? await vramCallHttp('GET', '/api/tags', null, 800, cfg.gpuEndpoint).then((r) => (r?.ok && Array.isArray(r.data?.models) ? r.data.models : null)).catch(() => null)
       : await getCachedOrFetchOllamaTagMap(cfg).catch(() => null);
     const fit = evaluateVramModelFit({ cfg: { ...cfg, gpuChatModel: targetModel }, tagModels: tagSource, loadedModels, hw });
@@ -2061,7 +2180,7 @@ export async function generateLocalCommitSummary(opts = {}) {
       await unloadModelsExceedingBudget({ cfg, loadedModels, tagModels: tagSource, hw, callHttp: vramCallHttp }).catch(() => {});
       return fallback;
     }
-    targetModel = await applyLiveFreeVramAndReserve({
+    const reserved = await applyLiveFreeVramAndReserve({
       cfg,
       targetModel,
       fit,
@@ -2070,6 +2189,8 @@ export async function generateLocalCommitSummary(opts = {}) {
       hw,
       callHttp: vramCallHttp,
     });
+    targetModel = reserved.model;
+    loadedModels = reserved.loadedModels;
   }
   const timeoutMs = clampInt(safeOpts.timeoutMs, 1000, 30_000, 12_000);
   const body = {
@@ -2089,7 +2210,7 @@ export async function generateLocalCommitSummary(opts = {}) {
         content: `FILES: ${changedFiles.join(', ') || 'unknown'}\nISSUES_DETECTED: ${issuesCount}\nDIFF:\n${safeDiff}`,
       },
     ],
-    options: { temperature: 0.1, num_predict: 220, num_ctx: resolveResidentNumCtx(cfg) },
+    options: { temperature: 0.1, num_predict: 220, num_ctx: resolveResidentNumCtx(cfg, hw, loadedModels, tagSource) },
   };
 
   try {
@@ -2159,16 +2280,19 @@ export async function structureVoiceTranscriptLocally(opts = {}) {
     ? safeOpts.workspaceFiles.map((f) => String(f || '').trim()).filter(Boolean).slice(0, 20)
     : [];
   let targetModel = cfg.gpuChatModel || DEFAULT_GPU_CONFIG.gpuChatModel;
+  let hw = null;
+  let loadedModels = [];
+  let tagSource = null;
   if (!httpJsonFn || safeOpts.enforceVramGuard === true) {
     const vramCallHttp = httpJsonFn || ollamaHttpJson;
     if (!httpJsonFn) {
       const ready = await ensureOllamaRunning(cfg).catch(() => ({ ok: false }));
       if (!ready?.ok) return fallback;
     }
-    const hw = hwProbeFn ? hwProbeFn() : probeNvidiaGpu();
+    hw = hwProbeFn ? hwProbeFn() : probeNvidiaGpu();
     const psRes = await vramCallHttp('GET', '/api/ps', null, 800, cfg.gpuEndpoint).catch(() => null);
-    const loadedModels = Array.isArray(psRes?.data?.models) ? psRes.data.models : [];
-    const tagSource = httpJsonFn
+    loadedModels = Array.isArray(psRes?.data?.models) ? psRes.data.models : [];
+    tagSource = httpJsonFn
       ? await vramCallHttp('GET', '/api/tags', null, 800, cfg.gpuEndpoint).then((r) => (r?.ok && Array.isArray(r.data?.models) ? r.data.models : null)).catch(() => null)
       : await getCachedOrFetchOllamaTagMap(cfg).catch(() => null);
     const fit = evaluateVramModelFit({ cfg: { ...cfg, gpuChatModel: targetModel }, tagModels: tagSource, loadedModels, hw });
@@ -2181,7 +2305,7 @@ export async function structureVoiceTranscriptLocally(opts = {}) {
       await unloadModelsExceedingBudget({ cfg, loadedModels, tagModels: tagSource, hw, callHttp: vramCallHttp }).catch(() => {});
       return fallback;
     }
-    targetModel = await applyLiveFreeVramAndReserve({
+    const reserved = await applyLiveFreeVramAndReserve({
       cfg,
       targetModel,
       fit,
@@ -2190,6 +2314,8 @@ export async function structureVoiceTranscriptLocally(opts = {}) {
       hw,
       callHttp: vramCallHttp,
     });
+    targetModel = reserved.model;
+    loadedModels = reserved.loadedModels;
   }
   const timeoutMs = clampInt(safeOpts.timeoutMs, 1000, 20_000, 8000);
   const body = {
@@ -2209,7 +2335,7 @@ export async function structureVoiceTranscriptLocally(opts = {}) {
         content: `WORKSPACE_FILES: ${workspaceFiles.join(', ') || 'none'}\nDICTATION: ${capitalized}`,
       },
     ],
-    options: { temperature: 0.08, num_predict: 200, num_ctx: resolveResidentNumCtx(cfg) },
+    options: { temperature: 0.08, num_predict: 200, num_ctx: resolveResidentNumCtx(cfg, hw, loadedModels, tagSource) },
   };
 
   try {
