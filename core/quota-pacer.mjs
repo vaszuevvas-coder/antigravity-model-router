@@ -316,9 +316,11 @@ export function computeQuotaBurnForecast(eventsOrSamples = null, state = {}) {
   const tierBreakdown = Object.fromEntries(
     Array.from(tierCounts.entries()).sort((a, b) => b[1] - a[1])
   );
-  const estimatedMinutesLeft = burnRatePerHour > 0
-    ? Math.max(5, Math.min(300, Math.round((remaining5hBudget / burnRatePerHour) * 60)))
-    : 300;
+  const estimatedMinutesLeft = remaining5hBudget <= 0
+    ? 0
+    : (burnRatePerHour > 0
+      ? Math.max(5, Math.min(300, Math.round((remaining5hBudget / burnRatePerHour) * 60)))
+      : 300);
 
   let recommendationRu = 'Темп квоты спокойный — можно работать в обычном режиме.';
   let recommendationEn = 'Quota burn rate is calm — normal workflow pace is safe.';
@@ -780,15 +782,21 @@ const AGY_SOFT_LIMIT_KEYWORDS = [
   '529',
 ];
 
+const RETRY_AFTER_UNIT_PATTERN =
+  '(?:(milliseconds|millisecond|msecs|msec|ms|seconds|second|secs|sec|s|minutes|minute|mins|min|m|hours|hour|hrs|hr|h)(?=$|[^a-z]))?';
+const RETRY_AFTER_HEADER_RE = new RegExp(`retry[\\s_-]*after[:\\s=]+(\\d+(?:\\.\\d+)?)[ \\t]*${RETRY_AFTER_UNIT_PATTERN}`, 'i');
+const TRY_AGAIN_IN_RE = new RegExp(`try\\s+again\\s+in\\s+(\\d+(?:\\.\\d+)?)[ \\t]*${RETRY_AFTER_UNIT_PATTERN}`, 'i');
+
 function parseRetryAfterMsFromText(text = '') {
   const s = String(text || '');
-  const m = /retry[\s_-]*after[:\s=]+(\d+(?:\.\d+)?)\s*(ms|s|sec|seconds|m|min|minutes|h|hr|hours)?/i.exec(s)
-    || /try\s+again\s+in\s+(\d+(?:\.\d+)?)\s*(ms|s|sec|seconds|m|min|minutes|h|hr|hours)?/i.exec(s);
+  const m = RETRY_AFTER_HEADER_RE.exec(s) || TRY_AGAIN_IN_RE.exec(s);
   if (!m) return null;
   const val = Number(m[1]);
   if (!Number.isFinite(val) || val <= 0) return null;
   const unit = String(m[2] || 's').toLowerCase();
-  if (unit === 'ms') return Math.round(val);
+  if (unit === 'ms' || unit === 'msec' || unit === 'msecs' || unit === 'millisecond' || unit === 'milliseconds') {
+    return Math.round(val);
+  }
   if (unit.startsWith('h')) return Math.round(val * 3600 * 1000);
   if (unit.startsWith('m')) return Math.round(val * 60 * 1000);
   return Math.round(val * 1000);

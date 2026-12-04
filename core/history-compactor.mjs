@@ -159,14 +159,28 @@ function estimateTextTokens(text = '') {
 
 /**
  * Загружает состояние эпох сжатия без гонок через safe-json.
+ * @param {boolean} [readOnly=false]
  * @returns {{ epochs: Record<string, number>, totalCompactions: number }}
  */
-function loadCompactionState() {
-  ensureCacheDir();
+function loadCompactionState(readOnly = false) {
+  const defaultStateFactory = () => ({
+    epochs: {},
+    resetTimestamps: {},
+    strategicNotifiedEpochs: {},
+    reinjectedCheckpoints: {},
+    activityTimestamps: {},
+    totalCompactions: 0,
+  });
+  const stateFile = getStateFile();
+  if (!readOnly) {
+    ensureCacheDir();
+  } else if (!existsSync(stateFile)) {
+    return defaultStateFactory();
+  }
   const raw = safeReadJsonSync(
-    getStateFile(),
-    () => ({ epochs: {}, resetTimestamps: {}, strategicNotifiedEpochs: {}, reinjectedCheckpoints: {}, activityTimestamps: {}, totalCompactions: 0 }),
-    { selfHeal: true }
+    stateFile,
+    defaultStateFactory,
+    { selfHeal: !readOnly }
   );
   return {
     epochs: raw && raw.epochs && typeof raw.epochs === 'object' ? raw.epochs : {},
@@ -319,14 +333,20 @@ function pruneCompactionDigests(maxKeep = 10) {
  * @param {number} [tailBytes=262144] Размер считываемого с конца буфера
  * @returns {{ lastStepPromptTokens: number, approxSteps: number, fileSize: number, contextSummaryReset: boolean, hasExplicitTokens: boolean }}
  */
-export function fastPeekTranscriptTail(transcriptPath, tailBytes = 262144) {
-  if (!transcriptPath || !existsSync(transcriptPath)) {
+export function fastPeekTranscriptTail(transcriptPath, tailBytes = 262144, _fs = null) {
+  const fsExistsSync = _fs?.existsSync || existsSync;
+  const fsStatSync = _fs?.statSync || statSync;
+  const fsOpenSync = _fs?.openSync || openSync;
+  const fsReadSync = _fs?.readSync || readSync;
+  const fsCloseSync = _fs?.closeSync || closeSync;
+
+  if (!transcriptPath || !fsExistsSync(transcriptPath)) {
     return { lastStepPromptTokens: 0, approxSteps: 0, fileSize: 0, contextSummaryReset: false, hasExplicitTokens: false, checkpointKey: null };
   }
 
   let stat;
   try {
-    stat = statSync(transcriptPath);
+    stat = fsStatSync(transcriptPath);
   } catch {
     return { lastStepPromptTokens: 0, approxSteps: 0, fileSize: 0, contextSummaryReset: false, hasExplicitTokens: false, checkpointKey: null };
   }
@@ -341,20 +361,25 @@ export function fastPeekTranscriptTail(transcriptPath, tailBytes = 262144) {
   const position = fileSize - bytesToRead;
 
   let fd = null;
+  let bytesRead = 0;
   try {
-    fd = openSync(transcriptPath, 'r');
-    readSync(fd, buffer, 0, bytesToRead, position);
+    fd = fsOpenSync(transcriptPath, 'r');
+    bytesRead = fsReadSync(fd, buffer, 0, bytesToRead, position);
   } catch {
     return { lastStepPromptTokens: 0, approxSteps: 0, fileSize, contextSummaryReset: false, hasExplicitTokens: false, checkpointKey: null };
   } finally {
     if (fd !== null) {
       try {
-        closeSync(fd);
+        fsCloseSync(fd);
       } catch {}
     }
   }
 
-  const tailText = buffer.toString('utf-8');
+  if (!Number.isFinite(bytesRead) || bytesRead <= 0) {
+    return { lastStepPromptTokens: 0, approxSteps: 0, fileSize: 0, contextSummaryReset: false, hasExplicitTokens: false, checkpointKey: null };
+  }
+
+  const tailText = buffer.toString('utf-8', 0, bytesRead);
   const rawLines = tailText.split('\n');
 
   // Отбрасываем самую первую (потенциально неполную) строку, если файл больше считанного буфера
@@ -386,6 +411,7 @@ export function fastPeekTranscriptTail(transcriptPath, tailBytes = 262144) {
     }
     try {
       const step = JSON.parse(line);
+      if (!step || typeof step !== 'object' || Array.isArray(step)) continue;
       parsedStepsInTail++;
       if (lastStepIndex === -1 && typeof step.step_index === 'number') {
         lastStepIndex = step.step_index;
@@ -419,8 +445,8 @@ export function fastPeekTranscriptTail(transcriptPath, tailBytes = 262144) {
   let approxSteps = 0;
   if (lastStepIndex >= 0) {
     approxSteps = lastStepIndex + 1;
-  } else if (parsedStepsInTail > 0 && bytesToRead > 0) {
-    approxSteps = Math.max(parsedStepsInTail, Math.round((parsedStepsInTail / bytesToRead) * fileSize));
+  } else if (parsedStepsInTail > 0 && bytesRead > 0) {
+    approxSteps = Math.max(parsedStepsInTail, Math.round((parsedStepsInTail / bytesRead) * fileSize));
   } else {
     approxSteps = Math.max(1, Math.round(fileSize / 1500));
   }
@@ -430,8 +456,8 @@ export function fastPeekTranscriptTail(transcriptPath, tailBytes = 262144) {
       lastStepPromptTokens = postResetTokens;
     } else if (fileSize <= tailBytes && totalTailTokens > 0) {
       lastStepPromptTokens = totalTailTokens;
-    } else if (bytesToRead > 0 && totalTailTokens > 0) {
-      lastStepPromptTokens = Math.round((totalTailTokens / bytesToRead) * fileSize);
+    } else if (bytesRead > 0 && totalTailTokens > 0) {
+      lastStepPromptTokens = Math.round((totalTailTokens / bytesRead) * fileSize);
     } else {
       lastStepPromptTokens = Math.round(fileSize / 4);
     }
@@ -543,6 +569,7 @@ function parseTranscript(transcriptPath) {
       if (!line.trim()) continue;
       try {
         const step = JSON.parse(line);
+        if (!step || typeof step !== 'object' || Array.isArray(step)) continue;
         steps.push(step);
         if (step.input_tokens || step.cache_read_tokens) {
           lastStepPromptTokens = Number(step.input_tokens || 0) + Number(step.cache_read_tokens || 0);
@@ -552,7 +579,7 @@ function parseTranscript(transcriptPath) {
 
     // Если токены не были явно указаны в объектах шагов, производим эвристическую оценку (chars / 4)
     if (lastStepPromptTokens === 0 && steps.length > 0) {
-      const totalChars = steps.reduce((sum, s) => sum + (typeof s.content === 'string' ? s.content.length : 0), 0);
+      const totalChars = steps.reduce((sum, s) => sum + (s && typeof s.content === 'string' ? s.content.length : 0), 0);
       lastStepPromptTokens = Math.round(totalChars / 4);
     }
 
@@ -577,15 +604,24 @@ export function postCompactionArchiveBestEffort(opts = {}) {
     const info = safeReadJsonSync(daemonFile, null, { selfHeal: false });
     if (!info || typeof info !== 'object') return Promise.resolve(false);
 
+    const isValidDaemonCandidate = (entry) => {
+      if (!entry || typeof entry !== 'object') return false;
+      const p = Number(entry.port);
+      if (!Number.isInteger(p) || p < 1 || p > 65535) return false;
+      const tok = typeof entry.token === 'string' ? entry.token : String(entry.token ?? '');
+      if (!tok.trim() || !/^[\t\x20-\x7e]+$/.test(tok)) return false;
+      return isPidAlive(entry.pid);
+    };
+
     const candidates = [];
     if (info.instances && typeof info.instances === 'object') {
       for (const inst of Object.values(info.instances)) {
-        if (inst && inst.port && inst.token && isPidAlive(inst.pid)) {
+        if (isValidDaemonCandidate(inst)) {
           candidates.push(inst);
         }
       }
     }
-    if (candidates.length === 0 && info.port && info.token && isPidAlive(info.pid)) {
+    if (candidates.length === 0 && isValidDaemonCandidate(info)) {
       candidates.push(info);
     }
     if (candidates.length === 0) return Promise.resolve(false);
@@ -607,7 +643,17 @@ export function postCompactionArchiveBestEffort(opts = {}) {
       candidates.sort((a, b) => String(b.startedAt || '').localeCompare(String(a.startedAt || '')));
       chosen = candidates[0];
     }
-    if (!chosen?.port || !chosen?.token) return Promise.resolve(false);
+    const chosenPort = Number(chosen?.port);
+    const chosenToken = typeof chosen?.token === 'string' ? chosen.token : String(chosen?.token ?? '');
+    if (
+      !Number.isInteger(chosenPort) ||
+      chosenPort < 1 ||
+      chosenPort > 65535 ||
+      !chosenToken.trim() ||
+      !/^[\t\x20-\x7e]+$/.test(chosenToken)
+    ) {
+      return Promise.resolve(false);
+    }
 
     const payload = JSON.stringify({
       convoId: String(convoId || 'default'),
@@ -616,51 +662,62 @@ export function postCompactionArchiveBestEffort(opts = {}) {
     });
     return new Promise((resolveArchive) => {
       let settled = false;
+      let req = null;
+      let timer = null;
       const done = (ok) => {
         if (settled) return;
         settled = true;
+        if (timer) clearTimeout(timer);
         resolveArchive(ok);
       };
-      const timer = setTimeout(() => {
-        try { req.destroy(); } catch {}
-        done(false);
-      }, timeoutMs);
-      if (typeof timer.unref === 'function') timer.unref();
+      try {
+        timer = setTimeout(() => {
+          try { req?.destroy(); } catch {}
+          done(false);
+        }, timeoutMs);
+        if (typeof timer.unref === 'function') timer.unref();
 
-      const req = http.request(
-        {
-          hostname: '127.0.0.1',
-          port: Number(chosen.port),
-          path: '/hook/compaction-archive',
-          method: 'POST',
-          timeout: timeoutMs,
-          headers: {
-            'Content-Type': 'application/json',
-            'Content-Length': Buffer.byteLength(payload),
-            'x-ram-token': String(chosen.token),
+        req = http.request(
+          {
+            hostname: '127.0.0.1',
+            port: chosenPort,
+            path: '/hook/compaction-archive',
+            method: 'POST',
+            timeout: timeoutMs,
+            headers: {
+              'Content-Type': 'application/json',
+              'Content-Length': Buffer.byteLength(payload),
+              'x-ram-token': chosenToken,
+            },
           },
-        },
-        (res) => {
-          res.resume();
-          res.on('end', () => {
-            clearTimeout(timer);
-            done(res.statusCode >= 200 && res.statusCode < 300);
-          });
-        }
-      );
-      req.on('socket', (sock) => {
-        if (typeof sock?.unref === 'function') sock.unref();
-      });
-      req.on('timeout', () => {
-        clearTimeout(timer);
-        try { req.destroy(); } catch {}
+          (res) => {
+            res.on('error', () => {
+              done(false);
+            });
+            res.on('aborted', () => {
+              done(false);
+            });
+            res.resume();
+            res.on('end', () => {
+              done(res.statusCode >= 200 && res.statusCode < 300);
+            });
+          }
+        );
+        req.on('socket', (sock) => {
+          if (typeof sock?.unref === 'function') sock.unref();
+        });
+        req.on('timeout', () => {
+          try { req?.destroy(); } catch {}
+          done(false);
+        });
+        req.on('error', () => {
+          done(false);
+        });
+        req.end(payload);
+      } catch {
+        try { req?.destroy(); } catch {}
         done(false);
-      });
-      req.on('error', () => {
-        clearTimeout(timer);
-        done(false);
-      });
-      req.end(payload);
+      }
     });
   } catch {
     return Promise.resolve(false);
@@ -831,6 +888,7 @@ export function buildCompactionDigest(transcriptPath, conversationId = '', works
   const assistantHighlights = [];
 
   for (const step of earlySteps) {
+    if (!step || typeof step !== 'object' || Array.isArray(step)) continue;
     // Пользовательские запросы
     if (step.type === 'USER_INPUT' || step.source === 'USER_EXPLICIT') {
       let text = typeof step.content === 'string' ? step.content : '';
@@ -865,8 +923,9 @@ export function buildCompactionDigest(transcriptPath, conversationId = '', works
     // Инструменты и файлы
     if (Array.isArray(step.tool_calls)) {
       for (const tc of step.tool_calls) {
+        if (!tc || typeof tc !== 'object') continue;
         const name = tc.name || '';
-        const args = tc.args || {};
+        const args = tc.args && typeof tc.args === 'object' ? tc.args : {};
         if (['edit_file', 'write_file', 'read_file'].includes(name)) {
           const p = args.Path || args.path || args.filePath;
           if (p) {
@@ -942,11 +1001,11 @@ export function buildCompactionDigest(transcriptPath, conversationId = '', works
     console.error('[compactor] Failed to write compaction digest:', err);
   }
 
-  void postCompactionArchiveBestEffort({
+  postCompactionArchiveBestEffort({
     convoId: conversationId || 'default',
     wsPath: workspaceRoot || '',
     rawText: digestMarkdown,
-  });
+  }).catch(() => false);
 
   return {
     digestPath,
@@ -993,13 +1052,17 @@ export function analyzeAgentDietTrajectoryWaste(steps = []) {
       if ((name === 'read_file' || name === 'ram_slice' || name === 'mcp_antigravity-model-router_ram-memory_ram_slice') && normFile) {
         if (!readIndexesByFile.has(normFile)) readIndexesByFile.set(normFile, []);
         const prevReads = readIndexesByFile.get(normFile);
-        for (const prevIdx of prevReads) supersededIndices.add(prevIdx);
+        for (const prevIdx of prevReads) {
+          if (prevIdx !== i) supersededIndices.add(prevIdx);
+        }
         prevReads.length = 0;
         prevReads.push(i);
       } else if ((name === 'edit_file' || name === 'write_file') && normFile) {
         const prevReads = readIndexesByFile.get(normFile);
         if (prevReads && prevReads.length > 0) {
-          for (const prevIdx of prevReads) supersededIndices.add(prevIdx);
+          for (const prevIdx of prevReads) {
+            if (prevIdx !== i) supersededIndices.add(prevIdx);
+          }
           prevReads.length = 0;
         }
       }
@@ -1037,50 +1100,67 @@ export function analyzeAgentDietTrajectoryWaste(steps = []) {
  * @param {object} digestRes
  * @param {object} [opts={}]
  */
-export async function enrichCompactionDigestWithGpu(digestRes, { timeoutMs = 4500 } = {}) {
+export async function enrichCompactionDigestWithGpu(digestRes, { timeoutMs = 4500, _loadGpuEngine = null } = {}) {
   if (!digestRes || typeof digestRes !== 'object') return digestRes;
-  if (process.env.TUNNEL_TEST_ISOLATE_INSTALLED === '1') return digestRes;
+  if (!_loadGpuEngine && process.env.TUNNEL_TEST_ISOLATE_INSTALLED === '1') return digestRes;
   if (!digestRes.rawEarlySummaryText || digestRes.rawEarlySummaryText.length < 900) {
     return digestRes;
   }
   const budgetMs = Math.max(100, Number(timeoutMs) || 4500);
+  const startedAt = Date.now();
   let timer = null;
+  let timedOut = false;
   try {
     const workPromise = (async () => {
-      const { distillText, loadGpuConfig } = await import('./local-gpu-engine.mjs');
-      const cfg = loadGpuConfig();
-      if (!cfg.gpuEnabled || !cfg.gpuAutoDistillLogs) {
+      try {
+        const { distillText, loadGpuConfig } = _loadGpuEngine
+          ? await _loadGpuEngine()
+          : await import('./local-gpu-engine.mjs');
+        if (timedOut) return digestRes;
+        const cfg = loadGpuConfig();
+        if (!cfg.gpuEnabled || !cfg.gpuAutoDistillLogs) {
+          return digestRes;
+        }
+        const remainingMs = budgetMs - (Date.now() - startedAt);
+        if (timedOut || remainingMs <= 0) {
+          return digestRes;
+        }
+        const gpuRes = await distillText({
+          text: digestRes.rawEarlySummaryText,
+          query: 'Summarize completed code changes, architectural decisions, resolved errors, and pending items.',
+          mode: 'general',
+          maxOutputTokens: 260,
+          timeoutMs: remainingMs,
+          strictTimeout: true,
+          minFreeVramMb: 5500,
+        });
+        if (timedOut) return digestRes;
+        if (gpuRes?.ok && gpuRes.summary) {
+          const safeGpuSummary = redactSecretsInText(gpuRes.summary);
+          const updatedMarkdown = redactSecretsInText(`${digestRes.digestMarkdown}\n\n### 🎮 Local GPU Technical Summary (${gpuRes.model}):\n${safeGpuSummary}\n`);
+          if (digestRes.digestPath && !timedOut) {
+            try {
+              withFileLockSync(digestRes.digestPath, () => {
+                atomicWriteTextSync(digestRes.digestPath, updatedMarkdown);
+              }, { maxWaitMs: 400 });
+            } catch {}
+          }
+          return {
+            ...digestRes,
+            digestMarkdown: updatedMarkdown,
+            gpuSummary: safeGpuSummary,
+          };
+        }
+        return digestRes;
+      } catch {
         return digestRes;
       }
-      const gpuRes = await distillText({
-        text: digestRes.rawEarlySummaryText,
-        query: 'Summarize completed code changes, architectural decisions, resolved errors, and pending items.',
-        mode: 'general',
-        maxOutputTokens: 260,
-        timeoutMs: budgetMs,
-        strictTimeout: true,
-        minFreeVramMb: 5500,
-      });
-      if (gpuRes?.ok && gpuRes.summary) {
-        const safeGpuSummary = redactSecretsInText(gpuRes.summary);
-        const updatedMarkdown = redactSecretsInText(`${digestRes.digestMarkdown}\n\n### 🎮 Local GPU Technical Summary (${gpuRes.model}):\n${safeGpuSummary}\n`);
-        if (digestRes.digestPath) {
-          try {
-            withFileLockSync(digestRes.digestPath, () => {
-              atomicWriteTextSync(digestRes.digestPath, updatedMarkdown);
-            }, { maxWaitMs: 400 });
-          } catch {}
-        }
-        return {
-          ...digestRes,
-          digestMarkdown: updatedMarkdown,
-          gpuSummary: safeGpuSummary,
-        };
-      }
-      return digestRes;
     })();
     const timeoutPromise = new Promise((resolveTimeout) => {
-      timer = setTimeout(() => resolveTimeout(digestRes), budgetMs);
+      timer = setTimeout(() => {
+        timedOut = true;
+        resolveTimeout(digestRes);
+      }, budgetMs);
       timer?.unref?.();
     });
     return await Promise.race([workPromise, timeoutPromise]);
@@ -1146,7 +1226,7 @@ export async function checkHistoryCompaction(rawOpts = {}) {
     ? Math.round((lastStepPromptTokens / effectiveThreshold) * 100)
     : 0;
 
-  const state = loadCompactionState();
+  const state = loadCompactionState(readOnly);
   const savedBase = Object.hasOwn(state.epochs, convoId) ? Number(state.epochs[convoId] || 0) : 0;
   const savedRaw = Object.hasOwn(state.epochs, safeRawConvoId) ? Number(state.epochs[safeRawConvoId] || 0) : 0;
   let savedEpoch = Math.max(savedBase, savedRaw);
