@@ -49,11 +49,12 @@ function collectDesignFiles(absRoot, maxFiles = 120) {
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const ent of entries) {
       if (acc.length >= maxFiles) break;
-      if (IGNORE_DIRS.has(ent.name)) continue;
-      if (ent.name.startsWith('.') && ent.name !== '.storybook') continue;
+      const lowerName = ent.name.toLowerCase();
+      if (IGNORE_DIRS.has(lowerName)) continue;
+      if (ent.name.startsWith('.') && lowerName !== '.storybook') continue;
       const full = path.join(item.dir, ent.name);
       if (ent.isDirectory()) {
-        if (LOW_PRIORITY_DESIGN_DIRS.has(ent.name.toLowerCase())) {
+        if (LOW_PRIORITY_DESIGN_DIRS.has(lowerName)) {
           lowPriQueue.push({ dir: full, depth: item.depth + 1 });
         } else {
           primaryQueue.push({ dir: full, depth: item.depth + 1 });
@@ -64,6 +65,17 @@ function collectDesignFiles(absRoot, maxFiles = 120) {
     }
   }
   return acc;
+}
+
+function hexAlpha(hex = '') {
+  const clean = hex.replace('#', '').trim();
+  if (clean.length === 4) {
+    return parseInt(clean[3] + clean[3], 16) / 255;
+  }
+  if (clean.length === 8) {
+    return parseInt(clean.slice(6, 8), 16) / 255;
+  }
+  return 1;
 }
 
 function hexLuminance(hex = '') {
@@ -104,24 +116,164 @@ function readFileBoundedUtf8(filePath, maxBytes = DEFAULT_MAX_FILE_BYTES) {
   }
 }
 
-function stripCssComments(text) {
+function stripCssComments(text, { stripLineComments = false, preserveStrings = false } = {}) {
   let out = '';
+  let quote = '';
   let i = 0;
-  while (i < text.length) {
-    const open = text.indexOf('/*', i);
-    if (open === -1) {
-      out += text.slice(i);
-      break;
+  const n = text.length;
+  while (i < n) {
+    const ch = text[i];
+    if (preserveStrings) {
+      if (quote) {
+        if (ch === '\\' && i + 1 < n) {
+          out += text.slice(i, i + 2);
+          i += 2;
+          continue;
+        }
+        out += ch;
+        if (ch === quote || ch === '\n' || ch === '\r') {
+          quote = '';
+        }
+        i++;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        out += ch;
+        i++;
+        continue;
+      }
     }
-    const close = text.indexOf('*/', open + 2);
-    if (close === -1) {
-      out += text.slice(i);
-      break;
+    if (ch === '/' && i + 1 < n && text[i + 1] === '*') {
+      const close = text.indexOf('*/', i + 2);
+      if (close === -1) {
+        out += ' ';
+        break;
+      }
+      out += ' ';
+      i = close + 2;
+      continue;
     }
-    out += text.slice(i, open) + ' ';
-    i = close + 2;
+    if (stripLineComments && ch === '/' && i + 1 < n && text[i + 1] === '/') {
+      const prev = i > 0 ? text[i - 1] : '';
+      if (prev !== ':' && prev !== '(') {
+        const nl = text.indexOf('\n', i + 2);
+        if (nl === -1) break;
+        out += '\n';
+        i = nl + 1;
+        continue;
+      }
+    }
+    out += ch;
+    i++;
   }
   return out;
+}
+
+function extractMarkupStyleSnippets(raw = '') {
+  const snippets = [];
+  const lower = raw.toLowerCase();
+  const n = raw.length;
+  const styleRanges = [];
+  let i = 0;
+
+  while (i < n) {
+    const open = lower.indexOf('<style', i);
+    if (open === -1) break;
+    const afterTag = lower[open + 6];
+    if (afterTag && !/[\s>/]/.test(afterTag)) {
+      i = open + 6;
+      continue;
+    }
+    const gt = lower.indexOf('>', open + 6);
+    if (gt === -1) break;
+    const close = lower.indexOf('</style', gt + 1);
+    const end = close === -1 ? n : close;
+    const openTag = lower.slice(open, gt + 1);
+    const body = raw.slice(gt + 1, end);
+    const isScssBlock = /\blang\s*=\s*["']?(?:scss|sass|less)\b/i.test(openTag);
+    snippets.push(stripCssComments(body, { stripLineComments: isScssBlock, preserveStrings: true }));
+    styleRanges.push([open, close === -1 ? n : close + 8]);
+    i = close === -1 ? n : close + 8;
+  }
+
+  const inStyleRange = (pos) => styleRanges.some(([s, e]) => pos >= s && pos < e);
+  let pos = 0;
+  while (pos < n) {
+    const idx = lower.indexOf('style', pos);
+    if (idx === -1) break;
+    pos = idx + 5;
+    if (inStyleRange(idx)) continue;
+    if (idx === 0 || !/\s/.test(raw[idx - 1])) continue;
+    let j = idx + 5;
+    while (j < n && (raw[j] === ' ' || raw[j] === '\t' || raw[j] === '\r' || raw[j] === '\n')) j++;
+    if (j >= n || raw[j] !== '=') continue;
+    j++;
+    while (j < n && (raw[j] === ' ' || raw[j] === '\t' || raw[j] === '\r' || raw[j] === '\n')) j++;
+    if (j >= n) break;
+    const q = raw[j];
+    if (q !== '"' && q !== "'") continue;
+    const closeQ = raw.indexOf(q, j + 1);
+    if (closeQ === -1) break;
+    snippets.push(stripCssComments(raw.slice(j + 1, closeQ), { preserveStrings: true }));
+    pos = closeQ + 1;
+  }
+
+  return snippets.join('\n');
+}
+
+function sanitizeFontFamilyValue(raw = '') {
+  const str = String(raw || '');
+  let cut = str.length;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (ch === '<' || ch === '>' || ch === '`') {
+      cut = i;
+      break;
+    }
+    if (ch === '/' && str[i + 1] === '*') {
+      cut = i;
+      break;
+    }
+  }
+  const s = str.slice(0, cut);
+  let i = 0;
+  let outEnd = 0;
+  while (i < s.length) {
+    while (i < s.length && (s[i] === ' ' || s[i] === '\t')) i++;
+    if (i >= s.length) break;
+    const ch = s[i];
+    if (ch === '"' || ch === "'") {
+      const closeIdx = s.indexOf(ch, i + 1);
+      if (closeIdx === -1) break;
+      outEnd = closeIdx + 1;
+      i = closeIdx + 1;
+      while (i < s.length && (s[i] === ' ' || s[i] === '\t')) i++;
+      if (i >= s.length) break;
+      if (s[i] === ',') {
+        i++;
+        continue;
+      }
+      if (s.slice(i).toLowerCase().startsWith('!important')) {
+        outEnd = i + '!important'.length;
+        break;
+      }
+      break;
+    }
+    const segStart = i;
+    let hitInvalid = false;
+    while (i < s.length && s[i] !== ',') {
+      if (s[i] === '"' || s[i] === "'") {
+        hitInvalid = true;
+        break;
+      }
+      i++;
+    }
+    if (i > segStart) outEnd = i;
+    if (hitInvalid) break;
+    if (i < s.length && s[i] === ',') i++;
+  }
+  return s.slice(0, outEnd).trim().replace(/,+\s*$/, '').replace(/\s+/g, ' ');
 }
 
 function isRootThemeSelector(rawSelector = '') {
@@ -196,6 +348,7 @@ function extractCssBlocksLinear(text) {
     }
     if (ch === '{') {
       bracketDepth = 0;
+      let selectorTrimmed = '';
       if (stack.length > 0) {
         const parent = stack[stack.length - 1];
         const rawSeg = text.slice(parent.partStart, i);
@@ -204,12 +357,14 @@ function extractCssBlocksLinear(text) {
         if (lastSemi >= 0) {
           parent.declParts.push(rawSeg.slice(0, lastSemi + 1));
         }
-        stack.push({ selector: selectorRaw.trim(), declParts: [], partStart: i + 1 });
+        selectorTrimmed = selectorRaw.trim();
       } else {
         const selStart = Math.max(stmtStart, i - 512);
-        const selectorRaw = text.slice(selStart, i);
-        stack.push({ selector: selectorRaw.trim(), declParts: [], partStart: i + 1 });
+        selectorTrimmed = text.slice(selStart, i).trim();
       }
+      const entry = { selector: selectorTrimmed, body: '' };
+      blocks.push(entry);
+      stack.push({ entry, declParts: [], partStart: i + 1 });
       continue;
     }
     if (ch === '}') {
@@ -217,10 +372,7 @@ function extractCssBlocksLinear(text) {
       if (stack.length > 0) {
         const frame = stack.pop();
         frame.declParts.push(text.slice(frame.partStart, i));
-        const body = frame.declParts.join(';');
-        if (body.trim()) {
-          blocks.push({ selector: frame.selector, body });
-        }
+        frame.entry.body = frame.declParts.join(';');
         if (stack.length > 0) {
           stack[stack.length - 1].partStart = i + 1;
         } else {
@@ -231,7 +383,7 @@ function extractCssBlocksLinear(text) {
       }
     }
   }
-  return blocks;
+  return blocks.filter((b) => b.body.trim());
 }
 
 function collectCustomPropertiesFromBody(body, cssVars, { skipVarRef = false, maxVars = Infinity } = {}) {
@@ -278,9 +430,12 @@ export function extractDesignTokensFromWorkspace(targetDir = process.cwd(), rawO
     }
     if (!raw) continue;
 
-    const clean = stripCssComments(raw);
     const isCssLike = /\.(?:css|scss)$/i.test(f);
-    const blocks = extractCssBlocksLinear(clean);
+    const isScss = /\.scss$/i.test(f);
+    const isMarkup = /\.(?:html?|vue|svelte)$/i.test(f);
+    const clean = stripCssComments(raw, { stripLineComments: isScss, preserveStrings: isCssLike });
+    const styleSource = isMarkup ? extractMarkupStyleSnippets(raw) : clean;
+    const blocks = extractCssBlocksLinear(styleSource);
     for (const blk of blocks) {
       if (isRootThemeSelector(blk.selector)) {
         collectCustomPropertiesFromBody(blk.body, cssVars);
@@ -295,20 +450,20 @@ export function extractDesignTokensFromWorkspace(targetDir = process.cwd(), rawO
     }
 
     let fm;
-    const fontRx = /font-family\s*:\s*([^;}\n]+)/gi;
-    while ((fm = fontRx.exec(clean)) !== null) {
-      const val = fm[1].trim().replace(/\s+/g, ' ');
+    const fontRx = /font-family\s*:\s*([^;}\n<>`]+)/gi;
+    while ((fm = fontRx.exec(styleSource)) !== null) {
+      const val = sanitizeFontFamilyValue(fm[1]);
       if (val && !val.startsWith('var(')) fonts.set(val, (fonts.get(val) || 0) + 1);
     }
 
     let rm;
-    const radRx = /border-radius\s*:\s*([^;}\n]+)/gi;
-    while ((rm = radRx.exec(clean)) !== null) {
+    const radRx = /border-radius\s*:\s*([^;}\n"'`<>]+)/gi;
+    while ((rm = radRx.exec(styleSource)) !== null) {
       const val = rm[1].trim();
       if (val && val !== '0' && val !== '0px') radii.set(val, (radii.get(val) || 0) + 1);
     }
 
-    for (const em of clean.match(/cubic-bezier\([^)(\r\n]{1,80}\)/gi) || []) {
+    for (const em of styleSource.match(/cubic-bezier\([^)(\r\n]{1,80}\)/gi) || []) {
       easings.add(em.replace(/\s+/g, ' ').trim());
     }
   }
@@ -322,10 +477,11 @@ export function extractDesignTokensFromWorkspace(targetDir = process.cwd(), rawO
     }
   }
 
-  const topColors = Array.from(colorCounts.entries())
+  const allColors = Array.from(colorCounts.entries())
     .sort((a, b) => b[1] - a[1])
-    .slice(0, 16)
     .map(([hex, count]) => ({ hex, count, luminance: Number(hexLuminance(hex).toFixed(3)) }));
+  const topColors = allColors.slice(0, 16);
+  const opaqueColors = allColors.filter((c) => hexAlpha(c.hex) >= 0.75);
 
   const sortedFonts = Array.from(fonts.entries()).sort((a, b) => b[1] - a[1]).map(([name, count]) => ({ name, count })).slice(0, 6);
   const sortedRadii = Array.from(radii.entries()).sort((a, b) => b[1] - a[1]).map(([value, count]) => ({ value, count })).slice(0, 8);
@@ -334,12 +490,12 @@ export function extractDesignTokensFromWorkspace(targetDir = process.cwd(), rawO
   const varEntries = allVarEntries.slice(0, 40);
   const findVar = (rx) => allVarEntries.find((v) => rx.test(v.name))?.value || '';
 
-  const lightCanvas = topColors.find((c) => c.luminance >= 0.7)?.hex;
-  const darkInk = topColors.find((c) => c.luminance <= 0.15)?.hex;
-  const accentHex = topColors.find((c) => c.luminance > 0.12 && c.luminance < 0.72)?.hex;
+  const lightCanvas = opaqueColors.find((c) => c.luminance >= 0.7)?.hex;
+  const darkInk = opaqueColors.find((c) => c.luminance <= 0.15)?.hex;
+  const accentHex = opaqueColors.find((c) => c.luminance > 0.12 && c.luminance < 0.72)?.hex;
 
   const summary = {
-    bgCanvas: findVar(/^--(?:bg-canvas|bg-primary|bg-base|bg|canvas|surface-bg|default-bg-color)$/i) || lightCanvas || topColors[0]?.hex || '#faf7f2',
+    bgCanvas: findVar(/^--(?:bg-canvas|bg-primary|bg-base|bg|canvas|surface-bg|default-bg-color)$/i) || lightCanvas || opaqueColors[0]?.hex || '#faf7f2',
     bgSurface: findVar(/^--(?:bg-surface|surface|surface-primary|card|bg-card|bg-elevated|island-bg-color)$/i) || '#ffffff',
     textPrimary: findVar(/^--(?:text-primary|text-main|fg-primary|fg|text|ink|color-text|color-text-primary|text-primary-color)$/i) || darkInk || '#18181b',
     accentPrimary: findVar(/^--(?:accent-primary|color-primary|accent|primary|brand|color-brand)$/i) || accentHex || '#2563eb',
@@ -364,17 +520,27 @@ export function extractDesignTokensFromWorkspace(targetDir = process.cwd(), rawO
  * Generates DESIGN.md from extracted codebase tokens.
  */
 export function generateDesignMdFromCode(targetDir = process.cwd(), rawOpts = {}) {
-  const { outPath = '', overwrite = false, write = true } =
+  const { outPath = '', overwrite = false, write = true, maxFiles, maxFileBytes } =
     rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
   const absRoot = path.resolve(targetDir || process.cwd());
-  const extracted = extractDesignTokensFromWorkspace(absRoot);
+  const extractOpts = {};
+  if (maxFiles !== undefined) extractOpts.maxFiles = maxFiles;
+  if (maxFileBytes !== undefined) extractOpts.maxFileBytes = maxFileBytes;
+  const extracted = extractDesignTokensFromWorkspace(absRoot, extractOpts);
   if (!extracted.ok) return extracted;
 
-  const baseOutDir = fs.statSync(absRoot).isFile() ? path.dirname(absRoot) : absRoot;
-  const targetFile = outPath ? path.resolve(outPath) : path.join(baseOutDir, 'DESIGN.md');
-  if (write && fs.existsSync(targetFile) && !overwrite) {
-    return { ok: false, exists: true, outPath: targetFile, reason: 'DESIGN.md already exists' };
+  let baseOutDir = absRoot;
+  try {
+    baseOutDir = fs.statSync(absRoot).isFile() ? path.dirname(absRoot) : absRoot;
+  } catch (err) {
+    return {
+      ok: false,
+      error: err?.code || 'stat_failed',
+      reason: err?.message || 'Failed to inspect target path',
+      target: absRoot,
+    };
   }
+  const targetFile = outPath ? path.resolve(outPath) : path.join(baseOutDir, 'DESIGN.md');
 
   const s = extracted.summary;
   const varsLines = extracted.cssVariables.length
@@ -405,8 +571,41 @@ export function generateDesignMdFromCode(targetDir = process.cwd(), rawOpts = {}
   ].join('\n');
 
   if (write) {
-    fs.mkdirSync(path.dirname(targetFile), { recursive: true });
-    fs.writeFileSync(targetFile, markdown, 'utf8');
+    try {
+      fs.mkdirSync(path.dirname(targetFile), { recursive: true });
+    } catch (err) {
+      return {
+        ok: false,
+        error: err?.code || 'mkdir_failed',
+        reason: err?.message || 'Failed to create output directory',
+        outPath: targetFile,
+      };
+    }
+    try {
+      fs.writeFileSync(targetFile, markdown, { encoding: 'utf8', flag: overwrite ? 'w' : 'wx' });
+    } catch (err) {
+      if (err?.code === 'EEXIST') {
+        let isDir = false;
+        try {
+          isDir = fs.statSync(targetFile).isDirectory();
+        } catch {}
+        if (isDir) {
+          return {
+            ok: false,
+            error: 'EISDIR',
+            reason: `Output path is a directory: ${targetFile}`,
+            outPath: targetFile,
+          };
+        }
+        return { ok: false, exists: true, outPath: targetFile, reason: 'DESIGN.md already exists' };
+      }
+      return {
+        ok: false,
+        error: err?.code || 'write_failed',
+        reason: err?.message || 'Failed to write DESIGN.md',
+        outPath: targetFile,
+      };
+    }
   }
 
   return {
@@ -435,23 +634,47 @@ if (isMain) {
   const overwrite = args.includes('--overwrite');
   const asJson = args.includes('--json');
   let outPath = '';
+  let hasOut = false;
   let target = '';
+  let cliError = '';
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (a.startsWith('--out=')) outPath = a.slice('--out='.length);
-    else if (a === '--out' && i + 1 < args.length && !args[i + 1].startsWith('-')) outPath = args[++i];
-    else if (!a.startsWith('-') && !target) target = a;
+    if (a.startsWith('--out=')) {
+      const val = a.slice('--out='.length).trim();
+      if (!val || val.startsWith('-')) {
+        cliError = 'Missing or invalid path value for --out';
+        break;
+      }
+      outPath = val;
+      hasOut = true;
+    } else if (a === '--out') {
+      const next = i + 1 < args.length ? args[i + 1] : '';
+      if (!next || !next.trim() || next.startsWith('-')) {
+        cliError = 'Missing or invalid path value for --out';
+        break;
+      }
+      outPath = args[++i].trim();
+      hasOut = true;
+    } else if (!a.startsWith('-') && !target) {
+      target = a;
+    }
   }
+  if (!cliError && overwrite && !doWrite && !hasOut) {
+    cliError = '--overwrite requires --write or --out';
+  }
+  const shouldWrite = doWrite || hasOut;
   target = target || process.cwd();
-  const res = doWrite
-    ? generateDesignMdFromCode(target, { outPath, overwrite, write: true })
-    : extractDesignTokensFromWorkspace(target);
+  const res = cliError
+    ? { ok: false, error: 'invalid_cli_arg', reason: cliError }
+    : (shouldWrite
+        ? generateDesignMdFromCode(target, { outPath, overwrite, write: true })
+        : extractDesignTokensFromWorkspace(target));
   if (asJson) {
     console.log(JSON.stringify(res, null, 2));
     if (!res.ok) process.exit(1);
   } else if (res.ok) {
     console.log(
-      doWrite
+      shouldWrite
         ? `🎨 [DESIGN.md Extracted] Written to ${res.outPath} (${res.filesScanned} files scanned)`
         : `🎨 [DESIGN Tokens] Scanned ${res.filesScanned} files | canvas=${res.summary.bgCanvas} text=${res.summary.textPrimary} accent=${res.summary.accentPrimary} vars=${res.cssVariables.length}`
     );
