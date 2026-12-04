@@ -191,8 +191,8 @@ export function detectEditChurnFriction(opts = {}) {
 
 const CLI_ERROR_CLASSIFIERS = [
   { type: 'unknown_flag', re: /(?:unknown\s+(?:option|flag|argument)|unrecognized\s+(?:option|argument)|invalid\s+option|unexpected\s+argument|bad\s+option|no\s+such\s+option|parameter\s+cannot\s+be\s+found)/i },
-  { type: 'command_not_found', re: /(?:command\s+not\s+found|is\s+not\s+recognized\s+as\s+an?\s+internal|not\s+recognized\s+as\s+the\s+name\s+of\s+a\s+cmdlet|ENOENT)/i },
-  { type: 'wrong_path', re: /(?:no\s+such\s+file\s+or\s+directory|cannot\s+find\s+path|does\s+not\s+exist|cannot\s+open\s+file|path\s+not\s+found)/i },
+  { type: 'command_not_found', re: /(?:command\s+not\s+found|is\s+not\s+recognized\s+as\s+an?\s+internal|not\s+recognized\s+as\s+the\s+name\s+of\s+a\s+cmdlet|\bspawn(?:Sync)?\b[^\r\n]*\bENOENT\b|\bENOENT\b[^\r\n]*\bspawn(?:Sync)?\b)/i },
+  { type: 'wrong_path', re: /(?:no\s+such\s+file\s+or\s+directory|cannot\s+find\s+path|does\s+not\s+exist|cannot\s+open\s+file|path\s+not\s+found|\bENOENT\b)/i },
   { type: 'missing_arg', re: /(?:missing\s+(?:required\s+)?(?:argument|operand|parameter)|requires\s+an?\s+(?:argument|value)|expected\s+at\s+least)/i },
   { type: 'permission_denied', re: /(?:permission\s+denied|access\s+is\s+denied|EACCES|EPERM)/i },
   { type: 'wrong_syntax', re: /(?:syntax\s+error|unexpected\s+token|parse\s+error|invalid\s+syntax)/i },
@@ -201,7 +201,7 @@ const CLI_ERROR_CLASSIFIERS = [
 function extractBaseCliCommand(rawCmd = '') {
   let cleaned = String(rawCmd || '').trim();
   const posixAssignRe = /^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S+)\s+/;
-  const psAssignRe = /^\$env:[A-Za-z_][A-Za-z0-9_]*\s*=\s*(?:"[^"]*"|'[^']*'|\S+)(?:\s*;\s*|\s+)/i;
+  const psAssignRe = /^\$env:[A-Za-z_][A-Za-z0-9_]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s;]+)(?:\s*;\s*|\s+)/i;
   for (let i = 0; i < 16; i++) {
     if (posixAssignRe.test(cleaned)) {
       cleaned = cleaned.replace(posixAssignRe, '').trimStart();
@@ -232,6 +232,41 @@ function classifyCliError(errorOutput = '') {
   return 'other';
 }
 
+function formatCliDiffSnippets(wrongCmd = '', rightCmd = '', maxLen = 75) {
+  const wrongSlice = wrongCmd.slice(0, maxLen);
+  const rightSlice = rightCmd.slice(0, maxLen);
+  if (wrongSlice !== rightSlice || wrongCmd === rightCmd) {
+    return { wrongShort: wrongSlice, rightShort: rightSlice };
+  }
+
+  const minLen = Math.min(wrongCmd.length, rightCmd.length);
+  let diffIdx = maxLen;
+  while (diffIdx < minLen && wrongCmd[diffIdx] === rightCmd[diffIdx]) {
+    diffIdx += 1;
+  }
+
+  const ellipsis = '…';
+  const headLen = Math.min(20, Math.floor(maxLen / 3));
+  const tailBudget = Math.max(12, maxLen - headLen - ellipsis.length);
+  const maxLead = Math.min(18, Math.floor(tailBudget / 2));
+  const defaultLead = Math.min(12, maxLead);
+  let tailStart = Math.max(headLen + 1, diffIdx - defaultLead);
+  const snapMin = Math.max(headLen + 1, diffIdx - maxLead);
+  for (let i = diffIdx - 1; i >= snapMin; i--) {
+    const ch = wrongCmd[i];
+    if (i + 1 < minLen && (ch === ' ' || ch === '/' || ch === '\\')) {
+      tailStart = i + 1;
+      break;
+    }
+  }
+
+  const head = wrongCmd.slice(0, headLen);
+  return {
+    wrongShort: `${head}${ellipsis}${wrongCmd.slice(tailStart, tailStart + tailBudget)}`,
+    rightShort: `${head}${ellipsis}${rightCmd.slice(tailStart, tailStart + tailBudget)}`,
+  };
+}
+
 /**
  * CLI Fail->Succeed Learner (inspired by rtk/src/learn):
  * Records failed CLI invocations per conversation and detects when a subsequent run of the
@@ -258,12 +293,21 @@ export function detectCliFailRecoveryFriction(opts = {}) {
 
   const cid = normConvoKey(conversationId);
   const winPath = getChurnWindowPath(stateFile);
-  const isSuccessRun = Number(exitCode) === 0;
+  const isSuccessRun = typeof exitCode === 'number'
+    ? exitCode === 0
+    : (typeof exitCode === 'string' && exitCode.trim() !== '' && Number(exitCode) === 0);
   if (isSuccessRun) {
     if (!existsSync(winPath)) return empty;
     const preRead = safeReadJsonSync(winPath, () => ({ windows: {}, cliFails: {} }), { selfHeal: false });
-    const pendingList = preRead?.cliFails?.[cid]?.events;
+    const preRawFails = preRead?.cliFails && typeof preRead.cliFails === 'object' && !Array.isArray(preRead.cliFails) ? preRead.cliFails : {};
+    const pendingList = preRawFails[cid]?.events;
     if (!Array.isArray(pendingList) || pendingList.length === 0) return empty;
+    const hasMatchingBase = pendingList.some((e) => e && e.baseCommand === baseCommand);
+    const hasExpiredEvent = pendingList.some((e) => !e || !((nowMs - Number(e.ts || 0)) <= 5 * 60 * 1000));
+    const hasExpiredConvo = Object.entries(preRawFails).some(
+      ([k, v]) => !k || UNSAFE_KEYS.has(k) || !v || (nowMs - Number(v.updatedAt || 0)) >= CHURN_TTL_MS
+    );
+    if (!hasMatchingBase && !hasExpiredEvent && !hasExpiredConvo) return empty;
   }
 
   let matchedFail = null;
@@ -294,11 +338,17 @@ export function detectCliFailRecoveryFriction(opts = {}) {
           break;
         }
       }
-      const remaining = matchedFail
+      const clearedExact = !matchedFail && freshList.some((e) => e.baseCommand === baseCommand && e.cmd === cmd);
+      const remaining = (matchedFail || clearedExact)
         ? freshList.filter((e) => e.baseCommand !== baseCommand)
         : freshList;
       if (remaining.length > 0) {
-        nextFails[cid] = { updatedAt: nowMs, events: remaining };
+        const listChanged = Boolean(matchedFail || clearedExact || remaining.length !== prevList.length);
+        const prevUpdatedAt = Number(nextFails[cid]?.updatedAt || 0);
+        nextFails[cid] = {
+          updatedAt: listChanged ? nowMs : (prevUpdatedAt || nowMs),
+          events: remaining,
+        };
       } else {
         delete nextFails[cid];
       }
@@ -312,8 +362,7 @@ export function detectCliFailRecoveryFriction(opts = {}) {
 
   if (!matchedFail) return empty;
 
-  const wrongShort = matchedFail.cmd.slice(0, 75);
-  const rightShort = cmd.slice(0, 75);
+  const { wrongShort, rightShort } = formatCliDiffSnippets(matchedFail.cmd, cmd, 75);
   const candidatePattern = `CLI correction (${matchedFail.errorType}) for "${baseCommand}": avoid \`${wrongShort}\`, use \`${rightShort}\``;
 
   return {
