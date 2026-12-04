@@ -4,8 +4,8 @@
  * @description Delta Debugging (ddmin) input minimizer & Elephant-Goldfish handoff card formatter.
  */
 
-import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { cpus, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,26 +13,58 @@ import { beginCpuLiveWork, endCpuLiveWork, resolveCpuThreadBudget } from '../../
 
 const activeOracleChildren = new Set();
 
-function killProcessTree(child) {
-  if (!child || !child.pid) return;
-  if (process.platform === 'win32') {
-    try {
-      execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
-        stdio: 'ignore',
-        windowsHide: true,
-        timeout: 3000,
-      });
-      return;
-    } catch {}
+export function killProcessTree(
+  child,
+  { sync = false, execFileFn = execFile, execFileSyncFn = execFileSync, platform = process.platform } = {}
+) {
+  if (!child || !child.pid || child.exitCode != null || child.signalCode != null) return false;
+  if (platform === 'win32') {
+    if (sync) {
+      try {
+        execFileSyncFn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+          stdio: 'ignore',
+          windowsHide: true,
+          timeout: 3000,
+        });
+        return true;
+      } catch {
+        // Fallback to child.kill below
+      }
+    } else {
+      try {
+        const killer = execFileFn(
+          'taskkill',
+          ['/PID', String(child.pid), '/T', '/F'],
+          { windowsHide: true, timeout: 3000 },
+          (err) => {
+            if (err && child.exitCode == null && child.signalCode == null) {
+              try {
+                child.kill('SIGKILL');
+              } catch {}
+            }
+          }
+        );
+        if (killer && typeof killer.unref === 'function') killer.unref();
+        return true;
+      } catch {
+        // Fallback to child.kill below
+      }
+    }
   } else {
     try {
       process.kill(-child.pid, 'SIGKILL');
-      return;
-    } catch {}
+      return true;
+    } catch {
+      // Fallback to child.kill below
+    }
   }
+  if (child.exitCode != null || child.signalCode != null) return false;
   try {
     child.kill('SIGKILL');
-  } catch {}
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function installDdminSignalHandlers({
@@ -172,6 +204,7 @@ export function minimizeChunks(items, testFn) {
   let c = [...items];
   let n = 2;
   let guard = 0;
+  const maxIterations = Math.max(500, items.length * 4);
 
   const runTest = (subset) => {
     try {
@@ -181,7 +214,7 @@ export function minimizeChunks(items, testFn) {
     }
   };
 
-  while (c.length >= 2 && guard++ < 500) {
+  while (c.length >= 2 && guard++ < maxIterations) {
     if (n > c.length) n = c.length;
     const chunks = splitChunks(c, n);
     let reduced = false;
@@ -190,24 +223,26 @@ export function minimizeChunks(items, testFn) {
     for (let i = 0; i < chunks.length; i++) {
       if (runTest(chunks[i])) {
         c = chunks[i];
-        n = Math.max(n - 1, 2);
+        n = 2;
         reduced = true;
         break;
       }
     }
     if (reduced) continue;
 
-    // 2. Test complements
-    for (let i = 0; i < chunks.length; i++) {
-      const complement = chunks.filter((_, idx) => idx !== i).flat();
-      if (complement.length > 0 && runTest(complement)) {
-        c = complement;
-        n = Math.max(n - 1, 2);
-        reduced = true;
-        break;
+    // 2. Test complements (skip when chunks.length <= 2 since complements duplicate subsets)
+    if (chunks.length > 2) {
+      for (let i = 0; i < chunks.length; i++) {
+        const complement = chunks.filter((_, idx) => idx !== i).flat();
+        if (complement.length > 0 && runTest(complement)) {
+          c = complement;
+          n = Math.max(n - 1, 2);
+          reduced = true;
+          break;
+        }
       }
+      if (reduced) continue;
     }
-    if (reduced) continue;
 
     // 3. Increase granularity
     if (n < c.length) {
@@ -319,9 +354,10 @@ export async function minimizeChunksParallel(
   let c = [...items];
   let n = 2;
   let guard = 0;
+  const maxIterations = Math.max(500, items.length * 4);
 
   try {
-    while (c.length >= 2 && guard++ < 500) {
+    while (c.length >= 2 && guard++ < maxIterations) {
       if (signal?.aborted) break;
       if (n > c.length) n = c.length;
       const chunks = splitChunks(c, n);
@@ -333,24 +369,26 @@ export async function minimizeChunksParallel(
       if (signal?.aborted) break;
       if (subWinner) {
         c = subWinner;
-        n = Math.max(n - 1, 2);
+        n = 2;
         continue;
       }
 
-      const complements = [];
-      for (let i = 0; i < chunks.length; i++) {
-        const comp = chunks.filter((_, idx) => idx !== i).flat();
-        if (comp.length > 0) complements.push(comp);
-      }
-      const compWinner = await findFirstFailingCandidateParallel(complements, asyncTestFn, maxThreads, {
-        signal,
-        propagateErrors,
-      });
-      if (signal?.aborted) break;
-      if (compWinner) {
-        c = compWinner;
-        n = Math.max(n - 1, 2);
-        continue;
+      if (chunks.length > 2) {
+        const complements = [];
+        for (let i = 0; i < chunks.length; i++) {
+          const comp = chunks.filter((_, idx) => idx !== i).flat();
+          if (comp.length > 0) complements.push(comp);
+        }
+        const compWinner = await findFirstFailingCandidateParallel(complements, asyncTestFn, maxThreads, {
+          signal,
+          propagateErrors,
+        });
+        if (signal?.aborted) break;
+        if (compWinner) {
+          c = compWinner;
+          n = Math.max(n - 1, 2);
+          continue;
+        }
       }
 
       if (n < c.length) {
@@ -416,14 +454,147 @@ export function formatElephantGoldfishCard(card = {}) {
 }
 
 /**
+ * Substitutes `{FILE}` / `{file}` placeholders in a CLI command template
+ * while respecting enclosing quotes and inline script string literals.
+ *
+ * @param {string} cmdTemplate
+ * @param {string} tmpFile
+ * @param {string} [platform=process.platform]
+ * @returns {string}
+ */
+export function substituteFilePlaceholder(cmdTemplate, tmpFile, platform = process.platform) {
+  const src = String(cmdTemplate || '');
+  const len = src.length;
+  const matchesPlaceholderAt = (idx) => idx + 6 <= len && src.slice(idx, idx + 6).toLowerCase() === '{file}';
+  let out = '';
+  let quote = null;
+
+  for (let i = 0; i < len; ) {
+    const ch = src[i];
+
+    // Preserve escaped quotes / characters inside active shell quoting
+    if (ch === '\\' && i + 1 < len) {
+      if (platform !== 'win32' && quote !== "'") {
+        out += src.slice(i, i + 2);
+        i += 2;
+        continue;
+      }
+      if (platform === 'win32' && quote === '"' && src[i + 1] === '"') {
+        out += '\\"';
+        i += 2;
+        continue;
+      }
+    }
+
+    if (quote === null) {
+      // Directly double-quoted standalone placeholder: "{FILE}"
+      if (ch === '"' && matchesPlaceholderAt(i + 1) && src[i + 7] === '"') {
+        out += `"${tmpFile}"`;
+        i += 8;
+        continue;
+      }
+      // Directly single-quoted standalone placeholder: '{FILE}'
+      if (ch === "'" && matchesPlaceholderAt(i + 1) && src[i + 7] === "'") {
+        out += platform === 'win32' ? `"${tmpFile}"` : `'${tmpFile}'`;
+        i += 8;
+        continue;
+      }
+      // Bare unquoted placeholder: {FILE} or --flag={FILE}
+      if (matchesPlaceholderAt(i)) {
+        out += `"${tmpFile}"`;
+        i += 6;
+        continue;
+      }
+      // Enter enclosing quote state only when a matching closing quote exists
+      if ((ch === '"' || ch === "'") && src.indexOf(ch, i + 1) !== -1) {
+        quote = ch;
+        out += ch;
+        i += 1;
+        continue;
+      }
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    if (quote === '"') {
+      // Single-quoted placeholder inside an outer double-quoted inline script:
+      // e.g. node -e "fs.readFileSync('{FILE}')"
+      if (ch === "'" && matchesPlaceholderAt(i + 1) && src[i + 7] === "'") {
+        const escaped =
+          platform === 'win32'
+            ? tmpFile.replace(/\\/g, '\\\\').replace(/'/g, "\\'")
+            : tmpFile.replace(/'/g, "\\'");
+        out += `'${escaped}'`;
+        i += 8;
+        continue;
+      }
+      // Flag-embedded placeholder inside outer double quotes: "--input={FILE}"
+      if (matchesPlaceholderAt(i)) {
+        out += tmpFile;
+        i += 6;
+        continue;
+      }
+      if (ch === '"') {
+        quote = null;
+      }
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    // Inside single quotes: e.g. '--config={FILE}'
+    if (matchesPlaceholderAt(i)) {
+      out += tmpFile;
+      i += 6;
+      continue;
+    }
+    if (ch === "'") {
+      quote = null;
+    }
+    out += ch;
+    i += 1;
+  }
+
+  return out;
+}
+
+/**
  * CLI Execution Handler
  */
 async function runCli() {
   const args = process.argv.slice(2);
   let outFile = '';
+  let cliError = '';
   for (let i = 0; i < args.length; i++) {
-    if (args[i].startsWith('--output=')) outFile = resolve(args[i].slice('--output='.length));
-    else if ((args[i] === '--output' || args[i] === '-o') && i + 1 < args.length) outFile = resolve(args[++i]);
+    const arg = args[i];
+    if (arg.startsWith('--output=')) {
+      const rawOut = arg.slice('--output='.length).trim();
+      if (!rawOut || rawOut.startsWith('-')) {
+        cliError = 'Invalid or missing value for --output';
+        break;
+      }
+      outFile = resolve(rawOut);
+    } else if (arg === '--output' || arg === '-o') {
+      const nextVal = i + 1 < args.length ? args[i + 1] : '';
+      if (!nextVal || !nextVal.trim() || nextVal.startsWith('-')) {
+        cliError = `Invalid or missing value for ${arg}`;
+        break;
+      }
+      outFile = resolve(nextVal);
+      i++;
+    }
+  }
+  if (!cliError && outFile) {
+    try {
+      if (existsSync(outFile) && statSync(outFile).isDirectory()) {
+        cliError = `Output path is a directory: ${outFile}`;
+        outFile = '';
+      }
+    } catch (err) {
+      cliError = String(err?.message || err);
+      outFile = '';
+    }
   }
   const emitOutput = (obj) => {
     const text = JSON.stringify(obj);
@@ -436,6 +607,18 @@ async function runCli() {
       console.log(text);
     }
   };
+
+  if (cliError) {
+    outFile = '';
+    emitOutput({ ok: false, error: cliError });
+    process.exitCode = 1;
+    return;
+  }
+
+  if (args.includes('--help') || args.includes('-h')) {
+    console.log('Usage: node ddmin-runner.mjs --self-test | --input <file> --cmd "<cmd_with_{FILE}>" [--output <path>]');
+    return;
+  }
 
   if (args.includes('--self-test')) {
     let steps = 0;
@@ -456,11 +639,9 @@ async function runCli() {
       Array.isArray(minimized) && minimized.length === 1 && minimized[0] === 'BUG_TOKEN' && steps <= 12
       && Array.isArray(minParallel) && minParallel.length === 1 && minParallel[0] === 'BUG_TOKEN';
     emitOutput({ ok, minimized, steps, minParallel, parallelSteps, threadsUsed: resolveCpuThreadBudget() });
-    process.exit(ok ? 0 : 1);
+    process.exitCode = ok ? 0 : 1;
+    return;
   }
-
-  const inputIdx = args.indexOf('--input');
-  const cmdIdx = args.indexOf('--cmd');
 
   const hasArgVal = (idx) => idx !== -1 && args[idx + 1] && !args[idx + 1].startsWith('-');
   const getEqOrVal = (flag) => {
@@ -470,36 +651,60 @@ async function runCli() {
     return hasArgVal(idx) ? args[idx + 1] : '';
   };
 
-  const inputFile = getEqOrVal('--input');
-  const cmdTemplate = getEqOrVal('--cmd');
+  const inputFile = getEqOrVal('--input').trim();
+  const cmdTemplate = getEqOrVal('--cmd').trim();
   const rawTimeout = Number(getEqOrVal('--timeout'));
   const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? Math.floor(rawTimeout) : 15000;
 
   if (inputFile && cmdTemplate) {
     if (!/\{file\}/i.test(cmdTemplate)) {
       emitOutput({ ok: false, error: 'Command template (--cmd) must contain {FILE} placeholder' });
-      process.exit(1);
+      process.exitCode = 1;
+      return;
     }
 
-    if (!existsSync(inputFile)) {
-      emitOutput({ ok: false, error: `File not found: ${inputFile}` });
-      process.exit(1);
+    let rawInput = '';
+    try {
+      const st = statSync(inputFile);
+      if (!st.isFile()) {
+        emitOutput({ ok: false, error: `Input path is not a regular file: ${inputFile}` });
+        process.exitCode = 1;
+        return;
+      }
+      rawInput = readFileSync(inputFile, 'utf8');
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        emitOutput({ ok: false, error: `File not found: ${inputFile}` });
+      } else {
+        emitOutput({ ok: false, error: String(err?.message || err) });
+      }
+      process.exitCode = 1;
+      return;
     }
 
-    const lines = readFileSync(inputFile, 'utf8').split(/\r?\n/);
+    const crlfCount = (rawInput.match(/\r\n/g) || []).length;
+    const lfOnlyCount = (rawInput.match(/(?<!\r)\n/g) || []).length;
+    const eol = crlfCount > 0 && crlfCount >= lfOnlyCount ? '\r\n' : '\n';
+    const lines = rawInput.split(/\r?\n/);
     const threadsUsed = resolveCpuThreadBudget();
     const leftoverTmpFiles = new Set();
     const runAbortController = new AbortController();
     let attemptSeq = 0;
     let steps = 0;
 
-    const cleanupRunResources = () => {
+    const cleanupRunResources = ({ syncKill = false } = {}) => {
+      if (syncKill) {
+        for (const child of Array.from(activeOracleChildren)) {
+          activeOracleChildren.delete(child);
+          killProcessTree(child, { sync: true });
+        }
+      }
       if (!runAbortController.signal.aborted) {
         runAbortController.abort();
       }
       for (const child of Array.from(activeOracleChildren)) {
         activeOracleChildren.delete(child);
-        killProcessTree(child);
+        killProcessTree(child, { sync: syncKill });
       }
       for (const fp of Array.from(leftoverTmpFiles)) {
         leftoverTmpFiles.delete(fp);
@@ -510,7 +715,7 @@ async function runCli() {
     };
 
     const uninstallSignalHandlers = installDdminSignalHandlers({
-      onCleanup: cleanupRunResources,
+      onCleanup: () => cleanupRunResources({ syncKill: true }),
     });
 
     const testFn = async (subset, signal, slot = 0) => {
@@ -519,12 +724,9 @@ async function runCli() {
       const tmpFile = join(tmpdir(), `ddmin-${process.pid}-${slot}-${++attemptSeq}.tmp`);
       leftoverTmpFiles.add(tmpFile);
       try {
-        writeFileSync(tmpFile, subset.join('\n'), 'utf8');
+        writeFileSync(tmpFile, subset.join(eol), 'utf8');
         if (signal?.aborted || runAbortController.signal.aborted) return false;
-        const cmd = cmdTemplate.replace(/(["']?)\{file\}\1/gi, (_m, q) => {
-          if (q === "'" && process.platform === 'win32') return `"${tmpFile}"`;
-          return q ? `${q}${tmpFile}${q}` : `"${tmpFile}"`;
-        });
+        const cmd = substituteFilePlaceholder(cmdTemplate, tmpFile);
         const res = await runOracleProcess(cmd, timeoutMs, signal || runAbortController.signal);
         if (res.aborted || signal?.aborted || runAbortController.signal.aborted) return false;
         if (res.timedOut) return true;
@@ -570,7 +772,11 @@ async function runCli() {
     return;
   }
 
-  console.log('Usage: node ddmin-runner.mjs --self-test | --input <file> --cmd "<cmd_with_{FILE}>" [--output <path>]');
+  emitOutput({
+    ok: false,
+    error: 'Missing required arguments: pass --self-test or both --input <file> and --cmd "<cmd_with_{FILE}>"',
+  });
+  process.exitCode = 1;
 }
 
 const isMain = (() => {
