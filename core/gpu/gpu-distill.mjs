@@ -16,7 +16,6 @@ import {
   RAM_DISTILL_CACHE_TTL_MS,
   clampInt,
   computeOllamaSpeedMetrics,
-  getGpuCacheDir,
   getGpuDistillCacheFile,
   gpuRuntime,
   inFlightDistillMap,
@@ -81,6 +80,11 @@ export function ensureDistillCacheLoaded() {
   const cacheFile = getGpuDistillCacheFile();
   if (gpuRuntime.ramDistillCacheLoaded && gpuRuntime.ramDistillCachePath === cacheFile) return;
   if (gpuRuntime.ramDistillCachePath && gpuRuntime.ramDistillCachePath !== cacheFile) {
+    if (gpuRuntime.distillCacheSaveTimer) {
+      clearTimeout(gpuRuntime.distillCacheSaveTimer);
+      gpuRuntime.distillCacheSaveTimer = null;
+      persistDistillCacheNow(gpuRuntime.ramDistillCachePath);
+    }
     ramDistillCache.clear();
   }
   gpuRuntime.ramDistillCacheLoaded = true;
@@ -104,10 +108,13 @@ export function ensureDistillCacheLoaded() {
   } catch {}
 }
 
-export function persistDistillCacheNow() {
+export function persistDistillCacheNow(targetFile = '') {
   try {
-    const cacheDir = getGpuCacheDir();
-    const cacheFile = getGpuDistillCacheFile();
+    if (targetFile && gpuRuntime.ramDistillCachePath && gpuRuntime.ramDistillCachePath !== targetFile) {
+      return;
+    }
+    const cacheFile = targetFile || gpuRuntime.ramDistillCachePath || getGpuDistillCacheFile();
+    const cacheDir = path.dirname(cacheFile);
     if (!existsSync(cacheDir)) mkdirSync(cacheDir, { recursive: true });
     withFileLockSync(cacheFile, () => {
       const now = Date.now();
@@ -138,9 +145,11 @@ export function persistDistillCacheNow() {
 
 function schedulePersistDistillCache() {
   if (gpuRuntime.distillCacheSaveTimer) return;
+  const targetFile = gpuRuntime.ramDistillCachePath || getGpuDistillCacheFile();
   gpuRuntime.distillCacheSaveTimer = setTimeout(() => {
     gpuRuntime.distillCacheSaveTimer = null;
-    persistDistillCacheNow();
+    if (gpuRuntime.ramDistillCachePath !== targetFile) return;
+    persistDistillCacheNow(targetFile);
   }, 1200);
   if (typeof gpuRuntime.distillCacheSaveTimer.unref === 'function') {
     gpuRuntime.distillCacheSaveTimer.unref();
@@ -201,7 +210,7 @@ function prepareBoundedInput(rawText, query, maxChars) {
     const isImportant = /(?:error|exception|fail|failed|fatal|warn|traceback|at\s+\S+:\d+)/i.test(line)
       || (keywords.length > 0 && keywords.some((k) => line.toLowerCase().includes(k)));
     if (isImportant) {
-      const tagged = `L${i + 1}: ${line.slice(0, 260)}`;
+      const tagged = /^L\d+:\s/.test(line) ? line.slice(0, 260) : `L${i + 1}: ${line.slice(0, 260)}`;
       const extra = (midMatches.length > 0 ? 1 : 0) + tagged.length;
       if (midLen + extra > midBudget) break;
       midMatches.push(tagged);
@@ -263,6 +272,9 @@ export async function distillText(rawParams = {}) {
   if (!trimmedText) {
     return { ok: false, error: 'Empty input text' };
   }
+  const cleanQuery = typeof query === 'string'
+    ? query.trim()
+    : (query == null ? '' : String(query).trim());
 
   if (!_skipAtFile && !trimmedText.includes('\n') && trimmedText.startsWith('@file:')) {
     const extractedPath = trimmedText.slice(6).trim().replace(/^["']|["']$/g, '');
@@ -272,7 +284,7 @@ export async function distillText(rawParams = {}) {
     return distillLocalFile({
       filePath: extractedPath,
       workspaceRoot,
-      query,
+      query: cleanQuery,
       mode,
       maxOutputTokens,
       timeoutMs,
@@ -298,10 +310,11 @@ export async function distillText(rawParams = {}) {
   const requestedModel = model || cfg.gpuChatModel;
   const requestedTag = normalizeOllamaTag(requestedModel);
   const allowCache = !_bypassCache && (!httpJsonFn || useDistillCache);
+  const safeMaxOutputTokens = clampInt(maxOutputTokens, 64, 2048, 450);
   const normalizedText = rawText.replace(/\r\n/g, '\n').trim();
   const exactCacheKey = allowCache
     ? createHash('sha256')
-        .update(`${requestedTag}|${mode}|${maxOutputTokens}|${query}|${normalizedText}`)
+        .update(`${requestedTag}|${mode}|${safeMaxOutputTokens}|${cleanQuery}|${normalizedText}`)
         .digest('hex')
     : '';
   const errorSimHash = allowCache && mode === 'error_log' ? computeErrorLogSimHash64(normalizedText) : null;
@@ -317,8 +330,8 @@ export async function distillText(rawParams = {}) {
         if (
           entry.requestedTag !== requestedTag ||
           entry.mode !== 'error_log' ||
-          entry.maxOutputTokens !== maxOutputTokens ||
-          entry.query !== query ||
+          entry.maxOutputTokens !== safeMaxOutputTokens ||
+          entry.query !== cleanQuery ||
           entry.simhashHi == null ||
           entry.simhashLo == null
         ) {
@@ -342,16 +355,16 @@ export async function distillText(rawParams = {}) {
     }
   }
 
-  const safeMaxOutputTokens = clampInt(maxOutputTokens, 64, 2048, 450);
+  const effectiveLang = normalizeLang(lang || cfgOverride?.uiLanguage || cfg.uiLanguage || readActiveUiLanguage(), 'en');
   const safeMinFreeVramMb = Math.max(0, Number(minFreeVramMb) || 0);
   const safeTimeoutMs = Number.isFinite(Number(timeoutMs)) ? Math.round(Number(timeoutMs)) : 35000;
   const rawHash = createHash('sha1').update(rawText).digest('hex');
   const dedupKey = createHash('sha1')
-    .update(`${requestedTag}|${cfg.gpuMaxVramMb}|${cfg.gpuEndpoint || ''}|${mode}|${safeMaxOutputTokens}|${safeMinFreeVramMb}|${Boolean(strictTimeout)}|${Boolean(skipThermalGuard)}|${safeTimeoutMs}|${query}|${rawText.length}|${rawHash}`)
+    .update(`${requestedTag}|${Boolean(model)}|${Boolean(allowCache)}|${effectiveLang}|${cfg.gpuMaxVramMb}|${cfg.gpuEndpoint || ''}|${mode}|${safeMaxOutputTokens}|${safeMinFreeVramMb}|${Boolean(strictTimeout)}|${Boolean(skipThermalGuard)}|${safeTimeoutMs}|${cleanQuery}|${rawText.length}|${rawHash}`)
     .digest('hex')
     .slice(0, 20);
   if (!httpJsonFn && inFlightDistillMap.has(dedupKey)) {
-    return inFlightDistillMap.get(dedupKey);
+    return inFlightDistillMap.get(dedupKey).then((res) => (res && typeof res === 'object' ? { ...res } : res));
   }
 
   const runPromise = (async () => {
@@ -403,14 +416,31 @@ export async function distillText(rawParams = {}) {
       targetModel = fit.bestFallbackChatModel;
     } else {
       await unloadModelsExceedingBudget({ cfg, loadedModels, tagModels: tagSource, hw, callHttp });
+      const isEn = effectiveLang === 'en';
+      if (tagInventoryKnown && !fit.selectedChatDownloaded && fit.selectedSizeFits) {
+        return {
+          ok: false,
+          needsModelDownload: fit.needsModelDownload,
+          recommendedPullModel: fit.recommendedPullModel,
+          error: isEn
+            ? (fit.reasonEn || `Model ${requestedModel} is not downloaded in Ollama`)
+            : (fit.reasonRu || `Модель ${requestedModel} не скачана в Ollama`),
+        };
+      }
+      const explicitPinnedWithFallback = Boolean(model && fit.bestFallbackChatModel);
+      const estGb = (fit.selectedChatEstVramMb / 1024).toFixed(1);
       return {
         ok: false,
         skippedVramCap: true,
         needsModelDownload: fit.needsModelDownload,
         recommendedPullModel: fit.recommendedPullModel,
-        error: (normalizeLang(lang || cfgOverride?.uiLanguage || cfg.uiLanguage || readActiveUiLanguage(), 'en') === 'en')
-          ? (fit.reasonEn || fit.reasonRu || `Model ${requestedModel} exceeds the ${fit.capGb} GB VRAM limit`)
-          : (fit.reasonRu || fit.reasonEn || `Модель ${requestedModel} превышает лимит ${fit.capGb} ГБ VRAM`),
+        error: explicitPinnedWithFallback
+          ? (isEn
+            ? `Model ${requestedModel} (~${estGb} GB VRAM) exceeds the ${fit.capGb} GB VRAM limit (explicitly requested; fallback ${fit.bestFallbackChatModel} not used)`
+            : `Модель ${requestedModel} (~${estGb} ГБ в VRAM) превышает лимит ${fit.capGb} ГБ VRAM (задана явно; совместимая ${fit.bestFallbackChatModel} не использована)`)
+          : (isEn
+            ? (fit.reasonEn || fit.reasonRu || `Model ${requestedModel} exceeds the ${fit.capGb} GB VRAM limit`)
+            : (fit.reasonRu || fit.reasonEn || `Модель ${requestedModel} превышает лимит ${fit.capGb} ГБ VRAM`)),
       };
     }
 
@@ -454,16 +484,16 @@ export async function distillText(rawParams = {}) {
       };
     }
 
-    const numCtx = computeSafeNumCtx(cfg, effectiveHw, loadedModels, rawText.length + (query?.length || 0), tagSource);
+    const numCtx = computeSafeNumCtx(cfg, effectiveHw, loadedModels, rawText.length + cleanQuery.length, tagSource);
     const clampedTimeoutMs = clampInt(timeoutMs, 1500, 120000, 35000);
     const effectiveTimeoutMs = strictTimeout
       ? clampInt(timeoutMs, 1500, 60000, 11500)
       : (isModelWarm ? Math.max(clampedTimeoutMs, 20000) : Math.max(clampedTimeoutMs, 55000));
     const maxInputChars = Math.max(4000, Math.floor((numCtx - safeMaxOutputTokens - 500) * 2.6));
-    const bounded = prepareBoundedInput(rawText, query, maxInputChars);
+    const bounded = prepareBoundedInput(rawText, cleanQuery, maxInputChars);
 
-    const userMsg = query && query.trim()
-      ? `FOCUS QUESTION: ${query.trim()}\n\nRAW INPUT (${rawText.length} chars):\n${bounded.text}`
+    const userMsg = cleanQuery
+      ? `FOCUS QUESTION: ${cleanQuery}\n\nRAW INPUT (${rawText.length} chars):\n${bounded.text}`
       : `Compress and extract key technical facts from this input (${rawText.length} chars):\n${bounded.text}`;
 
     const body = {
@@ -554,8 +584,8 @@ export async function distillText(rawParams = {}) {
         ts: Date.now(),
         requestedTag,
         mode,
-        maxOutputTokens,
-        query,
+        maxOutputTokens: safeMaxOutputTokens,
+        query: cleanQuery,
         textLen: normalizedText.length,
         simhashHi: errorSimHash ? errorSimHash.hi : null,
         simhashLo: errorSimHash ? errorSimHash.lo : null,
@@ -563,7 +593,7 @@ export async function distillText(rawParams = {}) {
       });
     }
 
-    return resultObj;
+    return { ...resultObj };
   })();
 
   if (httpJsonFn) {
@@ -631,19 +661,34 @@ export function decodeTextBufferAutoUtf(buf, maxProbe = 4096) {
 
   const probe = buf.subarray(0, probeLen);
   if (probe.includes(0)) {
-    if (buf.length >= 4) {
+    if (buf.length >= 4 && buf.length % 2 === 0) {
       let evenZeros = 0;
       let oddZeros = 0;
-      const pairs = Math.floor(probe.length / 2);
-      for (let i = 0; i + 1 < probe.length; i += 2) {
+      const evenProbeLen = probe.length - (probe.length % 2);
+      const pairs = evenProbeLen / 2;
+      for (let i = 0; i < evenProbeLen; i += 2) {
         if (probe[i] === 0) evenZeros++;
         if (probe[i + 1] === 0) oddZeros++;
       }
-      if (evenZeros === 0 && pairs > 0 && oddZeros >= Math.floor(pairs * 0.4)) {
+      const minZeros = Math.max(1, Math.ceil(pairs * 0.4));
+      if (pairs >= 2 && evenZeros === 0 && oddZeros >= minZeros) {
         return {
           ok: true,
           encoding: 'utf16le',
           text: buf.toString('utf16le').replace(/^\uFEFF/, ''),
+        };
+      }
+      if (pairs >= 2 && oddZeros === 0 && evenZeros >= minZeros) {
+        const swapped = Buffer.from(buf);
+        for (let i = 0; i + 1 < swapped.length; i += 2) {
+          const tmp = swapped[i];
+          swapped[i] = swapped[i + 1];
+          swapped[i + 1] = tmp;
+        }
+        return {
+          ok: true,
+          encoding: 'utf16be',
+          text: swapped.toString('utf16le').replace(/^\uFEFF/, ''),
         };
       }
     }
@@ -729,6 +774,8 @@ export async function distillLocalFile(rawOpts = {}) {
   const MAX_FULL_READ_BYTES = 2 * 1024 * 1024;
   let rawText = '';
   let lineStartOffset = 1;
+  let usedChunkedSlice = false;
+  let chunkedSliceFooter = '';
   try {
     if (st.size <= MAX_FULL_READ_BYTES) {
       const buf = readFileSync(realAbsPath);
@@ -906,10 +953,12 @@ export async function distillLocalFile(rawOpts = {}) {
             if (collected.length === 0) {
               sliceOutOfRange = true;
             } else {
-              rawText = truncated
-                ? `${collected.join('\n')}\n... [TRUNCATED SLICE ${sliceRangeLabel}: exceeded ${MAX_FULL_READ_BYTES} bytes] ...`
-                : collected.join('\n');
+              rawText = collected.join('\n');
+              if (truncated) {
+                chunkedSliceFooter = `... [TRUNCATED SLICE ${sliceRangeLabel}: exceeded ${MAX_FULL_READ_BYTES} bytes] ...`;
+              }
               lineStartOffset = sReq;
+              usedChunkedSlice = true;
             }
           } else if (probeRes.encoding === 'utf16le' || probeRes.encoding === 'utf16be') {
             chunkedSliceAttempted = true;
@@ -958,10 +1007,12 @@ export async function distillLocalFile(rawOpts = {}) {
             if (collected.length === 0) {
               sliceOutOfRange = true;
             } else {
-              rawText = truncated
-                ? `${collected.join('\n')}\n... [TRUNCATED SLICE ${sliceRangeLabel}: exceeded ${MAX_FULL_READ_BYTES} bytes] ...`
-                : collected.join('\n');
+              rawText = collected.join('\n');
+              if (truncated) {
+                chunkedSliceFooter = `... [TRUNCATED SLICE ${sliceRangeLabel}: exceeded ${MAX_FULL_READ_BYTES} bytes] ...`;
+              }
               lineStartOffset = sReq;
+              usedChunkedSlice = true;
             }
           } else {
             return { ok: false, error: `Line-range slicing is not supported for >2MB file encoding: ${probeRes.encoding}` };
@@ -1021,11 +1072,14 @@ export async function distillLocalFile(rawOpts = {}) {
   }
 
   let formattedContent = redactSecretsInText(rawText);
-  if (st.size <= MAX_FULL_READ_BYTES && (effectiveMode === 'code_digest' || effectiveMode === 'error_log')) {
+  if ((st.size <= MAX_FULL_READ_BYTES || usedChunkedSlice) && (effectiveMode === 'code_digest' || effectiveMode === 'error_log')) {
     const lines = formattedContent.split(/\r?\n/);
     if (lines.length <= 2500) {
       formattedContent = lines.map((line, idx) => `L${lineStartOffset + idx}: ${line}`).join('\n');
     }
+  }
+  if (chunkedSliceFooter) {
+    formattedContent = `${formattedContent}\n${chunkedSliceFooter}`;
   }
 
   const res = await distillText({
