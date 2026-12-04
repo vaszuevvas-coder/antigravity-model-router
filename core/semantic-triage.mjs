@@ -435,12 +435,37 @@ export async function warmSemanticTriagePrototypes(rawOpts = {}) {
 
   const items = [];
   const serializableItems = [];
+  let embedDim = 0;
+  const coveredClasses = new Set();
   for (let i = 0; i < SEMANTIC_TRIAGE_PROTOTYPES.length; i++) {
     const rawVec = res.data.embeddings[i];
-    if (!rawVec || typeof rawVec.length !== 'number' || rawVec.length === 0) continue;
+    if (!rawVec || typeof rawVec.length !== 'number' || rawVec.length === 0) {
+      return { ok: false, error: 'Incomplete prototype embeddings' };
+    }
     const unit = normalizeUnitVector(rawVec, resolveMrlDim(rawVec.length, model, cfg));
-    if (unit.length === 0) continue;
+    if (unit.length === 0) {
+      return { ok: false, error: 'Incomplete prototype embeddings' };
+    }
+    let normSq = 0;
+    let hasInvalidFloat = false;
+    for (let j = 0; j < unit.length; j++) {
+      const v = unit[j];
+      if (!Number.isFinite(v)) {
+        hasInvalidFloat = true;
+        break;
+      }
+      normSq += v * v;
+    }
+    if (hasInvalidFloat || normSq <= 0) {
+      return { ok: false, error: 'Incomplete prototype embeddings' };
+    }
+    if (embedDim === 0) {
+      embedDim = unit.length;
+    } else if (unit.length !== embedDim) {
+      return { ok: false, error: 'Incomplete prototype embeddings' };
+    }
     const cls = SEMANTIC_TRIAGE_PROTOTYPES[i].cls;
+    coveredClasses.add(cls);
     items.push({ cls, vec: unit });
     serializableItems.push({
       cls,
@@ -448,11 +473,13 @@ export async function warmSemanticTriagePrototypes(rawOpts = {}) {
     });
   }
 
-  if (items.length === 0) {
-    return { ok: false, error: 'Empty prototype vectors' };
+  if (
+    items.length !== SEMANTIC_TRIAGE_PROTOTYPES.length ||
+    embedDim <= 0 ||
+    !SEMANTIC_TRIAGE_CLASSES.every((c) => coveredClasses.has(c))
+  ) {
+    return { ok: false, error: 'Incomplete prototype embeddings' };
   }
-
-  const embedDim = items[0].vec.length;
   const filePath = getSemanticTriageStorePath(model, cacheDir);
   try {
     mkdirSync(dirname(filePath), { recursive: true });
@@ -583,15 +610,25 @@ export async function classifyGreyZoneWithLocalLlm(
     return { ok: false, skipped: 'gpu_disabled' };
   }
 
+  const budgetMs = Number(timeoutMs);
+  if (!Number.isFinite(budgetMs) || budgetMs < 120) {
+    return { ok: false, skipped: 'timeout_budget_exhausted' };
+  }
+
   const t0 = Date.now();
   if (requireWarm) {
-    const warm = await isLocalChatModelWarm(cfg, { psTimeoutMs, httpFn });
+    const basePsTimeoutMs =
+      Number.isFinite(Number(psTimeoutMs)) && Number(psTimeoutMs) > 0
+        ? Number(psTimeoutMs)
+        : SEMANTIC_TRIAGE_DEFAULTS.psCheckTimeoutMs;
+    const effectivePsTimeoutMs = Math.min(basePsTimeoutMs, Math.max(20, budgetMs - 120));
+    const warm = await isLocalChatModelWarm(cfg, { psTimeoutMs: effectivePsTimeoutMs, httpFn });
     if (!warm) {
       return { ok: false, skipped: 'chat_model_cold' };
     }
   }
 
-  const remainingMs = timeoutMs - (Date.now() - t0);
+  const remainingMs = budgetMs - (Date.now() - t0);
   if (remainingMs < 120) {
     return { ok: false, skipped: 'timeout_budget_exhausted' };
   }
@@ -958,7 +995,10 @@ export function formatSemanticTriageHint(info = null) {
 
 const isMainEntry = (() => {
   try {
-    return Boolean(process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url)));
+    if (!process.argv[1]) return false;
+    const a = resolve(process.argv[1]);
+    const b = resolve(fileURLToPath(import.meta.url));
+    return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
   } catch {
     return false;
   }
@@ -969,8 +1009,11 @@ if (isMainEntry && process.argv.includes('--warm')) {
   const cliCacheDir = cdIdx >= 0 ? String(process.argv[cdIdx + 1] || '').trim() : '';
   const targetCacheDir = cliCacheDir || getGpuCacheDir();
   const lockFile = join(targetCacheDir, WARMUP_LOCK_FILE_NAME);
-  let exitCode = 0;
+  let exitCode = 1;
   warmSemanticTriagePrototypes({ cacheDir: cliCacheDir })
+    .then((res) => {
+      exitCode = res?.ok ? 0 : 1;
+    })
     .catch(() => {
       exitCode = 1;
     })

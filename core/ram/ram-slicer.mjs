@@ -139,6 +139,7 @@ export function skimCodeBlocksByQueryImpl(engine, codeText = '', query = '', { m
       skimmed: false,
       originalLines: lines.length,
       keptLines: lines.length,
+      savedChars: 0,
       formatted: raw,
     };
   }
@@ -224,12 +225,16 @@ export function skimCodeBlocksByQueryImpl(engine, codeText = '', query = '', { m
 
   for (let i = midEnd; i < lines.length; i++) out.push(lines[i]);
 
+  const didFold = keepSet.size < blocks.length;
+  const formatted = didFold ? out.join('\n') : raw;
+  const savedChars = Math.max(0, raw.length - formatted.length);
   return {
     ok: true,
-    skimmed: true,
+    skimmed: didFold,
     originalLines: lines.length,
-    keptLines: out.length,
-    formatted: out.join('\n'),
+    keptLines: didFold ? out.length : lines.length,
+    savedChars,
+    formatted,
   };
 }
 
@@ -433,11 +438,44 @@ export function sliceFile(
     };
 
     if (callGraph === true) {
-      const shortName = symNeedle.includes('.') ? symNeedle.split('.').pop() : symNeedle;
-      const matchedSym = (entry.symbols || []).find(
-        (s) => s.name === symNeedle || s.name === shortName
-      );
-      const ego = engine.getSymbolEgoGraph(rootDir, matchedSym?.name || shortName, { seedFiles: [entry.relPath] });
+      const syms = entry.symbols || [];
+      const lastDot = symNeedle.lastIndexOf('.');
+      const rawOwner = lastDot > 0 ? symNeedle.slice(0, lastDot).trim() : '';
+      const rawMethod = lastDot >= 0 ? symNeedle.slice(lastDot + 1).trim() : symNeedle;
+      const ownerName = rawMethod ? rawOwner : '';
+      const methodName = rawMethod || symNeedle;
+      const shortName = rawMethod || symNeedle;
+
+      let matchedSym = syms.find((s) => s.name === symNeedle);
+      if (!matchedSym && ownerName) {
+        const ownerShort = ownerName.includes('.') ? ownerName.split('.').filter(Boolean).pop() || '' : ownerName;
+        const containerKinds = new Set(['class', 'interface', 'type', 'struct', 'trait', 'impl', 'enum', 'namespace', 'module', 'object']);
+        const owners = syms.filter(
+          (s) =>
+            (!s.kind || containerKinds.has(s.kind)) &&
+            (s.name === ownerName || (ownerShort && s.name === ownerShort))
+        );
+        for (const owner of owners) {
+          const oStart = Math.max(1, Number(owner.startLine) || 1);
+          const oEnd = Math.max(oStart, Number(owner.endLine) || oStart);
+          const scoped = syms.find(
+            (s) =>
+              s !== owner &&
+              s.name === methodName &&
+              Number(s.startLine) >= oStart &&
+              Number(s.startLine) <= oEnd
+          );
+          if (scoped) {
+            matchedSym = scoped;
+            break;
+          }
+        }
+      }
+      if (!matchedSym) {
+        matchedSym = syms.find((s) => s.name === methodName);
+      }
+      const egoTarget = matchedSym?.name || shortName || symNeedle;
+      const ego = engine.getSymbolEgoGraph(rootDir, egoTarget, { seedFiles: [entry.relPath] });
       let bodyFormatted = '';
       if (matchedSym) {
         const symStart = Math.max(1, Number(matchedSym.startLine) || 1);
@@ -505,43 +543,82 @@ export function sliceFile(
     let scanIdx = 0;
     let commentEnd = 0;
     if (/^\s*\/\*/.test(rawLines[0] || '')) {
-      while (scanIdx < Math.min(rawLines.length, 40)) {
-        if (/\*\//.test(rawLines[scanIdx])) {
-          commentEnd = scanIdx + 1;
-          scanIdx++;
+      let closedCleanly = false;
+      const commentCap = Math.min(rawLines.length, 40);
+      while (scanIdx < commentCap) {
+        const closeIdx = (rawLines[scanIdx] || '').indexOf('*/');
+        if (closeIdx !== -1) {
+          const trailing = (rawLines[scanIdx] || '').slice(closeIdx + 2).trim();
+          if (!trailing) {
+            commentEnd = scanIdx + 1;
+            scanIdx++;
+            closedCleanly = true;
+          }
           break;
         }
         scanIdx++;
       }
+      if (!closedCleanly) {
+        scanIdx = 0;
+      }
     }
     let importCount = 0;
     const importNames = [];
-    let importEnd = scanIdx;
-    while (importEnd < Math.min(rawLines.length, 60)) {
-      const ln = (rawLines[importEnd] || '').trim();
+    const importCap = Math.min(rawLines.length, 60);
+    let cursor = scanIdx;
+    let lastImportEnd = 0;
+    const staticImportRe = /^import\b(?!\s*[(.])/;
+    const staticRequireRe = /^(?:const|let|var)\s+(?:[A-Za-z_$][\w$]*|\{[^}]*\})\s*=\s*require\(\s*['"][^'"]+['"]\s*\)(?:\.[A-Za-z_$][\w$]*)?\s*;?\s*(?:\/\/.*)?$/;
+    while (cursor < importCap) {
+      const ln = (rawLines[cursor] || '').trim();
       if (!ln || ln.startsWith('//')) {
-        importEnd++;
+        cursor++;
         continue;
       }
-      if (/^(?:import\b|from\s+['"]|const\s+.*=\s*require\()/.test(ln)) {
-        importCount++;
-        const mFrom = ln.match(/from\s+['"]([^'"]+)['"]/);
-        if (mFrom?.[1]) importNames.push(mFrom[1]);
-        importEnd++;
-        while (ln.includes('{') && !ln.includes('}') && importEnd < Math.min(rawLines.length, 60)) {
-          const sub = (rawLines[importEnd] || '').trim();
-          importEnd++;
-          if (sub.includes('}')) {
-            const m2 = sub.match(/from\s+['"]([^'"]+)['"]/);
-            if (m2?.[1]) importNames.push(m2[1]);
-            break;
+      const isStaticImport = staticImportRe.test(ln);
+      const isFromCont = !isStaticImport && importCount > 0 && /^from\s+['"]/.test(ln);
+      const isStaticRequire = !isStaticImport && !isFromCont && staticRequireRe.test(ln);
+      if (isStaticImport || isFromCont || isStaticRequire) {
+        const stmtNames = [];
+        const mFrom = ln.match(/from\s+['"]([^'"]+)['"]/) || ln.match(/require\(\s*['"]([^'"]+)['"]\s*\)/);
+        if (mFrom?.[1]) stmtNames.push(mFrom[1]);
+        let nextCursor = cursor + 1;
+        let stmtComplete = true;
+        const lnCode = ln.replace(/\/\/.*$/, '');
+        if (isStaticImport && lnCode.includes('{') && !lnCode.includes('}')) {
+          stmtComplete = false;
+          while (nextCursor < importCap) {
+            const sub = (rawLines[nextCursor] || '').trim();
+            const subCode = sub.replace(/\/\/.*$/, '');
+            nextCursor++;
+            if (subCode.includes('}')) {
+              const m2 = sub.match(/from\s+['"]([^'"]+)['"]/);
+              if (m2?.[1]) {
+                stmtNames.push(m2[1]);
+                stmtComplete = true;
+              } else if (nextCursor < importCap && /^from\s+['"]/.test((rawLines[nextCursor] || '').trim())) {
+                const fromLn = (rawLines[nextCursor] || '').trim();
+                const m3 = fromLn.match(/from\s+['"]([^'"]+)['"]/);
+                if (m3?.[1]) stmtNames.push(m3[1]);
+                nextCursor++;
+                stmtComplete = true;
+              }
+              break;
+            }
           }
         }
+        if (!stmtComplete) {
+          break;
+        }
+        if (!isFromCont) importCount++;
+        importNames.push(...stmtNames);
+        cursor = nextCursor;
+        lastImportEnd = cursor;
         continue;
       }
       break;
     }
-    const foldTarget = Math.max(commentEnd, importEnd) + 1;
+    const foldTarget = Math.max(commentEnd, lastImportEnd) + 1;
     if ((commentEnd > 4 || importCount > 12) && foldTarget <= boundedEnd) {
       effectiveStart = foldTarget;
       const modPreview = importNames.slice(0, 4).join(', ') + (importNames.length > 4 ? ` +${importNames.length - 4} more` : '');
