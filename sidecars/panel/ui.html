@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-zPJk3fjc28H5u8NVh8cT0NoDbNDc6q0abIyf5fh9nj8='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-cUlr9F2uct9ihCUiB+TQQzwBdUhHpIHJNnK70qGqeyg='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='5' fill='%230e1014' stroke='%232a2d35' stroke-width='1.8'/%3E%3Cpath d='M5.5 16h5M21.5 16h5' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M16 9l6.5 7-6.5 7-6.5-7z' fill='%23181215' stroke='%23f04848' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 12.8l2.8 3.2-2.8 3.2-2.8-3.2z' fill='%23f04848'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23f3f4f6'/%3E%3C/svg%3E" />
@@ -22809,12 +22809,16 @@
     function ensureExchangedSidecarToken() {
       if (_exchangedSidecarToken || !_initialAuthCode) return Promise.resolve(_exchangedSidecarToken);
       if (!_authCodeExchangePromise) {
+        let serverResponded = false;
         _authCodeExchangePromise = nativeFetch('/api/project-graph/exchange-auth', {
           method: 'POST',
           headers: { 'X-Router-Panel': PANEL_AUTH_HEADER, 'Content-Type': 'application/json' },
           body: JSON.stringify({ authCode: _initialAuthCode }),
         })
-          .then(function (r) { return r && r.ok ? r.json() : null; })
+          .then(function (r) {
+            if (r) serverResponded = true;
+            return r && r.ok ? r.json() : null;
+          })
           .then(function (d) {
             if (d && d.ok && typeof d.token === 'string' && d.token) {
               _exchangedSidecarToken = d.token;
@@ -22822,7 +22826,14 @@
             }
             return _exchangedSidecarToken;
           })
-          .catch(function () { return ''; });
+          .catch(function () {
+            // Allow subsequent panelFetch() calls to retry when a transient transport error
+            // prevented the request from reaching the server (unconsumed single-use authCode).
+            if (!serverResponded) {
+              _authCodeExchangePromise = null;
+            }
+            return '';
+          });
       }
       return _authCodeExchangePromise;
     }
@@ -22881,9 +22892,20 @@
         }
         // Pass active IDE workspace URIs & conversationId in query params so SidecarApp handlers (which receive only `data`) can read them
         if (openWsQueryList.length > 0 && targetUrl.indexOf('openWorkspaces=') === -1) {
-          const encodedOpenWs = encodeURIComponent(openWsQueryList.join('|'));
-          if (targetUrl.length + encodedOpenWs.length < 1800) {
-            targetUrl += (targetUrl.indexOf('?') === -1 ? '?openWorkspaces=' : '&openWorkspaces=') + encodedOpenWs;
+          const paramPrefix = targetUrl.indexOf('?') === -1 ? '?openWorkspaces=' : '&openWorkspaces=';
+          const fitted = [];
+          let encodedOpenWs = '';
+          for (let i = 0; i < openWsQueryList.length; i++) {
+            const nextEncoded = encodeURIComponent(fitted.concat(openWsQueryList[i]).join('|'));
+            if (targetUrl.length + paramPrefix.length + nextEncoded.length < 1800) {
+              fitted.push(openWsQueryList[i]);
+              encodedOpenWs = nextEncoded;
+            } else {
+              break;
+            }
+          }
+          if (encodedOpenWs) {
+            targetUrl += paramPrefix + encodedOpenWs;
           }
         }
         if (activeConvId && targetUrl.indexOf('activeConversationId=') === -1) {
@@ -25811,11 +25833,18 @@
             _batchRollbackSnap = cloneRollbackSnap(updated.state);
             const sentKeys = patchToSend && typeof patchToSend === 'object' ? Object.keys(patchToSend) : [];
             const isLayoutOnlySent = isUiLayoutOnlyPatch(patchToSend);
+            const isFullUpdatePayload = Boolean(
+              updated.fast !== true &&
+              (updated.telemetry || updated.gpu || updated.skills || updated.includedSections)
+            );
+            const isWorkspaceSwitchPatch = Boolean(patchToSend && (patchToSend.rootDir || patchToSend.workspaceScope));
             const baseCache = updated.fast === true && lastPayloadCache
               ? Object.assign({}, lastPayloadCache, updated)
-              : Object.assign({}, updated);
+              : (isFullUpdatePayload && lastPayloadCache && !isWorkspaceSwitchPatch
+                ? Object.assign({}, lastPayloadCache, updated)
+                : Object.assign({}, updated));
             delete baseCache._uiLayoutOnly;
-            if (updated.fast === true && lastPayloadCache) {
+            if ((updated.fast === true && lastPayloadCache) || isFullUpdatePayload) {
               lastPayloadCache = baseCache;
             }
             const payloadForRender = (updated.fast === true && isLayoutOnlySent)
@@ -26876,6 +26905,12 @@
     }
 
     async function showTurnDiff(turnId, wsRoot) {
+      const readWsEpoch = function () {
+        return typeof getWsEpochSafe === 'function'
+          ? getWsEpochSafe()
+          : (typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0);
+      };
+      const wsEpoch = readWsEpoch();
       try {
         const payload = { turnId: turnId || 'latest' };
         if (wsRoot) payload.rootDir = wsRoot;
@@ -26883,7 +26918,9 @@
           method: 'POST',
           body: JSON.stringify(payload),
         });
+        if (wsEpoch !== readWsEpoch()) return;
         const data = await res.json();
+        if (wsEpoch !== readWsEpoch()) return;
         if (res && res.ok && data && data.ok) {
           _activeTurnDiffPreview = data;
           renderCheckpoints();
@@ -26892,11 +26929,18 @@
           flashStatus(L('Diff хода: ', 'Turn diff: ') + ((data && (data.error || data.message)) || L('нет данных', 'unavailable')));
         }
       } catch {
+        if (wsEpoch !== readWsEpoch()) return;
         flashStatus(L('Ошибка загрузки diff хода!', 'Error loading turn diff!'));
       }
     }
 
     async function worktreeAction(mode, id) {
+      const readWsEpoch = function () {
+        return typeof getWsEpochSafe === 'function'
+          ? getWsEpochSafe()
+          : (typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0);
+      };
+      const wsEpoch = readWsEpoch();
       try {
         flashStatus(mode === 'create'
           ? L('Создание Git-песочницы...', 'Creating Git sandbox...')
@@ -26907,7 +26951,9 @@
           method: 'POST',
           body: JSON.stringify({ action: mode || 'list', id: id || '' }),
         });
+        if (wsEpoch !== readWsEpoch()) return;
         const data = await res.json();
+        if (wsEpoch !== readWsEpoch()) return;
         if (Array.isArray(data && data.worktrees)) {
           renderShadowWorktrees(data.worktrees);
         }
@@ -26922,6 +26968,7 @@
           flashStatus('Worktree: ' + ((data && data.error) || L('операция не выполнена', 'operation failed')));
         }
       } catch {
+        if (wsEpoch !== readWsEpoch()) return;
         flashStatus(L('Ошибка обращения к Git-песочнице!', 'Error accessing Git sandbox!'));
       }
     }
@@ -27123,13 +27170,21 @@
     }
 
     async function clearVictoryRecipes() {
+      const readWsEpoch = function () {
+        return typeof getWsEpochSafe === 'function'
+          ? getWsEpochSafe()
+          : (typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0);
+      };
+      const wsEpoch = readWsEpoch();
       try {
         const res = await panelFetch('/api/knowledge/recipes', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'clear' }),
         });
+        if (wsEpoch !== readWsEpoch()) return;
         const result = await res.json();
+        if (wsEpoch !== readWsEpoch()) return;
         if (res && res.ok && result && result.ok) {
           if (lastPayloadCache && typeof lastPayloadCache === 'object') {
             lastPayloadCache.victoryRecipes = result.recipes || [];
@@ -27141,6 +27196,7 @@
           flashStatus(L('Очистка рецептов: ', 'Clear recipes: ') + ((result && (result.error || result.message)) || L('ошибка', 'failed')));
         }
       } catch {
+        if (wsEpoch !== readWsEpoch()) return;
         flashStatus(L('Ошибка очистки рецептов побед!', 'Error clearing win recipes!'));
       }
     }
@@ -27152,13 +27208,21 @@
         flashStatus(L('Укажите путь к папке связанного репозитория', 'Enter the path to the companion repository'));
         return;
       }
+      const readWsEpoch = function () {
+        return typeof getWsEpochSafe === 'function'
+          ? getWsEpochSafe()
+          : (typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0);
+      };
+      const wsEpoch = readWsEpoch();
       try {
         const res = await panelFetch('/api/knowledge/federation', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ addPeer: val }),
         });
+        if (wsEpoch !== readWsEpoch()) return;
         const result = await res.json();
+        if (wsEpoch !== readWsEpoch()) return;
         if (res && res.ok && result && result.ok) {
           if (inp) inp.value = '';
           if (lastPayloadCache && typeof lastPayloadCache === 'object') {
@@ -27171,19 +27235,28 @@
           flashStatus(L('Федерация: ', 'Federation: ') + ((result && result.error) || L('папка не найдена', 'folder not found')));
         }
       } catch {
+        if (wsEpoch !== readWsEpoch()) return;
         flashStatus(L('Ошибка привязки репозитория', 'Error linking repository'));
       }
     }
 
     async function removeFederatedPeer(peerPath) {
       if (!peerPath) return;
+      const readWsEpoch = function () {
+        return typeof getWsEpochSafe === 'function'
+          ? getWsEpochSafe()
+          : (typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0);
+      };
+      const wsEpoch = readWsEpoch();
       try {
         const res = await panelFetch('/api/knowledge/federation', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ removePeer: peerPath }),
         });
+        if (wsEpoch !== readWsEpoch()) return;
         const result = await res.json();
+        if (wsEpoch !== readWsEpoch()) return;
         if (res && res.ok && result && result.ok) {
           if (lastPayloadCache && typeof lastPayloadCache === 'object') {
             lastPayloadCache.federatedPeers = result.peers || [];
@@ -27195,6 +27268,7 @@
           flashStatus(L('Федерация: ', 'Federation: ') + ((result && result.error) || L('не удалось удалить связь', 'failed to remove link')));
         }
       } catch {
+        if (wsEpoch !== readWsEpoch()) return;
         flashStatus(L('Ошибка удаления связи репозитория', 'Error removing repository link'));
       }
     }
@@ -28111,16 +28185,25 @@
 
     async function promoteInstinct(instinctId) {
       if (!instinctId) return;
+      const readWsEpoch = function () {
+        return typeof getWsEpochSafe === 'function'
+          ? getWsEpochSafe()
+          : (typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0);
+      };
+      const wsEpoch = readWsEpoch();
       try {
         const res = await panelFetch('/api/instincts/promote', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ id: instinctId }),
         });
+        if (wsEpoch !== readWsEpoch()) return;
         const data = await res.json();
+        if (wsEpoch !== readWsEpoch()) return;
         if (res && res.ok && data && data.ok) {
           if (typeof window !== 'undefined' && window.__instinctsIncludePromoted) {
             await loadProjectInstincts({ silent: true, includePromoted: true });
+            if (wsEpoch !== readWsEpoch()) return;
           } else {
             renderProjectInstinctsList(data.items || []);
           }
@@ -28131,22 +28214,32 @@
           flashStatus(L('Не удалось повысить инстинкт: ', 'Failed to promote instinct: ') + ((data && data.error) || L('ошибка', 'error')));
         }
       } catch {
+        if (wsEpoch !== readWsEpoch()) return;
         flashStatus(L('Ошибка повышения инстинкта в навык', 'Error promoting instinct to skill'));
       }
     }
 
     async function deleteInstinct(instinctId) {
       if (!instinctId) return;
+      const readWsEpoch = function () {
+        return typeof getWsEpochSafe === 'function'
+          ? getWsEpochSafe()
+          : (typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0);
+      };
+      const wsEpoch = readWsEpoch();
       try {
         const res = await panelFetch('/api/instincts/delete', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ id: instinctId }),
         });
+        if (wsEpoch !== readWsEpoch()) return;
         const data = await res.json();
+        if (wsEpoch !== readWsEpoch()) return;
         if (res && res.ok && data && data.ok) {
           if (typeof window !== 'undefined' && window.__instinctsIncludePromoted) {
             await loadProjectInstincts({ silent: true, includePromoted: true });
+            if (wsEpoch !== readWsEpoch()) return;
           } else {
             renderProjectInstinctsList(data.items || []);
           }
@@ -28156,6 +28249,7 @@
           flashStatus(L('Удаление инстинкта: ', 'Delete instinct: ') + ((data && data.error) || L('не найден', 'not found')));
         }
       } catch {
+        if (wsEpoch !== readWsEpoch()) return;
         flashStatus(L('Ошибка удаления инстинкта', 'Error deleting instinct'));
       }
     }
@@ -28510,6 +28604,12 @@
 
     async function applySetupDoctorItem(kind) {
       if (!kind) return;
+      const readWsEpoch = function () {
+        return typeof getWsEpochSafe === 'function'
+          ? getWsEpochSafe()
+          : (typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0);
+      };
+      const wsEpoch = readWsEpoch();
       const applyableKinds = new Set(['agentignore', 'design_md', 'gates_md']);
       try {
         flashStatus(L('Применение рекомендации Setup Doctor...', 'Applying Setup Doctor recommendation...'));
@@ -28518,11 +28618,14 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ kind: kind }),
         });
+        if (wsEpoch !== readWsEpoch()) return;
         const data = await res.json();
+        if (wsEpoch !== readWsEpoch()) return;
         if (res && res.ok && data && data.ok) {
           if (data.recommendation) renderSetupDoctorReport(data.recommendation);
           flashStatus((pickText(data, 'detail', 'detailEn', '') || L('Рекомендация применена', 'Recommendation applied')) + ' ✓');
           await refreshAll({ silent: true });
+          if (wsEpoch !== readWsEpoch()) return;
           if (kind === 'gates_md') void refreshGatesStatus({ silent: true });
           const remHyg = Array.isArray(data.recommendation && data.recommendation.projectHygieneSuggestions)
             ? data.recommendation.projectHygieneSuggestions
@@ -28535,13 +28638,17 @@
             if (reducedMotion) {
               closeSetupDoctor();
             } else {
-              _setupDoctorAutoCloseTimer = setTimeout(closeSetupDoctor, 240);
+              _setupDoctorAutoCloseTimer = setTimeout(function () {
+                if (wsEpoch !== readWsEpoch()) return;
+                closeSetupDoctor();
+              }, 240);
             }
           }
         } else {
           flashStatus('Setup Doctor: ' + ((data && (pickText(data, 'detail', 'detailEn', '') || data.error)) || L('не удалось применить', 'failed to apply')));
         }
       } catch {
+        if (wsEpoch !== readWsEpoch()) return;
         flashStatus(L('Ошибка применения рекомендации Setup Doctor', 'Error applying Setup Doctor recommendation'));
       }
     }
@@ -28765,13 +28872,21 @@
     }
 
     async function initGatesMd() {
+      const readWsEpoch = function () {
+        return typeof getWsEpochSafe === 'function'
+          ? getWsEpochSafe()
+          : (typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0);
+      };
+      const wsEpoch = readWsEpoch();
       try {
         const res = await panelFetch('/api/gates', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({}),
         });
+        if (wsEpoch !== readWsEpoch()) return;
         const data = await res.json();
+        if (wsEpoch !== readWsEpoch()) return;
         if (res && res.ok && data && data.ok) {
           renderGatesStatusData(Object.assign({ exists: true, unmetCount: 0 }, data));
           flashStatus(L('Журнал GATES.md готов ✓', 'GATES.md created ✓'));
@@ -28779,6 +28894,7 @@
           flashStatus('GATES.md: ' + ((data && data.error) || L('ошибка создания', 'creation error')));
         }
       } catch {
+        if (wsEpoch !== readWsEpoch()) return;
         flashStatus(L('Ошибка создания GATES.md', 'Error creating GATES.md'));
       }
     }
@@ -32196,14 +32312,25 @@
 
     async function dismissGpuPullError() {
       _lastClientPullError = null;
+      const fallbackDismissed = { active: false, dismissed: true, items: [] };
+      if (typeof lastPayloadCache !== 'undefined' && lastPayloadCache && lastPayloadCache.gpu && typeof lastPayloadCache.gpu === 'object') {
+        lastPayloadCache.gpu.pullStatus = fallbackDismissed;
+      }
       try {
         const res = await panelFetch('/api/gpu', {
           method: 'POST',
           body: JSON.stringify({ action: 'pull_dismiss_error' }),
         });
         const data = await res.json();
-        renderGpuCascadePullStatus(data && data.pullStatus ? data.pullStatus : { active: false, dismissed: true, items: [] });
+        const nextStatus = (data && data.pullStatus) ? data.pullStatus : fallbackDismissed;
+        if (typeof lastPayloadCache !== 'undefined' && lastPayloadCache && lastPayloadCache.gpu && typeof lastPayloadCache.gpu === 'object') {
+          lastPayloadCache.gpu.pullStatus = nextStatus;
+        }
+        renderGpuCascadePullStatus(nextStatus);
       } catch {
+        if (typeof lastPayloadCache !== 'undefined' && lastPayloadCache && lastPayloadCache.gpu && typeof lastPayloadCache.gpu === 'object') {
+          lastPayloadCache.gpu.pullStatus = fallbackDismissed;
+        }
         const box = document.getElementById('gpuCascadePullBox');
         if (box) {
           box.style.display = 'none';
@@ -32268,7 +32395,8 @@
         (Date.now() - Number(inst.finishedAt || 0)) < 12000
       );
       const gpuOn = Boolean(st && st.gpuEnabled);
-      const needsInstallPrompt = Boolean(gpuOn && !isActive && !hasErr && !recentlyDone && !oll.installed && !oll.running);
+      const hasOllamaProbe = Boolean(gpuSnap && gpuSnap.ollama && typeof gpuSnap.ollama === 'object');
+      const needsInstallPrompt = Boolean(gpuOn && !isActive && !hasErr && !recentlyDone && hasOllamaProbe && oll.installed === false && !oll.running);
 
       if (!isActive && !hasErr && !recentlyDone && !needsInstallPrompt) {
         box.style.display = 'none';
@@ -32373,16 +32501,30 @@
     }
 
     async function dismissOllamaInstallStatus() {
+      const fallbackDismissed = { active: false, phase: 'idle', dismissed: true };
+      if (typeof lastPayloadCache !== 'undefined' && lastPayloadCache && lastPayloadCache.gpu && typeof lastPayloadCache.gpu === 'object') {
+        lastPayloadCache.gpu.ollamaInstallStatus = fallbackDismissed;
+      }
       try {
         const res = await panelFetch('/api/gpu', {
           method: 'POST',
           body: JSON.stringify({ action: 'install_dismiss' }),
         });
         const data = await res.json();
-        renderGpuOllamaInstallStatus(data && data.installStatus ? data.installStatus : { active: false, phase: 'idle', dismissed: true });
+        const nextStatus = (data && data.installStatus) ? data.installStatus : fallbackDismissed;
+        if (typeof lastPayloadCache !== 'undefined' && lastPayloadCache && lastPayloadCache.gpu && typeof lastPayloadCache.gpu === 'object') {
+          lastPayloadCache.gpu.ollamaInstallStatus = nextStatus;
+        }
+        renderGpuOllamaInstallStatus(nextStatus);
       } catch {
+        if (typeof lastPayloadCache !== 'undefined' && lastPayloadCache && lastPayloadCache.gpu && typeof lastPayloadCache.gpu === 'object') {
+          lastPayloadCache.gpu.ollamaInstallStatus = fallbackDismissed;
+        }
         const box = document.getElementById('gpuOllamaInstallBox');
-        if (box) box.style.display = 'none';
+        if (box) {
+          box.style.display = 'none';
+          box.classList.remove('is-installing', 'is-error');
+        }
       }
     }
 
@@ -32480,13 +32622,17 @@
         const opts = [];
         const seen = new Set();
         const seenNorm = new Set();
+        const normToCanonical = new Map();
         const pullKey = selId === 'sel-gpuEmbedModel' ? 'gpuEmbedModel' : 'gpuChatModel';
         items.forEach(function (m) {
           const name = String(m.name || '').trim();
           const norm = normPanelOllamaTag(name);
           if (!name || seen.has(name) || (norm && seenNorm.has(norm))) return;
           seen.add(name);
-          if (norm) seenNorm.add(norm);
+          if (norm) {
+            seenNorm.add(norm);
+            normToCanonical.set(norm, name);
+          }
           const vramMb = loadedMap.get(norm) || 0;
           const sizeText = Number(m.sizeGb) > 0 ? (Number(m.sizeGb).toFixed(1) + L(' ГБ', ' GB')) : '';
           const vramText = vramMb > 0 ? ('VRAM ' + (vramMb / 1024).toFixed(1) + L(' ГБ', ' GB')) : '';
@@ -32503,7 +32649,9 @@
           opts.push({ value: name, label: label, sizeText: sizeText, vramText: vramText, missingText: '', isCatalog: false });
         });
         const curNorm = normPanelOllamaTag(currentVal);
-        if (currentVal && !seen.has(currentVal)) {
+        const canonicalInstalled = curNorm ? (normToCanonical.get(curNorm) || '') : '';
+        const selectedVal = canonicalInstalled || currentVal;
+        if (currentVal && !seen.has(currentVal) && !canonicalInstalled) {
           seen.add(currentVal);
           if (curNorm) seenNorm.add(curNorm);
           const vramMb = loadedMap.get(curNorm) || 0;
@@ -32552,7 +32700,7 @@
             isCatalog: true,
           });
         });
-        const sig = getUiLanguage() + '|' + currentVal + '|' + opts.map(function (o) { return o.value + ':' + o.label + (o.isCatalog ? ':cat' : ''); }).join(';');
+        const sig = getUiLanguage() + '|' + selectedVal + '|' + opts.map(function (o) { return o.value + ':' + o.label + (o.isCatalog ? ':cat' : ''); }).join(';');
         if (_openCustomSelectId === selId || document.activeElement === sel) return;
         if (sel.getAttribute('data-opts-sig') !== sig) {
           sel.innerHTML = '';
@@ -32575,8 +32723,8 @@
           });
           sel.setAttribute('data-opts-sig', sig);
         }
-        if (currentVal && sel.value !== currentVal) {
-          sel.value = currentVal;
+        if (selectedVal && sel.value !== selectedVal) {
+          sel.value = selectedVal;
         }
         syncCustomSelectTrigger(selId);
       }
@@ -35969,10 +36117,18 @@
       if (force) {
         setDismissedUpdateVersion('');
       }
+      const clearStaleCheckingToast = function () {
+        if (typeof _pluginUpdateToastState !== 'undefined' && _pluginUpdateToastState && _pluginUpdateToastState.kind === 'checking') {
+          if (typeof hidePluginUpdateToast === 'function') hidePluginUpdateToast();
+        }
+      };
       try {
         const url = force ? '/api/plugin/update-check?force=1' : '/api/plugin/update-check';
         const res = await panelFetch(url, { method: 'GET' });
-        if (seq !== _pluginUpdateOpSeq) return null;
+        if (seq !== _pluginUpdateOpSeq) {
+          clearStaleCheckingToast();
+          return null;
+        }
         if (!res || !res.ok) {
           if (!silent) {
             flashStatus(L('Не удалось проверить обновления', 'Failed to check for updates'));
@@ -35981,7 +36137,10 @@
           return null;
         }
         const data = await res.json();
-        if (seq !== _pluginUpdateOpSeq) return null;
+        if (seq !== _pluginUpdateOpSeq) {
+          clearStaleCheckingToast();
+          return null;
+        }
         if (!data || typeof data !== 'object') {
           if (!silent) {
             showPluginUpdateToast({ kind: 'error', error: L('некорректный ответ сервера', 'invalid server response') }, 6000);
@@ -36006,7 +36165,10 @@
         }
         return data;
       } catch {
-        if (seq !== _pluginUpdateOpSeq) return null;
+        if (seq !== _pluginUpdateOpSeq) {
+          clearStaleCheckingToast();
+          return null;
+        }
         if (!silent) {
           flashStatus(L('Ошибка связи при проверке обновлений', 'Connection error checking updates'));
           showPluginUpdateToast({ kind: 'error', error: L('ошибка связи', 'connection error') }, 6000);
@@ -36022,6 +36184,7 @@
       const seq = ++_pluginUpdateOpSeq;
       _pluginUpdatePollFailCount = 0;
       clearPluginUpdatePollTimer();
+      if (typeof hidePluginUpdateToast === 'function') hidePluginUpdateToast();
       const info = _latestPluginUpdateCheck || {};
       setDismissedUpdateVersion('');
       _pluginUpdateOverlayDismissed = false;
@@ -36115,6 +36278,7 @@
     async function dismissPluginUpdateBanner() {
       const seq = ++_pluginUpdateOpSeq;
       clearPluginUpdatePollTimer();
+      if (typeof hidePluginUpdateToast === 'function') hidePluginUpdateToast();
       _pluginUpdateOverlayDismissed = true;
       if (_latestPluginUpdateCheck && _latestPluginUpdateCheck.latestVersion) {
         setDismissedUpdateVersion(_latestPluginUpdateCheck.latestVersion);
@@ -37222,25 +37386,46 @@
         const fileName = String(data.filename || 'the-tunnel-debug.json');
         let downloaded = false;
         if (typeof Blob === 'function' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+          let url = '';
+          let a = null;
           try {
             const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
+            url = URL.createObjectURL(blob);
+            a = document.createElement('a');
             a.href = url;
             a.download = fileName;
             a.style.display = 'none';
             if (document.body) document.body.appendChild(a);
             a.click();
-            if (a.parentNode) a.parentNode.removeChild(a);
-            if (typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url);
             downloaded = true;
-          } catch {}
+          } catch {} finally {
+            if (a && a.parentNode) a.parentNode.removeChild(a);
+            if (url && typeof URL.revokeObjectURL === 'function') {
+              const revokeUrl = url;
+              setTimeout(function () {
+                try { URL.revokeObjectURL(revokeUrl); } catch {}
+              }, 1000);
+            }
+          }
         }
-        if (!downloaded) {
-          await copyDiagnosticTextSafe(jsonText);
+        if (downloaded) {
+          setDebugActionFeedback(L('Лог сохранён: ', 'Saved: ') + fileName);
+          flashStatus(L('Диагностический лог выгружен ✓', 'Diagnostic log exported ✓'));
+        } else {
+          let copied = false;
+          try {
+            copied = Boolean(await copyDiagnosticTextSafe(jsonText));
+          } catch {
+            copied = false;
+          }
+          if (copied) {
+            setDebugActionFeedback(L('Лог скопирован в буфер ✓', 'Log copied to clipboard ✓'));
+            flashStatus(L('Диагностический лог скопирован в буфер ✓', 'Diagnostic log copied to clipboard ✓'));
+          } else {
+            setDebugActionFeedback(L('Не удалось сохранить или скопировать лог', 'Failed to save or copy log'));
+            flashStatus(L('Не удалось выгрузить диагностический лог', 'Failed to export diagnostic log'));
+          }
         }
-        setDebugActionFeedback(L('Лог сохранён: ', 'Saved: ') + fileName);
-        flashStatus(L('Диагностический лог выгружен ✓', 'Diagnostic log exported ✓'));
       } catch (err) {
         setDebugActionFeedback((err && err.message) || L('Ошибка экспорта лога', 'Export error'));
       }
@@ -37271,13 +37456,17 @@
     }
 
     async function clearDebugLogFromPanel() {
+      const hasDebugSeq = typeof _debugStatusSeq === 'number';
+      const seq = hasDebugSeq ? ++_debugStatusSeq : 0;
       try {
         const res = await panelFetch('/api/debug/clear', { method: 'POST', body: '{}' });
+        if (hasDebugSeq && seq !== _debugStatusSeq) return;
         if (!res || !res.ok) {
           setDebugActionFeedback(formatPanelApiHttpError(res, 'Не удалось очистить лог', 'Failed to clear log'));
           return;
         }
         const data = await res.json().catch(function () { return null; });
+        if (hasDebugSeq && seq !== _debugStatusSeq) return;
         if (!data || data.ok === false) {
           setDebugActionFeedback((data && data.error) || L('Не удалось очистить лог', 'Failed to clear log'));
           return;
@@ -37288,6 +37477,7 @@
         setDebugActionFeedback(L('Лог очищен ✓', 'Log cleared ✓'));
         renderDebugLogModal();
       } catch (err) {
+        if (hasDebugSeq && seq !== _debugStatusSeq) return;
         setDebugActionFeedback((err && err.message) || L('Ошибка очистки лога', 'Clear log error'));
       }
     }

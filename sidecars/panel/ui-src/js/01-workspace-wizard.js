@@ -552,12 +552,16 @@
     function ensureExchangedSidecarToken() {
       if (_exchangedSidecarToken || !_initialAuthCode) return Promise.resolve(_exchangedSidecarToken);
       if (!_authCodeExchangePromise) {
+        let serverResponded = false;
         _authCodeExchangePromise = nativeFetch('/api/project-graph/exchange-auth', {
           method: 'POST',
           headers: { 'X-Router-Panel': PANEL_AUTH_HEADER, 'Content-Type': 'application/json' },
           body: JSON.stringify({ authCode: _initialAuthCode }),
         })
-          .then(function (r) { return r && r.ok ? r.json() : null; })
+          .then(function (r) {
+            if (r) serverResponded = true;
+            return r && r.ok ? r.json() : null;
+          })
           .then(function (d) {
             if (d && d.ok && typeof d.token === 'string' && d.token) {
               _exchangedSidecarToken = d.token;
@@ -565,7 +569,14 @@
             }
             return _exchangedSidecarToken;
           })
-          .catch(function () { return ''; });
+          .catch(function () {
+            // Allow subsequent panelFetch() calls to retry when a transient transport error
+            // prevented the request from reaching the server (unconsumed single-use authCode).
+            if (!serverResponded) {
+              _authCodeExchangePromise = null;
+            }
+            return '';
+          });
       }
       return _authCodeExchangePromise;
     }
@@ -624,9 +635,20 @@
         }
         // Pass active IDE workspace URIs & conversationId in query params so SidecarApp handlers (which receive only `data`) can read them
         if (openWsQueryList.length > 0 && targetUrl.indexOf('openWorkspaces=') === -1) {
-          const encodedOpenWs = encodeURIComponent(openWsQueryList.join('|'));
-          if (targetUrl.length + encodedOpenWs.length < 1800) {
-            targetUrl += (targetUrl.indexOf('?') === -1 ? '?openWorkspaces=' : '&openWorkspaces=') + encodedOpenWs;
+          const paramPrefix = targetUrl.indexOf('?') === -1 ? '?openWorkspaces=' : '&openWorkspaces=';
+          const fitted = [];
+          let encodedOpenWs = '';
+          for (let i = 0; i < openWsQueryList.length; i++) {
+            const nextEncoded = encodeURIComponent(fitted.concat(openWsQueryList[i]).join('|'));
+            if (targetUrl.length + paramPrefix.length + nextEncoded.length < 1800) {
+              fitted.push(openWsQueryList[i]);
+              encodedOpenWs = nextEncoded;
+            } else {
+              break;
+            }
+          }
+          if (encodedOpenWs) {
+            targetUrl += paramPrefix + encodedOpenWs;
           }
         }
         if (activeConvId && targetUrl.indexOf('activeConversationId=') === -1) {

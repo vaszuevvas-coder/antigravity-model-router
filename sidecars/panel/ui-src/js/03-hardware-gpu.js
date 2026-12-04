@@ -3046,14 +3046,25 @@
 
     async function dismissGpuPullError() {
       _lastClientPullError = null;
+      const fallbackDismissed = { active: false, dismissed: true, items: [] };
+      if (typeof lastPayloadCache !== 'undefined' && lastPayloadCache && lastPayloadCache.gpu && typeof lastPayloadCache.gpu === 'object') {
+        lastPayloadCache.gpu.pullStatus = fallbackDismissed;
+      }
       try {
         const res = await panelFetch('/api/gpu', {
           method: 'POST',
           body: JSON.stringify({ action: 'pull_dismiss_error' }),
         });
         const data = await res.json();
-        renderGpuCascadePullStatus(data && data.pullStatus ? data.pullStatus : { active: false, dismissed: true, items: [] });
+        const nextStatus = (data && data.pullStatus) ? data.pullStatus : fallbackDismissed;
+        if (typeof lastPayloadCache !== 'undefined' && lastPayloadCache && lastPayloadCache.gpu && typeof lastPayloadCache.gpu === 'object') {
+          lastPayloadCache.gpu.pullStatus = nextStatus;
+        }
+        renderGpuCascadePullStatus(nextStatus);
       } catch {
+        if (typeof lastPayloadCache !== 'undefined' && lastPayloadCache && lastPayloadCache.gpu && typeof lastPayloadCache.gpu === 'object') {
+          lastPayloadCache.gpu.pullStatus = fallbackDismissed;
+        }
         const box = document.getElementById('gpuCascadePullBox');
         if (box) {
           box.style.display = 'none';
@@ -3118,7 +3129,8 @@
         (Date.now() - Number(inst.finishedAt || 0)) < 12000
       );
       const gpuOn = Boolean(st && st.gpuEnabled);
-      const needsInstallPrompt = Boolean(gpuOn && !isActive && !hasErr && !recentlyDone && !oll.installed && !oll.running);
+      const hasOllamaProbe = Boolean(gpuSnap && gpuSnap.ollama && typeof gpuSnap.ollama === 'object');
+      const needsInstallPrompt = Boolean(gpuOn && !isActive && !hasErr && !recentlyDone && hasOllamaProbe && oll.installed === false && !oll.running);
 
       if (!isActive && !hasErr && !recentlyDone && !needsInstallPrompt) {
         box.style.display = 'none';
@@ -3223,16 +3235,30 @@
     }
 
     async function dismissOllamaInstallStatus() {
+      const fallbackDismissed = { active: false, phase: 'idle', dismissed: true };
+      if (typeof lastPayloadCache !== 'undefined' && lastPayloadCache && lastPayloadCache.gpu && typeof lastPayloadCache.gpu === 'object') {
+        lastPayloadCache.gpu.ollamaInstallStatus = fallbackDismissed;
+      }
       try {
         const res = await panelFetch('/api/gpu', {
           method: 'POST',
           body: JSON.stringify({ action: 'install_dismiss' }),
         });
         const data = await res.json();
-        renderGpuOllamaInstallStatus(data && data.installStatus ? data.installStatus : { active: false, phase: 'idle', dismissed: true });
+        const nextStatus = (data && data.installStatus) ? data.installStatus : fallbackDismissed;
+        if (typeof lastPayloadCache !== 'undefined' && lastPayloadCache && lastPayloadCache.gpu && typeof lastPayloadCache.gpu === 'object') {
+          lastPayloadCache.gpu.ollamaInstallStatus = nextStatus;
+        }
+        renderGpuOllamaInstallStatus(nextStatus);
       } catch {
+        if (typeof lastPayloadCache !== 'undefined' && lastPayloadCache && lastPayloadCache.gpu && typeof lastPayloadCache.gpu === 'object') {
+          lastPayloadCache.gpu.ollamaInstallStatus = fallbackDismissed;
+        }
         const box = document.getElementById('gpuOllamaInstallBox');
-        if (box) box.style.display = 'none';
+        if (box) {
+          box.style.display = 'none';
+          box.classList.remove('is-installing', 'is-error');
+        }
       }
     }
 
@@ -3330,13 +3356,17 @@
         const opts = [];
         const seen = new Set();
         const seenNorm = new Set();
+        const normToCanonical = new Map();
         const pullKey = selId === 'sel-gpuEmbedModel' ? 'gpuEmbedModel' : 'gpuChatModel';
         items.forEach(function (m) {
           const name = String(m.name || '').trim();
           const norm = normPanelOllamaTag(name);
           if (!name || seen.has(name) || (norm && seenNorm.has(norm))) return;
           seen.add(name);
-          if (norm) seenNorm.add(norm);
+          if (norm) {
+            seenNorm.add(norm);
+            normToCanonical.set(norm, name);
+          }
           const vramMb = loadedMap.get(norm) || 0;
           const sizeText = Number(m.sizeGb) > 0 ? (Number(m.sizeGb).toFixed(1) + L(' ГБ', ' GB')) : '';
           const vramText = vramMb > 0 ? ('VRAM ' + (vramMb / 1024).toFixed(1) + L(' ГБ', ' GB')) : '';
@@ -3353,7 +3383,9 @@
           opts.push({ value: name, label: label, sizeText: sizeText, vramText: vramText, missingText: '', isCatalog: false });
         });
         const curNorm = normPanelOllamaTag(currentVal);
-        if (currentVal && !seen.has(currentVal)) {
+        const canonicalInstalled = curNorm ? (normToCanonical.get(curNorm) || '') : '';
+        const selectedVal = canonicalInstalled || currentVal;
+        if (currentVal && !seen.has(currentVal) && !canonicalInstalled) {
           seen.add(currentVal);
           if (curNorm) seenNorm.add(curNorm);
           const vramMb = loadedMap.get(curNorm) || 0;
@@ -3402,7 +3434,7 @@
             isCatalog: true,
           });
         });
-        const sig = getUiLanguage() + '|' + currentVal + '|' + opts.map(function (o) { return o.value + ':' + o.label + (o.isCatalog ? ':cat' : ''); }).join(';');
+        const sig = getUiLanguage() + '|' + selectedVal + '|' + opts.map(function (o) { return o.value + ':' + o.label + (o.isCatalog ? ':cat' : ''); }).join(';');
         if (_openCustomSelectId === selId || document.activeElement === sel) return;
         if (sel.getAttribute('data-opts-sig') !== sig) {
           sel.innerHTML = '';
@@ -3425,8 +3457,8 @@
           });
           sel.setAttribute('data-opts-sig', sig);
         }
-        if (currentVal && sel.value !== currentVal) {
-          sel.value = currentVal;
+        if (selectedVal && sel.value !== selectedVal) {
+          sel.value = selectedVal;
         }
         syncCustomSelectTrigger(selId);
       }

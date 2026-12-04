@@ -2806,11 +2806,18 @@
             _batchRollbackSnap = cloneRollbackSnap(updated.state);
             const sentKeys = patchToSend && typeof patchToSend === 'object' ? Object.keys(patchToSend) : [];
             const isLayoutOnlySent = isUiLayoutOnlyPatch(patchToSend);
+            const isFullUpdatePayload = Boolean(
+              updated.fast !== true &&
+              (updated.telemetry || updated.gpu || updated.skills || updated.includedSections)
+            );
+            const isWorkspaceSwitchPatch = Boolean(patchToSend && (patchToSend.rootDir || patchToSend.workspaceScope));
             const baseCache = updated.fast === true && lastPayloadCache
               ? Object.assign({}, lastPayloadCache, updated)
-              : Object.assign({}, updated);
+              : (isFullUpdatePayload && lastPayloadCache && !isWorkspaceSwitchPatch
+                ? Object.assign({}, lastPayloadCache, updated)
+                : Object.assign({}, updated));
             delete baseCache._uiLayoutOnly;
-            if (updated.fast === true && lastPayloadCache) {
+            if ((updated.fast === true && lastPayloadCache) || isFullUpdatePayload) {
               lastPayloadCache = baseCache;
             }
             const payloadForRender = (updated.fast === true && isLayoutOnlySent)
@@ -3871,6 +3878,12 @@
     }
 
     async function showTurnDiff(turnId, wsRoot) {
+      const readWsEpoch = function () {
+        return typeof getWsEpochSafe === 'function'
+          ? getWsEpochSafe()
+          : (typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0);
+      };
+      const wsEpoch = readWsEpoch();
       try {
         const payload = { turnId: turnId || 'latest' };
         if (wsRoot) payload.rootDir = wsRoot;
@@ -3878,7 +3891,9 @@
           method: 'POST',
           body: JSON.stringify(payload),
         });
+        if (wsEpoch !== readWsEpoch()) return;
         const data = await res.json();
+        if (wsEpoch !== readWsEpoch()) return;
         if (res && res.ok && data && data.ok) {
           _activeTurnDiffPreview = data;
           renderCheckpoints();
@@ -3887,11 +3902,18 @@
           flashStatus(L('Diff хода: ', 'Turn diff: ') + ((data && (data.error || data.message)) || L('нет данных', 'unavailable')));
         }
       } catch {
+        if (wsEpoch !== readWsEpoch()) return;
         flashStatus(L('Ошибка загрузки diff хода!', 'Error loading turn diff!'));
       }
     }
 
     async function worktreeAction(mode, id) {
+      const readWsEpoch = function () {
+        return typeof getWsEpochSafe === 'function'
+          ? getWsEpochSafe()
+          : (typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0);
+      };
+      const wsEpoch = readWsEpoch();
       try {
         flashStatus(mode === 'create'
           ? L('Создание Git-песочницы...', 'Creating Git sandbox...')
@@ -3902,7 +3924,9 @@
           method: 'POST',
           body: JSON.stringify({ action: mode || 'list', id: id || '' }),
         });
+        if (wsEpoch !== readWsEpoch()) return;
         const data = await res.json();
+        if (wsEpoch !== readWsEpoch()) return;
         if (Array.isArray(data && data.worktrees)) {
           renderShadowWorktrees(data.worktrees);
         }
@@ -3917,6 +3941,7 @@
           flashStatus('Worktree: ' + ((data && data.error) || L('операция не выполнена', 'operation failed')));
         }
       } catch {
+        if (wsEpoch !== readWsEpoch()) return;
         flashStatus(L('Ошибка обращения к Git-песочнице!', 'Error accessing Git sandbox!'));
       }
     }
@@ -4118,13 +4143,21 @@
     }
 
     async function clearVictoryRecipes() {
+      const readWsEpoch = function () {
+        return typeof getWsEpochSafe === 'function'
+          ? getWsEpochSafe()
+          : (typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0);
+      };
+      const wsEpoch = readWsEpoch();
       try {
         const res = await panelFetch('/api/knowledge/recipes', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'clear' }),
         });
+        if (wsEpoch !== readWsEpoch()) return;
         const result = await res.json();
+        if (wsEpoch !== readWsEpoch()) return;
         if (res && res.ok && result && result.ok) {
           if (lastPayloadCache && typeof lastPayloadCache === 'object') {
             lastPayloadCache.victoryRecipes = result.recipes || [];
@@ -4136,6 +4169,7 @@
           flashStatus(L('Очистка рецептов: ', 'Clear recipes: ') + ((result && (result.error || result.message)) || L('ошибка', 'failed')));
         }
       } catch {
+        if (wsEpoch !== readWsEpoch()) return;
         flashStatus(L('Ошибка очистки рецептов побед!', 'Error clearing win recipes!'));
       }
     }
@@ -4147,13 +4181,21 @@
         flashStatus(L('Укажите путь к папке связанного репозитория', 'Enter the path to the companion repository'));
         return;
       }
+      const readWsEpoch = function () {
+        return typeof getWsEpochSafe === 'function'
+          ? getWsEpochSafe()
+          : (typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0);
+      };
+      const wsEpoch = readWsEpoch();
       try {
         const res = await panelFetch('/api/knowledge/federation', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ addPeer: val }),
         });
+        if (wsEpoch !== readWsEpoch()) return;
         const result = await res.json();
+        if (wsEpoch !== readWsEpoch()) return;
         if (res && res.ok && result && result.ok) {
           if (inp) inp.value = '';
           if (lastPayloadCache && typeof lastPayloadCache === 'object') {
@@ -4166,19 +4208,28 @@
           flashStatus(L('Федерация: ', 'Federation: ') + ((result && result.error) || L('папка не найдена', 'folder not found')));
         }
       } catch {
+        if (wsEpoch !== readWsEpoch()) return;
         flashStatus(L('Ошибка привязки репозитория', 'Error linking repository'));
       }
     }
 
     async function removeFederatedPeer(peerPath) {
       if (!peerPath) return;
+      const readWsEpoch = function () {
+        return typeof getWsEpochSafe === 'function'
+          ? getWsEpochSafe()
+          : (typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0);
+      };
+      const wsEpoch = readWsEpoch();
       try {
         const res = await panelFetch('/api/knowledge/federation', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ removePeer: peerPath }),
         });
+        if (wsEpoch !== readWsEpoch()) return;
         const result = await res.json();
+        if (wsEpoch !== readWsEpoch()) return;
         if (res && res.ok && result && result.ok) {
           if (lastPayloadCache && typeof lastPayloadCache === 'object') {
             lastPayloadCache.federatedPeers = result.peers || [];
@@ -4190,6 +4241,7 @@
           flashStatus(L('Федерация: ', 'Federation: ') + ((result && result.error) || L('не удалось удалить связь', 'failed to remove link')));
         }
       } catch {
+        if (wsEpoch !== readWsEpoch()) return;
         flashStatus(L('Ошибка удаления связи репозитория', 'Error removing repository link'));
       }
     }
@@ -5106,16 +5158,25 @@
 
     async function promoteInstinct(instinctId) {
       if (!instinctId) return;
+      const readWsEpoch = function () {
+        return typeof getWsEpochSafe === 'function'
+          ? getWsEpochSafe()
+          : (typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0);
+      };
+      const wsEpoch = readWsEpoch();
       try {
         const res = await panelFetch('/api/instincts/promote', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ id: instinctId }),
         });
+        if (wsEpoch !== readWsEpoch()) return;
         const data = await res.json();
+        if (wsEpoch !== readWsEpoch()) return;
         if (res && res.ok && data && data.ok) {
           if (typeof window !== 'undefined' && window.__instinctsIncludePromoted) {
             await loadProjectInstincts({ silent: true, includePromoted: true });
+            if (wsEpoch !== readWsEpoch()) return;
           } else {
             renderProjectInstinctsList(data.items || []);
           }
@@ -5126,22 +5187,32 @@
           flashStatus(L('Не удалось повысить инстинкт: ', 'Failed to promote instinct: ') + ((data && data.error) || L('ошибка', 'error')));
         }
       } catch {
+        if (wsEpoch !== readWsEpoch()) return;
         flashStatus(L('Ошибка повышения инстинкта в навык', 'Error promoting instinct to skill'));
       }
     }
 
     async function deleteInstinct(instinctId) {
       if (!instinctId) return;
+      const readWsEpoch = function () {
+        return typeof getWsEpochSafe === 'function'
+          ? getWsEpochSafe()
+          : (typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0);
+      };
+      const wsEpoch = readWsEpoch();
       try {
         const res = await panelFetch('/api/instincts/delete', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ id: instinctId }),
         });
+        if (wsEpoch !== readWsEpoch()) return;
         const data = await res.json();
+        if (wsEpoch !== readWsEpoch()) return;
         if (res && res.ok && data && data.ok) {
           if (typeof window !== 'undefined' && window.__instinctsIncludePromoted) {
             await loadProjectInstincts({ silent: true, includePromoted: true });
+            if (wsEpoch !== readWsEpoch()) return;
           } else {
             renderProjectInstinctsList(data.items || []);
           }
@@ -5151,6 +5222,7 @@
           flashStatus(L('Удаление инстинкта: ', 'Delete instinct: ') + ((data && data.error) || L('не найден', 'not found')));
         }
       } catch {
+        if (wsEpoch !== readWsEpoch()) return;
         flashStatus(L('Ошибка удаления инстинкта', 'Error deleting instinct'));
       }
     }
@@ -5505,6 +5577,12 @@
 
     async function applySetupDoctorItem(kind) {
       if (!kind) return;
+      const readWsEpoch = function () {
+        return typeof getWsEpochSafe === 'function'
+          ? getWsEpochSafe()
+          : (typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0);
+      };
+      const wsEpoch = readWsEpoch();
       const applyableKinds = new Set(['agentignore', 'design_md', 'gates_md']);
       try {
         flashStatus(L('Применение рекомендации Setup Doctor...', 'Applying Setup Doctor recommendation...'));
@@ -5513,11 +5591,14 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ kind: kind }),
         });
+        if (wsEpoch !== readWsEpoch()) return;
         const data = await res.json();
+        if (wsEpoch !== readWsEpoch()) return;
         if (res && res.ok && data && data.ok) {
           if (data.recommendation) renderSetupDoctorReport(data.recommendation);
           flashStatus((pickText(data, 'detail', 'detailEn', '') || L('Рекомендация применена', 'Recommendation applied')) + ' ✓');
           await refreshAll({ silent: true });
+          if (wsEpoch !== readWsEpoch()) return;
           if (kind === 'gates_md') void refreshGatesStatus({ silent: true });
           const remHyg = Array.isArray(data.recommendation && data.recommendation.projectHygieneSuggestions)
             ? data.recommendation.projectHygieneSuggestions
@@ -5530,13 +5611,17 @@
             if (reducedMotion) {
               closeSetupDoctor();
             } else {
-              _setupDoctorAutoCloseTimer = setTimeout(closeSetupDoctor, 240);
+              _setupDoctorAutoCloseTimer = setTimeout(function () {
+                if (wsEpoch !== readWsEpoch()) return;
+                closeSetupDoctor();
+              }, 240);
             }
           }
         } else {
           flashStatus('Setup Doctor: ' + ((data && (pickText(data, 'detail', 'detailEn', '') || data.error)) || L('не удалось применить', 'failed to apply')));
         }
       } catch {
+        if (wsEpoch !== readWsEpoch()) return;
         flashStatus(L('Ошибка применения рекомендации Setup Doctor', 'Error applying Setup Doctor recommendation'));
       }
     }
@@ -5760,13 +5845,21 @@
     }
 
     async function initGatesMd() {
+      const readWsEpoch = function () {
+        return typeof getWsEpochSafe === 'function'
+          ? getWsEpochSafe()
+          : (typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0);
+      };
+      const wsEpoch = readWsEpoch();
       try {
         const res = await panelFetch('/api/gates', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({}),
         });
+        if (wsEpoch !== readWsEpoch()) return;
         const data = await res.json();
+        if (wsEpoch !== readWsEpoch()) return;
         if (res && res.ok && data && data.ok) {
           renderGatesStatusData(Object.assign({ exists: true, unmetCount: 0 }, data));
           flashStatus(L('Журнал GATES.md готов ✓', 'GATES.md created ✓'));
@@ -5774,6 +5867,7 @@
           flashStatus('GATES.md: ' + ((data && data.error) || L('ошибка создания', 'creation error')));
         }
       } catch {
+        if (wsEpoch !== readWsEpoch()) return;
         flashStatus(L('Ошибка создания GATES.md', 'Error creating GATES.md'));
       }
     }

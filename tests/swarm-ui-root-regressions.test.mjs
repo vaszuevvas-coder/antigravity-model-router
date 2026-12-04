@@ -523,10 +523,22 @@ test('AUD-490: syncGpuModelSelects normalizes loadedMap keys via normPanelOllama
     { loadedModels: [{ name: 'qwen3:latest', vramMb: 4096 }] },
     { chatVramBudgetMb: 6000, capGb: 8 }
   );
-  const optBare = optionsCreated.find((o) => o.value === 'qwen3');
   const optTagged = optionsCreated.find((o) => o.value === 'QWEN3:LATEST');
-  assert.ok(optBare && optBare.textContent.includes('VRAM 4.0 GB'), 'Bare qwen3 must match qwen3:latest in VRAM');
+  assert.equal(optionsCreated.length, 1, 'Tagless qwen3 must deduplicate onto canonical installed QWEN3:LATEST');
+  assert.equal(selChat.value, 'QWEN3:LATEST', 'Dropdown must select canonical installed QWEN3:LATEST');
   assert.ok(optTagged && optTagged.textContent.includes('VRAM 4.0 GB'), 'Mixed-case QWEN3:LATEST must match qwen3:latest in VRAM');
+
+  // When not present in downloadedModels, bare currentVal still normalizes against loadedMap
+  optionsCreated.length = 0;
+  ctx.syncGpuModelSelects(
+    { gpuChatModel: 'qwen3' },
+    {},
+    { running: true, downloadedModels: [] },
+    { loadedModels: [{ name: 'qwen3:latest', vramMb: 4096 }] },
+    { chatVramBudgetMb: 6000, capGb: 8 }
+  );
+  const optBare = optionsCreated.find((o) => o.value === 'qwen3');
+  assert.ok(optBare && optBare.textContent.includes('VRAM 4.0 GB'), 'Bare qwen3 must match qwen3:latest in VRAM');
 
   // Un-downloaded catalog models appear as muted downloadable options without duplicating installed ones
   optionsCreated.length = 0;

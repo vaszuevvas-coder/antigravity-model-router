@@ -2829,10 +2829,18 @@
       if (force) {
         setDismissedUpdateVersion('');
       }
+      const clearStaleCheckingToast = function () {
+        if (typeof _pluginUpdateToastState !== 'undefined' && _pluginUpdateToastState && _pluginUpdateToastState.kind === 'checking') {
+          if (typeof hidePluginUpdateToast === 'function') hidePluginUpdateToast();
+        }
+      };
       try {
         const url = force ? '/api/plugin/update-check?force=1' : '/api/plugin/update-check';
         const res = await panelFetch(url, { method: 'GET' });
-        if (seq !== _pluginUpdateOpSeq) return null;
+        if (seq !== _pluginUpdateOpSeq) {
+          clearStaleCheckingToast();
+          return null;
+        }
         if (!res || !res.ok) {
           if (!silent) {
             flashStatus(L('Не удалось проверить обновления', 'Failed to check for updates'));
@@ -2841,7 +2849,10 @@
           return null;
         }
         const data = await res.json();
-        if (seq !== _pluginUpdateOpSeq) return null;
+        if (seq !== _pluginUpdateOpSeq) {
+          clearStaleCheckingToast();
+          return null;
+        }
         if (!data || typeof data !== 'object') {
           if (!silent) {
             showPluginUpdateToast({ kind: 'error', error: L('некорректный ответ сервера', 'invalid server response') }, 6000);
@@ -2866,7 +2877,10 @@
         }
         return data;
       } catch {
-        if (seq !== _pluginUpdateOpSeq) return null;
+        if (seq !== _pluginUpdateOpSeq) {
+          clearStaleCheckingToast();
+          return null;
+        }
         if (!silent) {
           flashStatus(L('Ошибка связи при проверке обновлений', 'Connection error checking updates'));
           showPluginUpdateToast({ kind: 'error', error: L('ошибка связи', 'connection error') }, 6000);
@@ -2882,6 +2896,7 @@
       const seq = ++_pluginUpdateOpSeq;
       _pluginUpdatePollFailCount = 0;
       clearPluginUpdatePollTimer();
+      if (typeof hidePluginUpdateToast === 'function') hidePluginUpdateToast();
       const info = _latestPluginUpdateCheck || {};
       setDismissedUpdateVersion('');
       _pluginUpdateOverlayDismissed = false;
@@ -2975,6 +2990,7 @@
     async function dismissPluginUpdateBanner() {
       const seq = ++_pluginUpdateOpSeq;
       clearPluginUpdatePollTimer();
+      if (typeof hidePluginUpdateToast === 'function') hidePluginUpdateToast();
       _pluginUpdateOverlayDismissed = true;
       if (_latestPluginUpdateCheck && _latestPluginUpdateCheck.latestVersion) {
         setDismissedUpdateVersion(_latestPluginUpdateCheck.latestVersion);
@@ -4082,25 +4098,46 @@
         const fileName = String(data.filename || 'the-tunnel-debug.json');
         let downloaded = false;
         if (typeof Blob === 'function' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+          let url = '';
+          let a = null;
           try {
             const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
+            url = URL.createObjectURL(blob);
+            a = document.createElement('a');
             a.href = url;
             a.download = fileName;
             a.style.display = 'none';
             if (document.body) document.body.appendChild(a);
             a.click();
-            if (a.parentNode) a.parentNode.removeChild(a);
-            if (typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url);
             downloaded = true;
-          } catch {}
+          } catch {} finally {
+            if (a && a.parentNode) a.parentNode.removeChild(a);
+            if (url && typeof URL.revokeObjectURL === 'function') {
+              const revokeUrl = url;
+              setTimeout(function () {
+                try { URL.revokeObjectURL(revokeUrl); } catch {}
+              }, 1000);
+            }
+          }
         }
-        if (!downloaded) {
-          await copyDiagnosticTextSafe(jsonText);
+        if (downloaded) {
+          setDebugActionFeedback(L('Лог сохранён: ', 'Saved: ') + fileName);
+          flashStatus(L('Диагностический лог выгружен ✓', 'Diagnostic log exported ✓'));
+        } else {
+          let copied = false;
+          try {
+            copied = Boolean(await copyDiagnosticTextSafe(jsonText));
+          } catch {
+            copied = false;
+          }
+          if (copied) {
+            setDebugActionFeedback(L('Лог скопирован в буфер ✓', 'Log copied to clipboard ✓'));
+            flashStatus(L('Диагностический лог скопирован в буфер ✓', 'Diagnostic log copied to clipboard ✓'));
+          } else {
+            setDebugActionFeedback(L('Не удалось сохранить или скопировать лог', 'Failed to save or copy log'));
+            flashStatus(L('Не удалось выгрузить диагностический лог', 'Failed to export diagnostic log'));
+          }
         }
-        setDebugActionFeedback(L('Лог сохранён: ', 'Saved: ') + fileName);
-        flashStatus(L('Диагностический лог выгружен ✓', 'Diagnostic log exported ✓'));
       } catch (err) {
         setDebugActionFeedback((err && err.message) || L('Ошибка экспорта лога', 'Export error'));
       }
@@ -4131,13 +4168,17 @@
     }
 
     async function clearDebugLogFromPanel() {
+      const hasDebugSeq = typeof _debugStatusSeq === 'number';
+      const seq = hasDebugSeq ? ++_debugStatusSeq : 0;
       try {
         const res = await panelFetch('/api/debug/clear', { method: 'POST', body: '{}' });
+        if (hasDebugSeq && seq !== _debugStatusSeq) return;
         if (!res || !res.ok) {
           setDebugActionFeedback(formatPanelApiHttpError(res, 'Не удалось очистить лог', 'Failed to clear log'));
           return;
         }
         const data = await res.json().catch(function () { return null; });
+        if (hasDebugSeq && seq !== _debugStatusSeq) return;
         if (!data || data.ok === false) {
           setDebugActionFeedback((data && data.error) || L('Не удалось очистить лог', 'Failed to clear log'));
           return;
@@ -4148,6 +4189,7 @@
         setDebugActionFeedback(L('Лог очищен ✓', 'Log cleared ✓'));
         renderDebugLogModal();
       } catch (err) {
+        if (hasDebugSeq && seq !== _debugStatusSeq) return;
         setDebugActionFeedback((err && err.message) || L('Ошибка очистки лога', 'Clear log error'));
       }
     }
