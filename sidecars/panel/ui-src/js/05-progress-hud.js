@@ -245,7 +245,8 @@
       const startTime = performance.now();
       function step(now) {
         if (!_agPctAnimFrameByChat[cid]) return;
-        const t = Math.min(1, (now - startTime) / duration);
+        const rawT = (now - startTime) / duration;
+        const t = Number.isFinite(rawT) ? Math.max(0, Math.min(1, rawT)) : 1;
         const eased = 1 - Math.pow(1 - t, 3);
         const cur = Math.round(startPct + diff * eased);
         _agDisplayedPctByChat[cid] = cur;
@@ -315,6 +316,22 @@
                 _agPinnedCompletedTask = null;
               }
             }
+            if (typeof _agPinnedCompletedByWs === 'object' && _agPinnedCompletedByWs) {
+              const scopedWsKey = scopedWs && typeof normalizeWsClientKey === 'function' ? normalizeWsClientKey(scopedWs) : '';
+              Object.keys(_agPinnedCompletedByWs).forEach(function (wsK) {
+                const wsEntry = _agPinnedCompletedByWs[wsK];
+                if (!wsEntry) {
+                  delete _agPinnedCompletedByWs[wsK];
+                  return;
+                }
+                const entryCid = String(wsEntry.conversationId || '').trim();
+                const inScope = !scopedWsKey || wsK === '__unscoped__' || wsK === scopedWsKey;
+                if (inScope && (!entryCid || !survivingCids.has(entryCid))) {
+                  recordClearedChat(wsEntry);
+                  delete _agPinnedCompletedByWs[wsK];
+                }
+              });
+            }
             if (typeof _agLastTrackedChatsByCid === 'object' && _agLastTrackedChatsByCid) {
               Object.keys(_agLastTrackedChatsByCid).forEach(function (k) {
                 const prevChat = _agLastTrackedChatsByCid[k];
@@ -329,6 +346,15 @@
             if (_agPinnedCompletedTask && String(_agPinnedCompletedTask.conversationId || '').trim() === targetCid) {
               recordClearedChat(_agPinnedCompletedTask);
               _agPinnedCompletedTask = null;
+            }
+            if (typeof _agPinnedCompletedByWs === 'object' && _agPinnedCompletedByWs) {
+              Object.keys(_agPinnedCompletedByWs).forEach(function (wsK) {
+                const wsEntry = _agPinnedCompletedByWs[wsK];
+                if (wsEntry && String(wsEntry.conversationId || '').trim() === targetCid) {
+                  recordClearedChat(wsEntry);
+                  delete _agPinnedCompletedByWs[wsK];
+                }
+              });
             }
             if (typeof _agLastTrackedChatsByCid === 'object' && _agLastTrackedChatsByCid && _agLastTrackedChatsByCid[targetCid]) {
               recordClearedChat(_agLastTrackedChatsByCid[targetCid]);
@@ -376,8 +402,9 @@
 
     const _agClearedCompletedKeys = new Set();
     let _agClearedRecentBeforeMs = 0;
+    const _agPinnedCompletedByWs = Object.create(null);
 
-    function agArchiveCompletedChat(chatObj) {
+    function agArchiveCompletedChat(chatObj, filterOpts) {
       if (!chatObj || typeof chatObj !== 'object') return null;
       const cid = String(chatObj.conversationId || '').trim();
       if (!cid || cid === '__primary_slot__') return null;
@@ -421,7 +448,38 @@
           _agRecentCompletedTasks = _agRecentCompletedTasks.slice(0, AG_RECENT_COMPLETED_MAX);
         }
       }
-      _agPinnedCompletedTask = summary;
+      const wsBucketKey = (!summary.isUnscopedChat && summary.workspaceRoot)
+        ? (typeof normalizeWsClientKey === 'function'
+            ? normalizeWsClientKey(summary.workspaceRoot)
+            : String(summary.workspaceRoot).trim().toLowerCase())
+        : '__unscoped__';
+      const matchesActiveWs = (function () {
+        if (filterOpts && typeof agDoesTaskMatchWorkspaceFilter === 'function') {
+          return agDoesTaskMatchWorkspaceFilter(summary, filterOpts.pinnedWsKey || '', filterOpts.autoOpenWsKeys || null);
+        }
+        if (typeof agDoesTaskMatchWorkspaceFilter === 'function' && typeof _selectedWorkspaceMode !== 'undefined') {
+          const curPinned = (_selectedWorkspaceMode !== '__auto__' && _selectedWorkspaceMode !== '__all__' && typeof normalizeWsClientKey === 'function')
+            ? normalizeWsClientKey(_selectedWorkspaceMode)
+            : '';
+          if (curPinned) {
+            return agDoesTaskMatchWorkspaceFilter(summary, curPinned, null);
+          }
+        }
+        return true;
+      })();
+      if (existingIdx === -1) {
+        _agPinnedCompletedByWs[wsBucketKey] = summary;
+        if (matchesActiveWs) {
+          _agPinnedCompletedTask = summary;
+        }
+      } else {
+        if (_agPinnedCompletedByWs[wsBucketKey] && _agPinnedCompletedByWs[wsBucketKey].conversationId === cid) {
+          _agPinnedCompletedByWs[wsBucketKey] = summary;
+        }
+        if (matchesActiveWs && _agPinnedCompletedTask && _agPinnedCompletedTask.conversationId === cid) {
+          _agPinnedCompletedTask = summary;
+        }
+      }
       return summary;
     }
 
@@ -724,6 +782,14 @@
       if (!targetCid || (_agPinnedCompletedTask && _agPinnedCompletedTask.conversationId === targetCid)) {
         _agPinnedCompletedTask = null;
       }
+      if (typeof _agPinnedCompletedByWs === 'object' && _agPinnedCompletedByWs) {
+        Object.keys(_agPinnedCompletedByWs).forEach(function (wsK) {
+          const wsEntry = _agPinnedCompletedByWs[wsK];
+          if (!targetCid || (wsEntry && String(wsEntry.conversationId || '') === targetCid)) {
+            delete _agPinnedCompletedByWs[wsK];
+          }
+        });
+      }
       const payload = _agLastProgressPayload;
       const activeList = payload && Array.isArray(payload.activeChats) ? payload.activeChats : [];
       let matched = null;
@@ -740,13 +806,33 @@
           break;
         }
       }
-      const dismissCid = matched ? String(matched.conversationId || targetCid || '') : '';
+      let dismissCid = matched ? String(matched.conversationId || targetCid || '') : '';
+      if (
+        !dismissCid &&
+        activeList.length === 0 &&
+        payload &&
+        payload.status === 'completed' &&
+        Number(payload.totalSteps || 0) > 0
+      ) {
+        const legacyCid = String(payload.activeConversationId || 'default').trim() || 'default';
+        if (!targetCid || targetCid === legacyCid) {
+          dismissCid = legacyCid;
+        }
+      }
       if (dismissCid) {
         if (typeof _agLastTrackedChatsByCid === 'object' && _agLastTrackedChatsByCid) {
           delete _agLastTrackedChatsByCid[dismissCid];
         }
         if (_agPinnedCompletedTask && (! _agPinnedCompletedTask.conversationId || String(_agPinnedCompletedTask.conversationId || '') === dismissCid)) {
           _agPinnedCompletedTask = null;
+        }
+        if (typeof _agPinnedCompletedByWs === 'object' && _agPinnedCompletedByWs) {
+          Object.keys(_agPinnedCompletedByWs).forEach(function (wsK) {
+            const wsEntry = _agPinnedCompletedByWs[wsK];
+            if (wsEntry && (!wsEntry.conversationId || String(wsEntry.conversationId || '') === dismissCid)) {
+              delete _agPinnedCompletedByWs[wsK];
+            }
+          });
         }
         if (payload && Array.isArray(payload.activeChats)) {
           const remainingChats = payload.activeChats.filter(function (row) {
@@ -808,6 +894,13 @@
       });
       if (_agPinnedCompletedTask && _agPinnedCompletedTask.key) {
         _agClearedCompletedKeys.add(_agPinnedCompletedTask.key);
+      }
+      if (typeof _agPinnedCompletedByWs === 'object' && _agPinnedCompletedByWs) {
+        Object.keys(_agPinnedCompletedByWs).forEach(function (wsK) {
+          const wsEntry = _agPinnedCompletedByWs[wsK];
+          if (wsEntry && wsEntry.key) _agClearedCompletedKeys.add(wsEntry.key);
+          delete _agPinnedCompletedByWs[wsK];
+        });
       }
       if (_agLastProgressPayload && Array.isArray(_agLastProgressPayload.activeChats)) {
         _agLastProgressPayload.activeChats.forEach(function (c) {
@@ -1009,12 +1102,13 @@
       _agHasLiveTasks = chats.length > 0;
 
       const rawChatByCid = Object.create(null);
+      const archiveWsFilter = { pinnedWsKey: pinnedWsKey, autoOpenWsKeys: autoOpenWsKeys };
       rawChats.forEach(function (c) {
         if (!c || !c.conversationId) return;
         rawChatByCid[c.conversationId] = c;
         _agLastTrackedChatsByCid[c.conversationId] = c;
         if (c.status === 'completed' || Number(c.percent || 0) >= 100) {
-          agArchiveCompletedChat(c);
+          agArchiveCompletedChat(c, archiveWsFilter);
         }
       });
       Object.keys(_agLastTrackedChatsByCid).forEach(function (prevCid) {
@@ -1022,7 +1116,7 @@
           const prevChat = _agLastTrackedChatsByCid[prevCid];
           delete _agLastTrackedChatsByCid[prevCid];
           if (prevChat && prevChat.status !== 'idle') {
-            agArchiveCompletedChat({ ...prevChat, status: prevChat.status === 'error' ? 'error' : 'completed', percent: 100 });
+            agArchiveCompletedChat({ ...prevChat, status: prevChat.status === 'error' ? 'error' : 'completed', percent: 100 }, archiveWsFilter);
           }
         }
       });
@@ -1078,9 +1172,22 @@
           : L('Прогресс задачи', 'Task Progress');
       }
 
-      const pinnedCompletedVisible = (_agPinnedCompletedTask && agDoesTaskMatchWorkspaceFilter(_agPinnedCompletedTask, pinnedWsKey, autoOpenWsKeys))
+      let pinnedCompletedVisible = (_agPinnedCompletedTask && agDoesTaskMatchWorkspaceFilter(_agPinnedCompletedTask, pinnedWsKey, autoOpenWsKeys))
         ? _agPinnedCompletedTask
         : null;
+      if (!pinnedCompletedVisible && typeof _agPinnedCompletedByWs === 'object' && _agPinnedCompletedByWs) {
+        let bestWsPinned = null;
+        Object.keys(_agPinnedCompletedByWs).forEach(function (wsK) {
+          const cand = _agPinnedCompletedByWs[wsK];
+          if (!cand || !agDoesTaskMatchWorkspaceFilter(cand, pinnedWsKey, autoOpenWsKeys)) return;
+          if (!bestWsPinned || Number(cand.finishedAt || 0) > Number(bestWsPinned.finishedAt || 0)) {
+            bestWsPinned = cand;
+          }
+        });
+        if (bestWsPinned) {
+          pinnedCompletedVisible = bestWsPinned;
+        }
+      }
       const hasLiveNonCompleted = chats.some(function (c) {
         return c && c.status !== 'completed' && c.status !== 'idle';
       });

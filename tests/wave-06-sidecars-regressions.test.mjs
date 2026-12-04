@@ -702,3 +702,685 @@ test('AUD-1039: toggleComposerVoice manual stop keeps transcript, stale session 
     'Voice result resolving after workspace switch must NOT be applied to new workspace draft'
   );
 });
+
+// =========================================================================
+// AUD-1029: runGuardAudit respects open Setup Doctor (no dual open drawers)
+// =========================================================================
+test('AUD-1029: runGuardAudit does not force #fullGuardDrawer open when Setup Doctor is active', async () => {
+  const dockSrc = readRepo('sidecars/panel/ui-src/js/04b-guard-dock.js');
+  const auditFn = extractBlock(
+    dockSrc,
+    /async function runGuardAudit\(/,
+    /\n\s*async function refreshGuardPulseSilent\(/
+  );
+
+  let resolveFetch = null;
+  let doctorBtnActive = false;
+  let doctorBoxDisplay = 'none';
+  let renderCalls = 0;
+
+  const ctx = vm.createContext({
+    GUARD_TABS: ['bugs', 'shield', 'instincts', 'risks', 'env'],
+    _gdAuditBusy: false,
+    _gdResetEpoch: 1,
+    _gdPulseReqSeq: 0,
+    _gdActiveTab: { lite: null, full: null },
+    _lastGuardPulse: null,
+    lastPayloadCache: {},
+    currentState: {},
+    document: {
+      getElementById: (id) => {
+        if (id === 'smartBannerDoctorBtn') {
+          return { classList: { contains: (c) => c === 'is-active' && doctorBtnActive } };
+        }
+        if (id === 'setupDoctorBox') {
+          return { style: { display: doctorBoxDisplay } };
+        }
+        return null;
+      },
+    },
+    closeAllGuardMenus: () => {},
+    syncGuardScanButtons: () => {},
+    flashStatus: () => {},
+    L: (_ru, en) => en,
+    renderGuardDock: () => { renderCalls += 1; },
+    panelFetch: () => new Promise((resolve) => {
+      resolveFetch = () => resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, guardPulse: { shield: { count: 2, severity: 'warn' } } }),
+      });
+    }),
+  });
+  vm.runInContext(auditFn + '\nthis.runGuardAudit = runGuardAudit;', ctx);
+
+  // 1) User starts scoped 'shield' audit and switches to Setup Doctor while scan is running
+  const p1 = ctx.runGuardAudit('shield');
+  doctorBtnActive = true;
+  doctorBoxDisplay = 'block';
+  resolveFetch();
+  await p1;
+
+  assert.equal(ctx._gdActiveTab.full, null, 'Guard drawer must stay closed when Setup Doctor is open');
+  assert.equal(renderCalls, 1, 'Guard rail badges must still refresh via renderGuardDock');
+
+  // 2) When Setup Doctor is closed, scoped audit still opens the matching drawer tab
+  doctorBtnActive = false;
+  doctorBoxDisplay = 'none';
+  const p2 = ctx.runGuardAudit('shield');
+  resolveFetch();
+  await p2;
+
+  assert.equal(ctx._gdActiveTab.full, 'shield', 'Scoped audit should open its drawer tab when Setup Doctor is closed');
+});
+
+// =========================================================================
+// AUD-1032 & AUD-1031: runHealthDoctorFixFromDock stale guard & failure priority
+// =========================================================================
+test('AUD-1032 & AUD-1031: runHealthDoctorFixFromDock suppresses stale toasts/banners and prioritizes failures in fix_all', async () => {
+  const dockSrc = readRepo('sidecars/panel/ui-src/js/04b-guard-dock.js');
+  const fixBlock = extractBlock(
+    dockSrc,
+    /function gdDescribeDoctorFixAction\(/,
+    /\n\s*async function clearPitfallsFromDock\(/
+  );
+
+  // Part A (AUD-1032): Fallback path workspace switch suppresses stale flashStatus & refreshGuardPulseSilent
+  {
+    const toasts = [];
+    let refreshCalls = 0;
+    let resolveFetch = null;
+    const ctx = vm.createContext({
+      _gdDoctorFixBusyAction: '',
+      _gdDoctorFixStatus: null,
+      _gdDoctorFixClearTimer: null,
+      _gdResetEpoch: 1,
+      _gdActiveTab: { full: 'env' },
+      L: (_ru, en) => en,
+      flashStatus: (msg, opts) => toasts.push({ msg, opts }),
+      renderGuardDrawer: () => {},
+      refreshGuardPulseSilent: async () => { refreshCalls += 1; },
+      clearTimeout,
+      setTimeout,
+      console: { error: () => {} },
+      panelFetch: () => new Promise((resolve) => {
+        resolveFetch = resolve;
+      }),
+    });
+    vm.runInContext(fixBlock + '\nthis.runHealthDoctorFixFromDock = runHealthDoctorFixFromDock;', ctx);
+
+    const pFallbackOk = ctx.runHealthDoctorFixFromDock('fix_all');
+    assert.equal(toasts.length, 1, 'Initial running toast emitted before workspace switch');
+    ctx._gdResetEpoch = 2; // workspace switched
+    resolveFetch({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, applied: 1, log: [{ ok: true, messageEn: 'Fixed ws A' }] }),
+    });
+    await pFallbackOk;
+    assert.equal(toasts.length, 1, 'Must not emit stale completion flashStatus after workspace switch');
+    assert.equal(refreshCalls, 0, 'Must not refresh guard pulse after workspace switch');
+  }
+
+  // Part B (AUD-1032): Catch path workspace switch suppresses stale error toast
+  {
+    const toasts = [];
+    let rejectFetch = null;
+    const ctx = vm.createContext({
+      _gdDoctorFixBusyAction: '',
+      _gdDoctorFixStatus: null,
+      _gdDoctorFixClearTimer: null,
+      _gdResetEpoch: 1,
+      _gdActiveTab: { full: 'env' },
+      L: (_ru, en) => en,
+      flashStatus: (msg, opts) => toasts.push({ msg, opts }),
+      renderGuardDrawer: () => {},
+      refreshGuardPulseSilent: async () => {},
+      clearTimeout,
+      setTimeout,
+      console: { error: () => {} },
+      panelFetch: () => new Promise((_res, reject) => {
+        rejectFetch = reject;
+      }),
+    });
+    vm.runInContext(fixBlock + '\nthis.runHealthDoctorFixFromDock = runHealthDoctorFixFromDock;', ctx);
+
+    const pErr = ctx.runHealthDoctorFixFromDock('warm_ram_cache');
+    ctx._gdResetEpoch = 2; // workspace switched
+    rejectFetch(new Error('old workspace boom'));
+    await pErr;
+    assert.equal(toasts.length, 1, 'Catch path must not flash stale error toast after workspace switch');
+  }
+
+  // Part C (AUD-1032): outcome.stale clears running status instead of showing red error banner
+  {
+    let refreshCalls = 0;
+    const ctx = vm.createContext({
+      _gdDoctorFixBusyAction: '',
+      _gdDoctorFixStatus: null,
+      _gdDoctorFixClearTimer: null,
+      _gdResetEpoch: 1,
+      _gdActiveTab: { full: 'env' },
+      L: (_ru, en) => en,
+      renderGuardDrawer: () => {},
+      refreshGuardPulseSilent: async () => { refreshCalls += 1; },
+      runHealthDoctorFix: async () => ({ ok: false, stale: true, applied: 0, log: [] }),
+      clearTimeout,
+      setTimeout,
+      console: { error: () => {} },
+    });
+    vm.runInContext(fixBlock + '\nthis.runHealthDoctorFixFromDock = runHealthDoctorFixFromDock;', ctx);
+
+    await ctx.runHealthDoctorFixFromDock('fix_all');
+    assert.equal(ctx._gdDoctorFixStatus, null, 'outcome.stale must clear status instead of rendering red error banner');
+    assert.equal(refreshCalls, 0, 'outcome.stale must skip refreshGuardPulseSilent');
+  }
+
+  // Part D (AUD-1031): 5th entry failing after 4 successes surfaces failure as headline + guards null entries
+  {
+    const timers = [];
+    const ctx = vm.createContext({
+      _gdDoctorFixBusyAction: '',
+      _gdDoctorFixStatus: null,
+      _gdDoctorFixClearTimer: null,
+      _gdResetEpoch: 1,
+      _gdActiveTab: { full: 'env' },
+      L: (_ru, en) => en,
+      renderGuardDrawer: () => {},
+      refreshGuardPulseSilent: async () => {},
+      runHealthDoctorFix: async () => ({
+        ok: true,
+        applied: 4,
+        hasFailures: true,
+        log: [
+          null,
+          { ok: true, action: 'clean_stale_locks', messageEn: 'Cleaned locks' },
+          { ok: true, action: 'prune_orphan_worktrees', messageEn: 'Pruned worktrees' },
+          { ok: true, action: 'start_ollama', messageEn: 'Started Ollama' },
+          { ok: true, action: 'apply_vram_fallback', messageEn: 'Applied VRAM fallback' },
+          { ok: false, action: 'warm_ram_cache', messageEn: 'RAM warmup failed (daemon-offline)' },
+        ],
+      }),
+      clearTimeout,
+      setTimeout: (fn, ms) => { const id = timers.length + 1; timers.push({ id, fn, ms }); return id; },
+      console: { error: () => {} },
+    });
+    vm.runInContext(fixBlock + '\nthis.runHealthDoctorFixFromDock = runHealthDoctorFixFromDock;', ctx);
+
+    await ctx.runHealthDoctorFixFromDock('fix_all');
+    assert.equal(ctx._gdDoctorFixStatus.kind, 'warn');
+    assert.ok(
+      ctx._gdDoctorFixStatus.text.startsWith('✕ ') && ctx._gdDoctorFixStatus.text.includes('RAM warmup failed'),
+      `Headline must surface the failed 5th action, got: ${ctx._gdDoctorFixStatus.text}`
+    );
+    assert.equal(ctx._gdDoctorFixStatus.details.length, 3);
+    assert.ok(ctx._gdDoctorFixStatus.details.every((line) => line.startsWith('✓ ')));
+  }
+});
+
+// =========================================================================
+// AUD-1033: All 6 dock action wrappers check _gdResetEpoch before pulse refresh
+// =========================================================================
+test('AUD-1033: dock action wrappers skip refreshGuardPulseSilent(true) after workspace switch', async () => {
+  const dockSrc = readRepo('sidecars/panel/ui-src/js/04b-guard-dock.js');
+  const instBlock = extractBlock(
+    dockSrc,
+    /async function promoteInstinctFromDock\(/,
+    /\n\s*function fixGuardItemInChat\(/
+  );
+  const actionsBlock = extractBlock(
+    dockSrc,
+    /async function clearPitfallsFromDock\(/,
+    /\n\s*function jumpGuardFullSection\(/
+  );
+
+  let pulseCalls = 0;
+  let bumpEpochInAction = true;
+  const makeMutator = () => async () => {
+    if (bumpEpochInAction) ctx._gdResetEpoch += 1;
+  };
+
+  const ctx = vm.createContext({
+    _gdResetEpoch: 1,
+    promoteInstinct: makeMutator(),
+    deleteInstinct: makeMutator(),
+    clearPitfalls: makeMutator(),
+    resetWorkspaceFragility: makeMutator(),
+    resetCircuitBreaker: makeMutator(),
+    initGatesMd: makeMutator(),
+    refreshGuardPulseSilent: async (force) => {
+      if (force) pulseCalls += 1;
+    },
+  });
+  vm.runInContext(
+    instBlock +
+      '\n' +
+      actionsBlock +
+      '\nthis.wrappers = { promoteInstinctFromDock, deleteInstinctFromDock, clearPitfallsFromDock, resetFragilityFromDock, resetCircuitFromDock, initGatesFromDock };',
+    ctx
+  );
+
+  // 1) Workspace switch during every wrapper must suppress refreshGuardPulseSilent(true)
+  bumpEpochInAction = true;
+  await ctx.wrappers.promoteInstinctFromDock('inst-1');
+  await ctx.wrappers.deleteInstinctFromDock('inst-1');
+  await ctx.wrappers.clearPitfallsFromDock();
+  await ctx.wrappers.resetFragilityFromDock();
+  await ctx.wrappers.resetCircuitFromDock();
+  await ctx.wrappers.initGatesFromDock();
+  assert.equal(pulseCalls, 0, 'None of the 6 dock wrappers may force pulse refresh after workspace switch');
+
+  // 2) Same workspace must still refresh pulse
+  bumpEpochInAction = false;
+  await ctx.wrappers.promoteInstinctFromDock('inst-1');
+  await ctx.wrappers.deleteInstinctFromDock('inst-1');
+  await ctx.wrappers.clearPitfallsFromDock();
+  await ctx.wrappers.resetFragilityFromDock();
+  await ctx.wrappers.resetCircuitFromDock();
+  await ctx.wrappers.initGatesFromDock();
+  assert.equal(pulseCalls, 6, 'All 6 dock wrappers must refresh pulse when workspace epoch is unchanged');
+});
+
+// =========================================================================
+// AUD-1038: animateChatPctNode clamps t >= 0 when rAF timestamp precedes performance.now()
+// =========================================================================
+test('AUD-1038: animateChatPctNode never flashes negative or >100% values when rAF now < startTime', () => {
+  const hudSrc = readRepo('sidecars/panel/ui-src/js/05-progress-hud.js');
+  const animBlock = extractBlock(
+    hudSrc,
+    /function cancelChatPctAnim\(/,
+    /\n\s*function normalizeSidecarUriToWsKey\(/
+  );
+
+  const rafQueue = [];
+  let nextId = 1;
+  const ctx = vm.createContext({
+    Number,
+    Math,
+    String,
+    _agDisplayedPctByChat: Object.create(null),
+    _agPctAnimFrameByChat: Object.create(null),
+    performance: { now: () => 1000 },
+    requestAnimationFrame: (cb) => {
+      const id = nextId++;
+      rafQueue.push({ id, cb });
+      return id;
+    },
+    cancelAnimationFrame: () => {},
+  });
+  vm.runInContext(animBlock + '\nthis.animateChatPctNode = animateChatPctNode;', ctx);
+
+  // 0 -> 100 transition with VSync timestamp 15ms earlier than performance.now()
+  const numUp = { textContent: '0' };
+  ctx._agDisplayedPctByChat['c-up'] = 0;
+  ctx.animateChatPctNode('c-up', numUp, 100);
+  rafQueue.pop().cb(985);
+  assert.equal(Number(numUp.textContent), 0, '0 -> 100 transition must clamp at 0%, never negative');
+  rafQueue.length = 0;
+
+  // 100 -> 0 transition with VSync timestamp 15ms earlier than performance.now()
+  const numDown = { textContent: '100' };
+  ctx._agDisplayedPctByChat['c-down'] = 100;
+  ctx.animateChatPctNode('c-down', numDown, 0);
+  rafQueue.pop().cb(985);
+  assert.equal(Number(numDown.textContent), 100, '100 -> 0 transition must clamp at 100%, never >100%');
+
+  // Completing animation reaches exact targetPct
+  rafQueue.pop().cb(1500);
+  assert.equal(Number(numDown.textContent), 0);
+});
+
+// =========================================================================
+// AUD-1036: _agPinnedCompletedTask isolated per workspace & never re-pinned after dismissal
+// =========================================================================
+test('AUD-1036: foreign-workspace and already-archived completed chats never clobber or resurrect pinned task', () => {
+  const hudSrc = readRepo('sidecars/panel/ui-src/js/05-progress-hud.js');
+  const filterFn = extractBlock(
+    hudSrc,
+    /function agDoesTaskMatchWorkspaceFilter\(/,
+    /\n\s*function agFormatRecentAgo\(/
+  );
+  const archiveBlock = extractBlock(
+    hudSrc,
+    /const _agClearedCompletedKeys = new Set\(\);/,
+    /\n\s*function renderRecentCompletedUi\(/
+  );
+  const dismissFn = extractBlock(
+    hudSrc,
+    /function dismissLastCompletedTask\(/,
+    /\n\s*function clearRecentCompletedTasks\(/
+  );
+
+  const ctx = vm.createContext({
+    Set,
+    Object,
+    Array,
+    String,
+    Number,
+    Boolean,
+    Math,
+    Date,
+    AG_RECENT_COMPLETED_MAX: 12,
+    _agRecentCompletedTasks: [],
+    _agPinnedCompletedTask: null,
+    _agLastTrackedChatsByCid: Object.create(null),
+    _agLastProgressPayload: { status: 'idle', activeChats: [] },
+    _selectedWorkspaceMode: 'C:\\ws-a',
+    normalizeWsClientKey: (s) => String(s || '').trim().replace(/\\/g, '/').toLowerCase(),
+    renderTaskProgressAndHud: () => {},
+    resetStaleProgressChats: () => {},
+  });
+  vm.runInContext(
+    filterFn +
+      '\n' +
+      archiveBlock +
+      '\n' +
+      dismissFn +
+      '\nthis.agArchiveCompletedChat = agArchiveCompletedChat;\nthis.dismissLastCompletedTask = dismissLastCompletedTask;\nthis.getPinnedByWs = () => _agPinnedCompletedByWs;',
+    ctx
+  );
+
+  const chatA1 = {
+    conversationId: 'chat-a1',
+    workspaceRoot: 'C:\\ws-a',
+    status: 'completed',
+    percent: 100,
+    completedAt: 1700000100000,
+    topicLabel: 'Workspace A task',
+  };
+  const chatB1 = {
+    conversationId: 'chat-b1',
+    workspaceRoot: 'C:\\ws-b',
+    status: 'completed',
+    percent: 100,
+    completedAt: 1700000200000,
+    topicLabel: 'Workspace B task',
+  };
+
+  const wsAFilter = { pinnedWsKey: 'c:/ws-a', autoOpenWsKeys: new Set() };
+
+  // 1) Chat A1 completes in active Workspace A -> pinned
+  ctx.agArchiveCompletedChat(chatA1, wsAFilter);
+  assert.equal(ctx._agPinnedCompletedTask && ctx._agPinnedCompletedTask.conversationId, 'chat-a1');
+
+  // 2) Foreign Workspace B chat completes on next poll -> must NOT clobber Workspace A's pinned task
+  ctx.agArchiveCompletedChat(chatB1, wsAFilter);
+  assert.equal(
+    ctx._agPinnedCompletedTask && ctx._agPinnedCompletedTask.conversationId,
+    'chat-a1',
+    'Foreign-workspace completed chat must not overwrite active workspace _agPinnedCompletedTask'
+  );
+  assert.equal(
+    ctx.getPinnedByWs()['c:/ws-b'] && ctx.getPinnedByWs()['c:/ws-b'].conversationId,
+    'chat-b1',
+    'Foreign workspace completion should still be tracked in per-workspace map'
+  );
+
+  // 3) User dismisses A1; next poll still contains already-archived A1 -> must NOT re-pin A1
+  ctx.dismissLastCompletedTask('chat-a1');
+  assert.equal(ctx._agPinnedCompletedTask, null);
+  assert.equal(ctx.getPinnedByWs()['c:/ws-a'], undefined);
+
+  ctx.agArchiveCompletedChat(chatA1, wsAFilter);
+  assert.equal(ctx._agPinnedCompletedTask, null, 'Already-archived chat must not re-pin after dismissal');
+  assert.equal(ctx.getPinnedByWs()['c:/ws-a'], undefined, 'Dismissed per-workspace pin must not be resurrected');
+});
+
+// =========================================================================
+// AUD-1037: dismissLastCompletedTask dismisses legacy single-chat fallback payload
+// =========================================================================
+test('AUD-1037: dismissLastCompletedTask clears legacy single-chat completed payload when activeChats is empty', () => {
+  const hudSrc = readRepo('sidecars/panel/ui-src/js/05-progress-hud.js');
+  const dismissFn = extractBlock(
+    hudSrc,
+    /function dismissLastCompletedTask\(/,
+    /\n\s*function clearRecentCompletedTasks\(/
+  );
+
+  const renderedPayloads = [];
+  const resetCids = [];
+  const ctx = vm.createContext({
+    Object,
+    Array,
+    String,
+    Number,
+    _agPinnedCompletedTask: null,
+    _agLastTrackedChatsByCid: { 'legacy-1': { conversationId: 'legacy-1', status: 'completed' } },
+    _agLastProgressPayload: {
+      status: 'completed',
+      totalSteps: 4,
+      currentStep: 4,
+      percent: 100,
+      activeConversationId: 'legacy-1',
+      activeChats: [],
+    },
+    renderTaskProgressAndHud: (p) => renderedPayloads.push(p),
+    resetStaleProgressChats: (cid) => resetCids.push(cid),
+  });
+  vm.runInContext(dismissFn + '\nthis.dismissLastCompletedTask = dismissLastCompletedTask;', ctx);
+
+  // Non-matching cid must not dismiss the legacy task
+  ctx.dismissLastCompletedTask('unrelated-cid');
+  assert.equal(ctx._agLastProgressPayload.status, 'completed');
+  assert.equal(resetCids.length, 0);
+
+  // Matching cid must reset legacy payload to idle and notify backend
+  ctx.dismissLastCompletedTask('legacy-1');
+  assert.equal(ctx._agLastProgressPayload.status, 'idle');
+  assert.equal(ctx._agLastProgressPayload.totalSteps, 0);
+  assert.deepEqual(resetCids, ['legacy-1']);
+  assert.equal(renderedPayloads[renderedPayloads.length - 1].status, 'idle');
+
+  // Also test missing activeChats + missing activeConversationId (defaults to 'default')
+  ctx._agLastProgressPayload = {
+    status: 'completed',
+    totalSteps: 2,
+    currentStep: 2,
+    percent: 100,
+  };
+  ctx.dismissLastCompletedTask('default');
+  assert.equal(ctx._agLastProgressPayload.status, 'idle');
+  assert.deepEqual(resetCids, ['legacy-1', 'default']);
+});
+
+// =========================================================================
+// AUD-1044, AUD-1042, AUD-1043: 06-smart-composer.js scroll, ghost dismiss, @-menu
+// =========================================================================
+test('AUD-1044, AUD-1042, AUD-1043: scroll avoids reflow, dismissSmartComposerGhost cancels pending GPU, and @-menu closes on caret move/blur', async () => {
+  const compSrc = readRepo('sidecars/panel/ui-src/js/06-smart-composer.js');
+  const scrollAndGhostBlock = extractBlock(
+    compSrc,
+    /function syncSmartComposerScrollOnly\(/,
+    /\n\s*function handleSmartComposerInput\(/
+  );
+  const atBlock = extractBlock(
+    compSrc,
+    /let _composerAtTimer = null;/,
+    /\n\s*function clearComposerScreenshot\(/
+  );
+  const initBlock = extractBlock(
+    compSrc,
+    /function initSmartComposerWidget\(/,
+    /\n\s*document\.addEventListener\('input'/
+  );
+
+  const listeners = new Map();
+  let heightWrites = 0;
+  let scrollHeightReads = 0;
+  let currentHeight = '148px';
+  const inputEl = {
+    value: 'check @ser',
+    selectionStart: 10,
+    selectionEnd: 10,
+    scrollTop: 42,
+    clientWidth: 320,
+    get scrollHeight() {
+      scrollHeightReads += 1;
+      return 220;
+    },
+    style: {
+      get height() { return currentHeight; },
+      set height(v) { heightWrites += 1; currentHeight = v; },
+    },
+    focus() {},
+    setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+  };
+  const mirrorEl = { scrollTop: 0, style: {} };
+  const menuEl = {
+    style: { display: 'none' },
+    innerHTML: '',
+    addEventListener() {},
+    querySelectorAll: () => [],
+  };
+
+  let sendCalls = 0;
+  let gpuResolve = null;
+  let gpuAborted = false;
+  const FakeAbortController = class {
+    constructor() { this.signal = { aborted: false }; }
+    abort() { this.signal.aborted = true; gpuAborted = true; }
+  };
+
+  const ctx = vm.createContext({
+    AbortController: FakeAbortController,
+    Array,
+    Boolean,
+    JSON,
+    Math,
+    Number,
+    RegExp,
+    String,
+    clearTimeout,
+    setTimeout,
+    _smartComposerBound: false,
+    _smartReqSeq: 0,
+    _smartFastTimer: null,
+    _smartGpuTimer: null,
+    _smartGpuAbortCtrl: null,
+    _smartGhostText: '',
+    _smartGhostSource: '',
+    _smartLastDraft: '',
+    _smartChipsLastList: [],
+    _smartChipsLastSig: '',
+    _localRagHistory: [],
+    currentState: { gpuEnabled: true },
+    document: {
+      activeElement: inputEl,
+      getElementById: (id) => {
+        if (id === 'smartComposerInput') return inputEl;
+        if (id === 'composerMirror') return mirrorEl;
+        if (id === 'composerAtMenu') return menuEl;
+        return null;
+      },
+    },
+    L: (_ru, en) => en,
+    escapeHtml: (s) => String(s || ''),
+    pickText: (o, k1, k2, fb) => (o && (o[k2] || o[k1])) || fb || '',
+    getUiLanguage: () => 'en',
+    getPanelWorkspaceEpoch: () => 1,
+    updateComposerEngineBadge: () => {},
+    sendSmartComposer: () => { sendCalls += 1; },
+    askLocalRagChat: () => {},
+    acceptSmartComposerGhost: () => {},
+    panelFetch: (url, opts) => {
+      const body = JSON.parse((opts && opts.body) || '{}');
+      if (url === '/api/autocomplete' && body.stage === 'gpu') {
+        return new Promise((resolve) => {
+          gpuResolve = () => resolve({
+            ok: true,
+            json: async () => ({ ok: true, continuation: ' resurrected ghost', source: 'gpu', latencyMs: 12 }),
+          });
+        });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ ok: true, continuation: '' }) });
+    },
+  });
+
+  vm.runInContext(
+    scrollAndGhostBlock +
+      '\n' +
+      atBlock +
+      '\n' +
+      initBlock +
+      '\nthis.initSmartComposerWidget = initSmartComposerWidget;' +
+      '\nthis.dismissSmartComposerGhost = dismissSmartComposerGhost;' +
+      '\nthis.scheduleSmartAutocomplete = scheduleSmartAutocomplete;' +
+      '\nthis.renderComposerAtMenu = renderComposerAtMenu;' +
+      '\nthis.isComposerAtMenuOpen = isComposerAtMenuOpen;',
+    ctx
+  );
+
+  ctx.initSmartComposerWidget();
+
+  // 1) AUD-1044: scroll event syncs mirror scrollTop WITHOUT mutating style.height or reading scrollHeight
+  heightWrites = 0;
+  scrollHeightReads = 0;
+  inputEl.scrollTop = 77;
+  for (const fn of listeners.get('scroll') || []) fn();
+  assert.equal(mirrorEl.scrollTop, 77, 'Scroll listener must sync mirrorEl.scrollTop');
+  assert.equal(heightWrites, 0, 'Scroll listener must NOT mutate inputEl.style.height');
+  assert.equal(scrollHeightReads, 0, 'Scroll listener must NOT force reflow via scrollHeight');
+
+  // 2) AUD-1042: dismissSmartComposerGhost cancels pending GPU timer/fetch and blocks ghost resurrection
+  ctx.scheduleSmartAutocomplete('fix auth race in server', { afterAccept: true });
+  ctx._smartGhostText = ' fast ram ghost';
+  ctx._smartGhostSource = 'ram';
+  // Wait for GPU timer (85ms when afterAccept=true) to fire so GPU fetch is in-flight
+  await new Promise((r) => setTimeout(r, 110));
+  assert.ok(typeof gpuResolve === 'function', 'GPU autocomplete request should be in-flight');
+  const seqBeforeDismiss = ctx._smartReqSeq;
+  ctx.dismissSmartComposerGhost();
+  assert.equal(ctx._smartGhostText, '');
+  assert.equal(ctx._smartReqSeq, seqBeforeDismiss + 1, 'dismissSmartComposerGhost must bump _smartReqSeq');
+  assert.equal(gpuAborted, true, 'dismissSmartComposerGhost must abort in-flight GPU fetch');
+  gpuResolve();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(ctx._smartGhostText, '', 'Resolved stale GPU autocomplete must NOT resurrect dismissed ghost text');
+
+  // 3) AUD-1043: #composerAtMenu closes on Home keyup / click away / blur and does not hijack Enter send
+  inputEl.value = 'check @ser';
+  inputEl.selectionStart = 10;
+  inputEl.selectionEnd = 10;
+  ctx.renderComposerAtMenu([{ token: '@file:server.mjs', labelEn: 'server.mjs' }]);
+  assert.equal(ctx.isComposerAtMenuOpen(), true);
+
+  // Move caret to 0 via Home -> keyup closes menu
+  inputEl.selectionStart = 0;
+  inputEl.selectionEnd = 0;
+  for (const fn of listeners.get('keyup') || []) fn({ key: 'Home' });
+  assert.equal(ctx.isComposerAtMenuOpen(), false, 'Moving caret away via Home keyup must close #composerAtMenu');
+
+  // Pressing Enter now sends the prompt instead of being swallowed
+  let prevented = false;
+  for (const fn of listeners.get('keydown') || []) {
+    fn({ key: 'Enter', shiftKey: false, ctrlKey: false, metaKey: false, isComposing: false, preventDefault: () => { prevented = true; } });
+  }
+  assert.equal(prevented, true);
+  assert.equal(sendCalls, 1, 'Enter after moving caret away from @token must invoke sendSmartComposer');
+
+  // Reopen menu -> click away from @token closes menu
+  ctx.renderComposerAtMenu([{ token: '@file:server.mjs', labelEn: 'server.mjs' }]);
+  inputEl.selectionStart = 2;
+  inputEl.selectionEnd = 2;
+  for (const fn of listeners.get('click') || []) fn();
+  assert.equal(ctx.isComposerAtMenuOpen(), false, 'Clicking away from @token must close #composerAtMenu');
+
+  // Reopen menu -> blur closes menu
+  inputEl.selectionStart = 10;
+  inputEl.selectionEnd = 10;
+  ctx.renderComposerAtMenu([{ token: '@file:server.mjs', labelEn: 'server.mjs' }]);
+  for (const fn of listeners.get('blur') || []) fn();
+  assert.equal(ctx.isComposerAtMenuOpen(), false, 'Blurring textarea must close #composerAtMenu');
+
+  // Keeping caret on @ser and pressing Enter selects the @file token as expected
+  ctx.renderComposerAtMenu([{ token: '@file:server.mjs', labelEn: 'server.mjs' }]);
+  for (const fn of listeners.get('keydown') || []) {
+    fn({ key: 'Enter', shiftKey: false, ctrlKey: false, metaKey: false, isComposing: false, preventDefault: () => {} });
+  }
+  assert.equal(inputEl.value, 'check @file:server.mjs ', 'Enter while caret is on @ser must still select item');
+  assert.equal(sendCalls, 1, 'Selecting @-item must not trigger sendSmartComposer');
+});

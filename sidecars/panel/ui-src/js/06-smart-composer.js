@@ -34,6 +34,13 @@
       return;
     }
 
+    function syncSmartComposerScrollOnly() {
+      const inputEl = document.getElementById('smartComposerInput');
+      const mirrorEl = document.getElementById('composerMirror');
+      if (!inputEl || !mirrorEl) return;
+      mirrorEl.scrollTop = inputEl.scrollTop;
+    }
+
     function syncSmartComposerSizeAndScroll() {
       const inputEl = document.getElementById('smartComposerInput');
       const mirrorEl = document.getElementById('composerMirror');
@@ -143,6 +150,8 @@
     }
 
     function dismissSmartComposerGhost() {
+      _smartReqSeq += 1;
+      cancelSmartComposerPendingRequests();
       _smartGhostText = '';
       _smartGhostSource = '';
       renderSmartComposerMirror();
@@ -992,6 +1001,7 @@
     let _composerAtAbortCtrl = null;
     let _composerAtItems = [];
     let _composerAtActiveIdx = -1;
+    let _composerAtQueryToken = '';
     let _composerAttachedImageB64 = '';
     let _composerVoiceRec = null;
 
@@ -1005,8 +1015,11 @@
         try { _composerAtAbortCtrl.abort(); } catch {}
         _composerAtAbortCtrl = null;
       }
-      if (closeMenu && typeof renderComposerAtMenu === 'function') {
-        renderComposerAtMenu([]);
+      if (closeMenu) {
+        _composerAtQueryToken = '';
+        if (typeof renderComposerAtMenu === 'function') {
+          renderComposerAtMenu([]);
+        }
       }
     }
 
@@ -1079,6 +1092,7 @@
         return;
       }
       const queryToken = m[1];
+      _composerAtQueryToken = queryToken;
       cancelComposerAtSuggest(false);
       const atSeq = typeof _composerAtSeq === 'number' ? _composerAtSeq : 0;
       const wsEpoch = typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
@@ -1118,6 +1132,20 @@
           }
         }
       }, 65);
+    }
+
+    function syncComposerAtMenuForCaret() {
+      const inputEl = document.getElementById('smartComposerInput');
+      if (!inputEl) return;
+      const val = inputEl.value || '';
+      const caret = Number.isInteger(inputEl.selectionStart) ? inputEl.selectionStart : val.length;
+      const beforeCaret = val.slice(0, caret);
+      const m = /(?:^|\s)(@[A-Za-z0-9_:./-]*)$/.exec(beforeCaret);
+      if (!m || (_composerAtQueryToken && m[1] !== _composerAtQueryToken)) {
+        if ((typeof isComposerAtMenuOpen === 'function' && isComposerAtMenuOpen()) || _composerAtTimer || _composerAtAbortCtrl) {
+          cancelComposerAtSuggest(true);
+        }
+      }
     }
 
     function selectComposerAtItem(token) {
@@ -1488,8 +1516,14 @@
       const inputEl = document.getElementById('smartComposerInput');
       if (!inputEl) return;
       _smartComposerBound = true;
-      inputEl.addEventListener('scroll', syncSmartComposerSizeAndScroll, { passive: true });
-      inputEl.addEventListener('click', renderSmartComposerMirror);
+      inputEl.addEventListener('scroll', syncSmartComposerScrollOnly, { passive: true });
+      inputEl.addEventListener('click', function () {
+        renderSmartComposerMirror();
+        if (typeof syncComposerAtMenuForCaret === 'function') syncComposerAtMenuForCaret();
+      });
+      inputEl.addEventListener('blur', function () {
+        if (typeof cancelComposerAtSuggest === 'function') cancelComposerAtSuggest(true);
+      });
       inputEl.addEventListener('paste', function (ev) {
         const items = ev.clipboardData && ev.clipboardData.items;
         if (!items) return;
@@ -1515,8 +1549,16 @@
         }
       });
       inputEl.addEventListener('keyup', function (ev) {
-        if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight' || ev.key === 'Home' || ev.key === 'End') {
+        if (
+          ev.key === 'ArrowLeft' ||
+          ev.key === 'ArrowRight' ||
+          ev.key === 'Home' ||
+          ev.key === 'End' ||
+          ev.key === 'PageUp' ||
+          ev.key === 'PageDown'
+        ) {
           renderSmartComposerMirror();
+          if (typeof syncComposerAtMenuForCaret === 'function') syncComposerAtMenuForCaret();
         }
       });
       const atMenuBox = document.getElementById('composerAtMenu');
@@ -1531,30 +1573,37 @@
         const len = inputEl.value.length;
         const caretAtEnd = inputEl.selectionStart === len && inputEl.selectionEnd === len;
         if (typeof isComposerAtMenuOpen === 'function' && isComposerAtMenuOpen()) {
-          if (ev.key === 'Escape') {
-            ev.preventDefault();
+          const atCaret = Number.isInteger(inputEl.selectionStart) ? inputEl.selectionStart : len;
+          const atBeforeCaret = (inputEl.value || '').slice(0, atCaret);
+          const hasAtAtCaret = /(?:^|\s)(@[A-Za-z0-9_:./-]*)$/.test(atBeforeCaret);
+          if (!hasAtAtCaret) {
             cancelComposerAtSuggest(true);
-            return;
-          }
-          if (ev.key === 'ArrowDown') {
-            ev.preventDefault();
-            moveComposerAtSelection(1);
-            return;
-          }
-          if (ev.key === 'ArrowUp') {
-            ev.preventDefault();
-            moveComposerAtSelection(-1);
-            return;
-          }
-          if ((ev.key === 'Enter' || ev.key === 'Tab') && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.isComposing) {
-            ev.preventDefault();
-            const chosen = _composerAtItems[_composerAtActiveIdx >= 0 ? _composerAtActiveIdx : 0];
-            if (chosen && chosen.token) {
-              selectComposerAtItem(chosen.token);
-            } else {
+          } else {
+            if (ev.key === 'Escape') {
+              ev.preventDefault();
               cancelComposerAtSuggest(true);
+              return;
             }
-            return;
+            if (ev.key === 'ArrowDown') {
+              ev.preventDefault();
+              moveComposerAtSelection(1);
+              return;
+            }
+            if (ev.key === 'ArrowUp') {
+              ev.preventDefault();
+              moveComposerAtSelection(-1);
+              return;
+            }
+            if ((ev.key === 'Enter' || ev.key === 'Tab') && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.isComposing) {
+              ev.preventDefault();
+              const chosen = _composerAtItems[_composerAtActiveIdx >= 0 ? _composerAtActiveIdx : 0];
+              if (chosen && chosen.token) {
+                selectComposerAtItem(chosen.token);
+              } else {
+                cancelComposerAtSuggest(true);
+              }
+              return;
+            }
           }
         }
         if (ev.key === 'Escape') {

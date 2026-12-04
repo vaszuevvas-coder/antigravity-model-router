@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-cUlr9F2uct9ihCUiB+TQQzwBdUhHpIHJNnK70qGqeyg='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-h9sTislJN6PpcOc70aldxC5i00VofvIdV5PRHuAxzSU='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='5' fill='%230e1014' stroke='%232a2d35' stroke-width='1.8'/%3E%3Cpath d='M5.5 16h5M21.5 16h5' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M16 9l6.5 7-6.5 7-6.5-7z' fill='%23181215' stroke='%23f04848' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 12.8l2.8 3.2-2.8 3.2-2.8-3.2z' fill='%23f04848'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23f3f4f6'/%3E%3C/svg%3E" />
@@ -38430,7 +38430,19 @@
           if (lastPayloadCache) lastPayloadCache.guardPulse = data.guardPulse;
           _lastGuardPulse = data.guardPulse;
           if (targetScope !== 'all' && GUARD_TABS.indexOf(targetScope) >= 0) {
-            _gdActiveTab.full = targetScope;
+            const doctorBtn = (typeof document !== 'undefined' && document.getElementById)
+              ? document.getElementById('smartBannerDoctorBtn')
+              : null;
+            const doctorBox = (typeof document !== 'undefined' && document.getElementById)
+              ? document.getElementById('setupDoctorBox')
+              : null;
+            const doctorOpen = Boolean(
+              (doctorBtn && doctorBtn.classList && doctorBtn.classList.contains('is-active')) ||
+              (doctorBox && doctorBox.style && doctorBox.style.display && doctorBox.style.display !== 'none')
+            );
+            if (!doctorOpen) {
+              _gdActiveTab.full = targetScope;
+            }
           }
           renderGuardDock(data.guardPulse);
         }
@@ -38533,17 +38545,21 @@
 
     async function promoteInstinctFromDock(instinctId) {
       if (!instinctId) return;
+      const epoch = typeof _gdResetEpoch === 'number' ? _gdResetEpoch : 0;
       if (typeof promoteInstinct === 'function') {
         await promoteInstinct(instinctId);
       }
+      if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
       await refreshGuardPulseSilent(true);
     }
 
     async function deleteInstinctFromDock(instinctId) {
       if (!instinctId) return;
+      const epoch = typeof _gdResetEpoch === 'number' ? _gdResetEpoch : 0;
       if (typeof deleteInstinct === 'function') {
         await deleteInstinct(instinctId);
       }
+      if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
       await refreshGuardPulseSilent(true);
     }
 
@@ -38644,7 +38660,9 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ fixAction: act }),
           });
+          if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
           const data = res ? await res.json().catch(function () { return null; }) : null;
+          if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
           if (!res || !res.ok || !data || data.ok === false) {
             const statusSuffix = res && res.status ? (' (HTTP ' + res.status + ')') : '';
             throw new Error((data && data.error) || (L('Не удалось применить исправление Health-Doctor', 'Health-Doctor fix failed') + statusSuffix));
@@ -38659,8 +38677,9 @@
             hasFailures: Boolean(failedEntry),
           };
           if (typeof flashStatus === 'function') {
-            const firstMsg = (failedEntry || logList[0])
-              ? gdFormatDoctorDetail(L((failedEntry || logList[0]).messageRu || (failedEntry || logList[0]).messageEn || '', (failedEntry || logList[0]).messageEn || (failedEntry || logList[0]).messageRu || ''))
+            const firstEntry = failedEntry || logList.find(function (entry) { return Boolean(entry && typeof entry === 'object'); }) || null;
+            const firstMsg = firstEntry
+              ? gdFormatDoctorDetail(L(firstEntry.messageRu || firstEntry.messageEn || '', firstEntry.messageEn || firstEntry.messageRu || ''))
               : '';
             flashStatus(
               firstMsg
@@ -38671,6 +38690,7 @@
           }
         }
       } catch (err) {
+        if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
         console.error(err);
         const errMsg = gdFormatDoctorDetail((err && err.message) || L('Ошибка исправления Health-Doctor', 'Health-Doctor fix error'));
         outcome = { ok: false, error: errMsg, applied: 0, log: [] };
@@ -38685,23 +38705,39 @@
 
       if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
 
-      if (outcome && outcome.busy) {
+      if (outcome && (outcome.busy || outcome.stale)) {
         _gdDoctorFixStatus = null;
         if (_gdActiveTab.full === 'env') renderGuardDrawer('full');
         return;
       }
 
       const logList = (outcome && Array.isArray(outcome.log)) ? outcome.log : [];
-      const formattedLines = logList.map(function (entry) {
-        const rawTxt = L(entry.messageRu || entry.messageEn || entry.action || '', entry.messageEn || entry.messageRu || entry.action || '');
+      const validLogEntries = logList.filter(function (entry) {
+        return Boolean(entry && typeof entry === 'object');
+      });
+      const formatLogEntry = function (entry) {
+        const rawTxt = L(
+          entry.messageRu || entry.messageEn || entry.action || '',
+          entry.messageEn || entry.messageRu || entry.action || ''
+        );
         const txt = gdFormatDoctorDetail(rawTxt);
-        return (entry && entry.ok === false ? '✕ ' : '✓ ') + txt;
-      }).filter(Boolean);
+        if (!txt) return '';
+        return (entry.ok === false ? '✕ ' : '✓ ') + txt;
+      };
       const appliedCount = Number((outcome && outcome.applied) || 0);
       const hasFailures = Boolean(
         (outcome && outcome.hasFailures) ||
-        logList.some(function (entry) { return entry && entry.ok === false; })
+        validLogEntries.some(function (entry) { return entry.ok === false; })
       );
+      const failedLines = validLogEntries
+        .filter(function (entry) { return entry.ok === false; })
+        .map(formatLogEntry)
+        .filter(Boolean);
+      const okLines = validLogEntries
+        .filter(function (entry) { return entry.ok !== false; })
+        .map(formatLogEntry)
+        .filter(Boolean);
+      const formattedLines = hasFailures ? failedLines.concat(okLines) : okLines.concat(failedLines);
 
       let nextKind = 'ok';
       let nextText = '';
@@ -38711,8 +38747,13 @@
         nextText = '✕ ' + gdFormatDoctorDetail((outcome && outcome.error) || L('Не удалось применить исправление Health-Doctor', 'Health-Doctor fix failed'));
       } else if (hasFailures) {
         nextKind = appliedCount > 0 ? 'warn' : 'err';
-        nextText = formattedLines[0] || L('✕ Часть исправлений Health-Doctor не выполнена', '✕ Some Health-Doctor fixes failed');
-        nextDetails = formattedLines.slice(1, 4);
+        if (failedLines.length > 0) {
+          nextText = failedLines[0];
+          nextDetails = failedLines.slice(1).concat(okLines).slice(0, 3);
+        } else {
+          nextText = L('✕ Часть исправлений Health-Doctor не выполнена', '✕ Some Health-Doctor fixes failed');
+          nextDetails = okLines.slice(0, 3);
+        }
       } else if (formattedLines.length === 1) {
         nextKind = appliedCount > 0 ? 'ok' : 'info';
         nextText = formattedLines[0];
@@ -38745,30 +38786,38 @@
     }
 
     async function clearPitfallsFromDock() {
+      const epoch = typeof _gdResetEpoch === 'number' ? _gdResetEpoch : 0;
       if (typeof clearPitfalls === 'function') {
         await clearPitfalls();
       }
+      if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
       await refreshGuardPulseSilent(true);
     }
 
     async function resetFragilityFromDock() {
+      const epoch = typeof _gdResetEpoch === 'number' ? _gdResetEpoch : 0;
       if (typeof resetWorkspaceFragility === 'function') {
         await resetWorkspaceFragility();
       }
+      if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
       await refreshGuardPulseSilent(true);
     }
 
     async function resetCircuitFromDock() {
+      const epoch = typeof _gdResetEpoch === 'number' ? _gdResetEpoch : 0;
       if (typeof resetCircuitBreaker === 'function') {
         await resetCircuitBreaker();
       }
+      if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
       await refreshGuardPulseSilent(true);
     }
 
     async function initGatesFromDock() {
+      const epoch = typeof _gdResetEpoch === 'number' ? _gdResetEpoch : 0;
       if (typeof initGatesMd === 'function') {
         await initGatesMd();
       }
+      if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
       await refreshGuardPulseSilent(true);
     }
 
@@ -39061,7 +39110,8 @@
       const startTime = performance.now();
       function step(now) {
         if (!_agPctAnimFrameByChat[cid]) return;
-        const t = Math.min(1, (now - startTime) / duration);
+        const rawT = (now - startTime) / duration;
+        const t = Number.isFinite(rawT) ? Math.max(0, Math.min(1, rawT)) : 1;
         const eased = 1 - Math.pow(1 - t, 3);
         const cur = Math.round(startPct + diff * eased);
         _agDisplayedPctByChat[cid] = cur;
@@ -39131,6 +39181,22 @@
                 _agPinnedCompletedTask = null;
               }
             }
+            if (typeof _agPinnedCompletedByWs === 'object' && _agPinnedCompletedByWs) {
+              const scopedWsKey = scopedWs && typeof normalizeWsClientKey === 'function' ? normalizeWsClientKey(scopedWs) : '';
+              Object.keys(_agPinnedCompletedByWs).forEach(function (wsK) {
+                const wsEntry = _agPinnedCompletedByWs[wsK];
+                if (!wsEntry) {
+                  delete _agPinnedCompletedByWs[wsK];
+                  return;
+                }
+                const entryCid = String(wsEntry.conversationId || '').trim();
+                const inScope = !scopedWsKey || wsK === '__unscoped__' || wsK === scopedWsKey;
+                if (inScope && (!entryCid || !survivingCids.has(entryCid))) {
+                  recordClearedChat(wsEntry);
+                  delete _agPinnedCompletedByWs[wsK];
+                }
+              });
+            }
             if (typeof _agLastTrackedChatsByCid === 'object' && _agLastTrackedChatsByCid) {
               Object.keys(_agLastTrackedChatsByCid).forEach(function (k) {
                 const prevChat = _agLastTrackedChatsByCid[k];
@@ -39145,6 +39211,15 @@
             if (_agPinnedCompletedTask && String(_agPinnedCompletedTask.conversationId || '').trim() === targetCid) {
               recordClearedChat(_agPinnedCompletedTask);
               _agPinnedCompletedTask = null;
+            }
+            if (typeof _agPinnedCompletedByWs === 'object' && _agPinnedCompletedByWs) {
+              Object.keys(_agPinnedCompletedByWs).forEach(function (wsK) {
+                const wsEntry = _agPinnedCompletedByWs[wsK];
+                if (wsEntry && String(wsEntry.conversationId || '').trim() === targetCid) {
+                  recordClearedChat(wsEntry);
+                  delete _agPinnedCompletedByWs[wsK];
+                }
+              });
             }
             if (typeof _agLastTrackedChatsByCid === 'object' && _agLastTrackedChatsByCid && _agLastTrackedChatsByCid[targetCid]) {
               recordClearedChat(_agLastTrackedChatsByCid[targetCid]);
@@ -39192,8 +39267,9 @@
 
     const _agClearedCompletedKeys = new Set();
     let _agClearedRecentBeforeMs = 0;
+    const _agPinnedCompletedByWs = Object.create(null);
 
-    function agArchiveCompletedChat(chatObj) {
+    function agArchiveCompletedChat(chatObj, filterOpts) {
       if (!chatObj || typeof chatObj !== 'object') return null;
       const cid = String(chatObj.conversationId || '').trim();
       if (!cid || cid === '__primary_slot__') return null;
@@ -39237,7 +39313,38 @@
           _agRecentCompletedTasks = _agRecentCompletedTasks.slice(0, AG_RECENT_COMPLETED_MAX);
         }
       }
-      _agPinnedCompletedTask = summary;
+      const wsBucketKey = (!summary.isUnscopedChat && summary.workspaceRoot)
+        ? (typeof normalizeWsClientKey === 'function'
+            ? normalizeWsClientKey(summary.workspaceRoot)
+            : String(summary.workspaceRoot).trim().toLowerCase())
+        : '__unscoped__';
+      const matchesActiveWs = (function () {
+        if (filterOpts && typeof agDoesTaskMatchWorkspaceFilter === 'function') {
+          return agDoesTaskMatchWorkspaceFilter(summary, filterOpts.pinnedWsKey || '', filterOpts.autoOpenWsKeys || null);
+        }
+        if (typeof agDoesTaskMatchWorkspaceFilter === 'function' && typeof _selectedWorkspaceMode !== 'undefined') {
+          const curPinned = (_selectedWorkspaceMode !== '__auto__' && _selectedWorkspaceMode !== '__all__' && typeof normalizeWsClientKey === 'function')
+            ? normalizeWsClientKey(_selectedWorkspaceMode)
+            : '';
+          if (curPinned) {
+            return agDoesTaskMatchWorkspaceFilter(summary, curPinned, null);
+          }
+        }
+        return true;
+      })();
+      if (existingIdx === -1) {
+        _agPinnedCompletedByWs[wsBucketKey] = summary;
+        if (matchesActiveWs) {
+          _agPinnedCompletedTask = summary;
+        }
+      } else {
+        if (_agPinnedCompletedByWs[wsBucketKey] && _agPinnedCompletedByWs[wsBucketKey].conversationId === cid) {
+          _agPinnedCompletedByWs[wsBucketKey] = summary;
+        }
+        if (matchesActiveWs && _agPinnedCompletedTask && _agPinnedCompletedTask.conversationId === cid) {
+          _agPinnedCompletedTask = summary;
+        }
+      }
       return summary;
     }
 
@@ -39540,6 +39647,14 @@
       if (!targetCid || (_agPinnedCompletedTask && _agPinnedCompletedTask.conversationId === targetCid)) {
         _agPinnedCompletedTask = null;
       }
+      if (typeof _agPinnedCompletedByWs === 'object' && _agPinnedCompletedByWs) {
+        Object.keys(_agPinnedCompletedByWs).forEach(function (wsK) {
+          const wsEntry = _agPinnedCompletedByWs[wsK];
+          if (!targetCid || (wsEntry && String(wsEntry.conversationId || '') === targetCid)) {
+            delete _agPinnedCompletedByWs[wsK];
+          }
+        });
+      }
       const payload = _agLastProgressPayload;
       const activeList = payload && Array.isArray(payload.activeChats) ? payload.activeChats : [];
       let matched = null;
@@ -39556,13 +39671,33 @@
           break;
         }
       }
-      const dismissCid = matched ? String(matched.conversationId || targetCid || '') : '';
+      let dismissCid = matched ? String(matched.conversationId || targetCid || '') : '';
+      if (
+        !dismissCid &&
+        activeList.length === 0 &&
+        payload &&
+        payload.status === 'completed' &&
+        Number(payload.totalSteps || 0) > 0
+      ) {
+        const legacyCid = String(payload.activeConversationId || 'default').trim() || 'default';
+        if (!targetCid || targetCid === legacyCid) {
+          dismissCid = legacyCid;
+        }
+      }
       if (dismissCid) {
         if (typeof _agLastTrackedChatsByCid === 'object' && _agLastTrackedChatsByCid) {
           delete _agLastTrackedChatsByCid[dismissCid];
         }
         if (_agPinnedCompletedTask && (! _agPinnedCompletedTask.conversationId || String(_agPinnedCompletedTask.conversationId || '') === dismissCid)) {
           _agPinnedCompletedTask = null;
+        }
+        if (typeof _agPinnedCompletedByWs === 'object' && _agPinnedCompletedByWs) {
+          Object.keys(_agPinnedCompletedByWs).forEach(function (wsK) {
+            const wsEntry = _agPinnedCompletedByWs[wsK];
+            if (wsEntry && (!wsEntry.conversationId || String(wsEntry.conversationId || '') === dismissCid)) {
+              delete _agPinnedCompletedByWs[wsK];
+            }
+          });
         }
         if (payload && Array.isArray(payload.activeChats)) {
           const remainingChats = payload.activeChats.filter(function (row) {
@@ -39624,6 +39759,13 @@
       });
       if (_agPinnedCompletedTask && _agPinnedCompletedTask.key) {
         _agClearedCompletedKeys.add(_agPinnedCompletedTask.key);
+      }
+      if (typeof _agPinnedCompletedByWs === 'object' && _agPinnedCompletedByWs) {
+        Object.keys(_agPinnedCompletedByWs).forEach(function (wsK) {
+          const wsEntry = _agPinnedCompletedByWs[wsK];
+          if (wsEntry && wsEntry.key) _agClearedCompletedKeys.add(wsEntry.key);
+          delete _agPinnedCompletedByWs[wsK];
+        });
       }
       if (_agLastProgressPayload && Array.isArray(_agLastProgressPayload.activeChats)) {
         _agLastProgressPayload.activeChats.forEach(function (c) {
@@ -39825,12 +39967,13 @@
       _agHasLiveTasks = chats.length > 0;
 
       const rawChatByCid = Object.create(null);
+      const archiveWsFilter = { pinnedWsKey: pinnedWsKey, autoOpenWsKeys: autoOpenWsKeys };
       rawChats.forEach(function (c) {
         if (!c || !c.conversationId) return;
         rawChatByCid[c.conversationId] = c;
         _agLastTrackedChatsByCid[c.conversationId] = c;
         if (c.status === 'completed' || Number(c.percent || 0) >= 100) {
-          agArchiveCompletedChat(c);
+          agArchiveCompletedChat(c, archiveWsFilter);
         }
       });
       Object.keys(_agLastTrackedChatsByCid).forEach(function (prevCid) {
@@ -39838,7 +39981,7 @@
           const prevChat = _agLastTrackedChatsByCid[prevCid];
           delete _agLastTrackedChatsByCid[prevCid];
           if (prevChat && prevChat.status !== 'idle') {
-            agArchiveCompletedChat({ ...prevChat, status: prevChat.status === 'error' ? 'error' : 'completed', percent: 100 });
+            agArchiveCompletedChat({ ...prevChat, status: prevChat.status === 'error' ? 'error' : 'completed', percent: 100 }, archiveWsFilter);
           }
         }
       });
@@ -39894,9 +40037,22 @@
           : L('Прогресс задачи', 'Task Progress');
       }
 
-      const pinnedCompletedVisible = (_agPinnedCompletedTask && agDoesTaskMatchWorkspaceFilter(_agPinnedCompletedTask, pinnedWsKey, autoOpenWsKeys))
+      let pinnedCompletedVisible = (_agPinnedCompletedTask && agDoesTaskMatchWorkspaceFilter(_agPinnedCompletedTask, pinnedWsKey, autoOpenWsKeys))
         ? _agPinnedCompletedTask
         : null;
+      if (!pinnedCompletedVisible && typeof _agPinnedCompletedByWs === 'object' && _agPinnedCompletedByWs) {
+        let bestWsPinned = null;
+        Object.keys(_agPinnedCompletedByWs).forEach(function (wsK) {
+          const cand = _agPinnedCompletedByWs[wsK];
+          if (!cand || !agDoesTaskMatchWorkspaceFilter(cand, pinnedWsKey, autoOpenWsKeys)) return;
+          if (!bestWsPinned || Number(cand.finishedAt || 0) > Number(bestWsPinned.finishedAt || 0)) {
+            bestWsPinned = cand;
+          }
+        });
+        if (bestWsPinned) {
+          pinnedCompletedVisible = bestWsPinned;
+        }
+      }
       const hasLiveNonCompleted = chats.some(function (c) {
         return c && c.status !== 'completed' && c.status !== 'idle';
       });
@@ -41266,6 +41422,13 @@
       return;
     }
 
+    function syncSmartComposerScrollOnly() {
+      const inputEl = document.getElementById('smartComposerInput');
+      const mirrorEl = document.getElementById('composerMirror');
+      if (!inputEl || !mirrorEl) return;
+      mirrorEl.scrollTop = inputEl.scrollTop;
+    }
+
     function syncSmartComposerSizeAndScroll() {
       const inputEl = document.getElementById('smartComposerInput');
       const mirrorEl = document.getElementById('composerMirror');
@@ -41375,6 +41538,8 @@
     }
 
     function dismissSmartComposerGhost() {
+      _smartReqSeq += 1;
+      cancelSmartComposerPendingRequests();
       _smartGhostText = '';
       _smartGhostSource = '';
       renderSmartComposerMirror();
@@ -42224,6 +42389,7 @@
     let _composerAtAbortCtrl = null;
     let _composerAtItems = [];
     let _composerAtActiveIdx = -1;
+    let _composerAtQueryToken = '';
     let _composerAttachedImageB64 = '';
     let _composerVoiceRec = null;
 
@@ -42237,8 +42403,11 @@
         try { _composerAtAbortCtrl.abort(); } catch {}
         _composerAtAbortCtrl = null;
       }
-      if (closeMenu && typeof renderComposerAtMenu === 'function') {
-        renderComposerAtMenu([]);
+      if (closeMenu) {
+        _composerAtQueryToken = '';
+        if (typeof renderComposerAtMenu === 'function') {
+          renderComposerAtMenu([]);
+        }
       }
     }
 
@@ -42311,6 +42480,7 @@
         return;
       }
       const queryToken = m[1];
+      _composerAtQueryToken = queryToken;
       cancelComposerAtSuggest(false);
       const atSeq = typeof _composerAtSeq === 'number' ? _composerAtSeq : 0;
       const wsEpoch = typeof getPanelWorkspaceEpoch === 'function' ? getPanelWorkspaceEpoch() : 0;
@@ -42350,6 +42520,20 @@
           }
         }
       }, 65);
+    }
+
+    function syncComposerAtMenuForCaret() {
+      const inputEl = document.getElementById('smartComposerInput');
+      if (!inputEl) return;
+      const val = inputEl.value || '';
+      const caret = Number.isInteger(inputEl.selectionStart) ? inputEl.selectionStart : val.length;
+      const beforeCaret = val.slice(0, caret);
+      const m = /(?:^|\s)(@[A-Za-z0-9_:./-]*)$/.exec(beforeCaret);
+      if (!m || (_composerAtQueryToken && m[1] !== _composerAtQueryToken)) {
+        if ((typeof isComposerAtMenuOpen === 'function' && isComposerAtMenuOpen()) || _composerAtTimer || _composerAtAbortCtrl) {
+          cancelComposerAtSuggest(true);
+        }
+      }
     }
 
     function selectComposerAtItem(token) {
@@ -42720,8 +42904,14 @@
       const inputEl = document.getElementById('smartComposerInput');
       if (!inputEl) return;
       _smartComposerBound = true;
-      inputEl.addEventListener('scroll', syncSmartComposerSizeAndScroll, { passive: true });
-      inputEl.addEventListener('click', renderSmartComposerMirror);
+      inputEl.addEventListener('scroll', syncSmartComposerScrollOnly, { passive: true });
+      inputEl.addEventListener('click', function () {
+        renderSmartComposerMirror();
+        if (typeof syncComposerAtMenuForCaret === 'function') syncComposerAtMenuForCaret();
+      });
+      inputEl.addEventListener('blur', function () {
+        if (typeof cancelComposerAtSuggest === 'function') cancelComposerAtSuggest(true);
+      });
       inputEl.addEventListener('paste', function (ev) {
         const items = ev.clipboardData && ev.clipboardData.items;
         if (!items) return;
@@ -42747,8 +42937,16 @@
         }
       });
       inputEl.addEventListener('keyup', function (ev) {
-        if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight' || ev.key === 'Home' || ev.key === 'End') {
+        if (
+          ev.key === 'ArrowLeft' ||
+          ev.key === 'ArrowRight' ||
+          ev.key === 'Home' ||
+          ev.key === 'End' ||
+          ev.key === 'PageUp' ||
+          ev.key === 'PageDown'
+        ) {
           renderSmartComposerMirror();
+          if (typeof syncComposerAtMenuForCaret === 'function') syncComposerAtMenuForCaret();
         }
       });
       const atMenuBox = document.getElementById('composerAtMenu');
@@ -42763,30 +42961,37 @@
         const len = inputEl.value.length;
         const caretAtEnd = inputEl.selectionStart === len && inputEl.selectionEnd === len;
         if (typeof isComposerAtMenuOpen === 'function' && isComposerAtMenuOpen()) {
-          if (ev.key === 'Escape') {
-            ev.preventDefault();
+          const atCaret = Number.isInteger(inputEl.selectionStart) ? inputEl.selectionStart : len;
+          const atBeforeCaret = (inputEl.value || '').slice(0, atCaret);
+          const hasAtAtCaret = /(?:^|\s)(@[A-Za-z0-9_:./-]*)$/.test(atBeforeCaret);
+          if (!hasAtAtCaret) {
             cancelComposerAtSuggest(true);
-            return;
-          }
-          if (ev.key === 'ArrowDown') {
-            ev.preventDefault();
-            moveComposerAtSelection(1);
-            return;
-          }
-          if (ev.key === 'ArrowUp') {
-            ev.preventDefault();
-            moveComposerAtSelection(-1);
-            return;
-          }
-          if ((ev.key === 'Enter' || ev.key === 'Tab') && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.isComposing) {
-            ev.preventDefault();
-            const chosen = _composerAtItems[_composerAtActiveIdx >= 0 ? _composerAtActiveIdx : 0];
-            if (chosen && chosen.token) {
-              selectComposerAtItem(chosen.token);
-            } else {
+          } else {
+            if (ev.key === 'Escape') {
+              ev.preventDefault();
               cancelComposerAtSuggest(true);
+              return;
             }
-            return;
+            if (ev.key === 'ArrowDown') {
+              ev.preventDefault();
+              moveComposerAtSelection(1);
+              return;
+            }
+            if (ev.key === 'ArrowUp') {
+              ev.preventDefault();
+              moveComposerAtSelection(-1);
+              return;
+            }
+            if ((ev.key === 'Enter' || ev.key === 'Tab') && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.isComposing) {
+              ev.preventDefault();
+              const chosen = _composerAtItems[_composerAtActiveIdx >= 0 ? _composerAtActiveIdx : 0];
+              if (chosen && chosen.token) {
+                selectComposerAtItem(chosen.token);
+              } else {
+                cancelComposerAtSuggest(true);
+              }
+              return;
+            }
           }
         }
         if (ev.key === 'Escape') {

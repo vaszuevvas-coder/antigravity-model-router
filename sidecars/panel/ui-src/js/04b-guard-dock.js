@@ -871,7 +871,19 @@
           if (lastPayloadCache) lastPayloadCache.guardPulse = data.guardPulse;
           _lastGuardPulse = data.guardPulse;
           if (targetScope !== 'all' && GUARD_TABS.indexOf(targetScope) >= 0) {
-            _gdActiveTab.full = targetScope;
+            const doctorBtn = (typeof document !== 'undefined' && document.getElementById)
+              ? document.getElementById('smartBannerDoctorBtn')
+              : null;
+            const doctorBox = (typeof document !== 'undefined' && document.getElementById)
+              ? document.getElementById('setupDoctorBox')
+              : null;
+            const doctorOpen = Boolean(
+              (doctorBtn && doctorBtn.classList && doctorBtn.classList.contains('is-active')) ||
+              (doctorBox && doctorBox.style && doctorBox.style.display && doctorBox.style.display !== 'none')
+            );
+            if (!doctorOpen) {
+              _gdActiveTab.full = targetScope;
+            }
           }
           renderGuardDock(data.guardPulse);
         }
@@ -974,17 +986,21 @@
 
     async function promoteInstinctFromDock(instinctId) {
       if (!instinctId) return;
+      const epoch = typeof _gdResetEpoch === 'number' ? _gdResetEpoch : 0;
       if (typeof promoteInstinct === 'function') {
         await promoteInstinct(instinctId);
       }
+      if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
       await refreshGuardPulseSilent(true);
     }
 
     async function deleteInstinctFromDock(instinctId) {
       if (!instinctId) return;
+      const epoch = typeof _gdResetEpoch === 'number' ? _gdResetEpoch : 0;
       if (typeof deleteInstinct === 'function') {
         await deleteInstinct(instinctId);
       }
+      if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
       await refreshGuardPulseSilent(true);
     }
 
@@ -1085,7 +1101,9 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ fixAction: act }),
           });
+          if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
           const data = res ? await res.json().catch(function () { return null; }) : null;
+          if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
           if (!res || !res.ok || !data || data.ok === false) {
             const statusSuffix = res && res.status ? (' (HTTP ' + res.status + ')') : '';
             throw new Error((data && data.error) || (L('Не удалось применить исправление Health-Doctor', 'Health-Doctor fix failed') + statusSuffix));
@@ -1100,8 +1118,9 @@
             hasFailures: Boolean(failedEntry),
           };
           if (typeof flashStatus === 'function') {
-            const firstMsg = (failedEntry || logList[0])
-              ? gdFormatDoctorDetail(L((failedEntry || logList[0]).messageRu || (failedEntry || logList[0]).messageEn || '', (failedEntry || logList[0]).messageEn || (failedEntry || logList[0]).messageRu || ''))
+            const firstEntry = failedEntry || logList.find(function (entry) { return Boolean(entry && typeof entry === 'object'); }) || null;
+            const firstMsg = firstEntry
+              ? gdFormatDoctorDetail(L(firstEntry.messageRu || firstEntry.messageEn || '', firstEntry.messageEn || firstEntry.messageRu || ''))
               : '';
             flashStatus(
               firstMsg
@@ -1112,6 +1131,7 @@
           }
         }
       } catch (err) {
+        if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
         console.error(err);
         const errMsg = gdFormatDoctorDetail((err && err.message) || L('Ошибка исправления Health-Doctor', 'Health-Doctor fix error'));
         outcome = { ok: false, error: errMsg, applied: 0, log: [] };
@@ -1126,23 +1146,39 @@
 
       if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
 
-      if (outcome && outcome.busy) {
+      if (outcome && (outcome.busy || outcome.stale)) {
         _gdDoctorFixStatus = null;
         if (_gdActiveTab.full === 'env') renderGuardDrawer('full');
         return;
       }
 
       const logList = (outcome && Array.isArray(outcome.log)) ? outcome.log : [];
-      const formattedLines = logList.map(function (entry) {
-        const rawTxt = L(entry.messageRu || entry.messageEn || entry.action || '', entry.messageEn || entry.messageRu || entry.action || '');
+      const validLogEntries = logList.filter(function (entry) {
+        return Boolean(entry && typeof entry === 'object');
+      });
+      const formatLogEntry = function (entry) {
+        const rawTxt = L(
+          entry.messageRu || entry.messageEn || entry.action || '',
+          entry.messageEn || entry.messageRu || entry.action || ''
+        );
         const txt = gdFormatDoctorDetail(rawTxt);
-        return (entry && entry.ok === false ? '✕ ' : '✓ ') + txt;
-      }).filter(Boolean);
+        if (!txt) return '';
+        return (entry.ok === false ? '✕ ' : '✓ ') + txt;
+      };
       const appliedCount = Number((outcome && outcome.applied) || 0);
       const hasFailures = Boolean(
         (outcome && outcome.hasFailures) ||
-        logList.some(function (entry) { return entry && entry.ok === false; })
+        validLogEntries.some(function (entry) { return entry.ok === false; })
       );
+      const failedLines = validLogEntries
+        .filter(function (entry) { return entry.ok === false; })
+        .map(formatLogEntry)
+        .filter(Boolean);
+      const okLines = validLogEntries
+        .filter(function (entry) { return entry.ok !== false; })
+        .map(formatLogEntry)
+        .filter(Boolean);
+      const formattedLines = hasFailures ? failedLines.concat(okLines) : okLines.concat(failedLines);
 
       let nextKind = 'ok';
       let nextText = '';
@@ -1152,8 +1188,13 @@
         nextText = '✕ ' + gdFormatDoctorDetail((outcome && outcome.error) || L('Не удалось применить исправление Health-Doctor', 'Health-Doctor fix failed'));
       } else if (hasFailures) {
         nextKind = appliedCount > 0 ? 'warn' : 'err';
-        nextText = formattedLines[0] || L('✕ Часть исправлений Health-Doctor не выполнена', '✕ Some Health-Doctor fixes failed');
-        nextDetails = formattedLines.slice(1, 4);
+        if (failedLines.length > 0) {
+          nextText = failedLines[0];
+          nextDetails = failedLines.slice(1).concat(okLines).slice(0, 3);
+        } else {
+          nextText = L('✕ Часть исправлений Health-Doctor не выполнена', '✕ Some Health-Doctor fixes failed');
+          nextDetails = okLines.slice(0, 3);
+        }
       } else if (formattedLines.length === 1) {
         nextKind = appliedCount > 0 ? 'ok' : 'info';
         nextText = formattedLines[0];
@@ -1186,30 +1227,38 @@
     }
 
     async function clearPitfallsFromDock() {
+      const epoch = typeof _gdResetEpoch === 'number' ? _gdResetEpoch : 0;
       if (typeof clearPitfalls === 'function') {
         await clearPitfalls();
       }
+      if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
       await refreshGuardPulseSilent(true);
     }
 
     async function resetFragilityFromDock() {
+      const epoch = typeof _gdResetEpoch === 'number' ? _gdResetEpoch : 0;
       if (typeof resetWorkspaceFragility === 'function') {
         await resetWorkspaceFragility();
       }
+      if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
       await refreshGuardPulseSilent(true);
     }
 
     async function resetCircuitFromDock() {
+      const epoch = typeof _gdResetEpoch === 'number' ? _gdResetEpoch : 0;
       if (typeof resetCircuitBreaker === 'function') {
         await resetCircuitBreaker();
       }
+      if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
       await refreshGuardPulseSilent(true);
     }
 
     async function initGatesFromDock() {
+      const epoch = typeof _gdResetEpoch === 'number' ? _gdResetEpoch : 0;
       if (typeof initGatesMd === 'function') {
         await initGatesMd();
       }
+      if (typeof _gdResetEpoch === 'number' && epoch !== _gdResetEpoch) return;
       await refreshGuardPulseSilent(true);
     }
 
