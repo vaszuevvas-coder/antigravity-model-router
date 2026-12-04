@@ -8,7 +8,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ensureTunnelCacheDir, resolveTunnelCacheDir } from './cache-dir.mjs';
@@ -17,6 +17,7 @@ import { atomicWriteJsonSync, safeReadJsonSync, sleepSync, updateJsonAtomicSync,
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = join(__dirname, '..');
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const WIN_RESERVED_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 const MAX_WORKSPACES = 32;
 
 export const MAX_OPENSPEC_BYTES = 50 * 1024; // Strict 50 KB OpenSpec cap
@@ -42,8 +43,21 @@ function sanitizeSpecSlug(raw = '') {
     .replace(/-+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 64);
-  if (!clean || UNSAFE_KEYS.has(clean)) return '';
+  if (!clean || UNSAFE_KEYS.has(clean) || WIN_RESERVED_DEVICE_RE.test(clean)) return '';
   return clean;
+}
+
+function normalizeNowMs(rawNowMs) {
+  const parsed = (typeof rawNowMs === 'number' || (typeof rawNowMs === 'string' && rawNowMs.trim() !== ''))
+    ? Number(rawNowMs)
+    : NaN;
+  return Number.isFinite(parsed) && Math.abs(parsed) <= 8.64e15 ? parsed : Date.now();
+}
+
+function toFiniteTs(val) {
+  if (val === null || val === undefined || val === '') return 0;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : 0;
 }
 
 // ============================================================================
@@ -65,6 +79,7 @@ export function saveReusableBlock(opts = {}) {
   if (!slug || !cmd || cmd.length > 4000) {
     return { ok: false, error: 'invalid_block_name_or_command' };
   }
+  const safeNowMs = normalizeNowMs(nowMs);
   const wsHash = normWsHash(workspaceRoot);
   const cleanTags = Array.isArray(tags)
     ? tags.map((t) => String(t || '').trim().toLowerCase()).filter(Boolean).slice(0, 8)
@@ -77,17 +92,22 @@ export function saveReusableBlock(opts = {}) {
       const workspaces = doc?.workspaces && typeof doc.workspaces === 'object' ? { ...doc.workspaces } : {};
       const bucket = workspaces[wsHash] && typeof workspaces[wsHash] === 'object' ? { ...workspaces[wsHash] } : {};
       const prev = Object.hasOwn(bucket, slug) ? bucket[slug] : null;
+      const prevRuns = Number(prev?.runs);
       saved = {
         name: slug,
         description: String(description || '').trim().slice(0, 200),
         command: cmd,
         tags: cleanTags,
-        runs: Number(prev?.runs || 0),
-        updatedAt: nowMs,
+        runs: Number.isFinite(prevRuns) && prevRuns >= 0 ? prevRuns : 0,
+        updatedAt: safeNowMs,
       };
       bucket[slug] = saved;
       const entries = Object.entries(bucket)
-        .sort((a, b) => Number(b[1]?.updatedAt || 0) - Number(a[1]?.updatedAt || 0))
+        .sort((a, b) => {
+          if (a[0] === slug) return -1;
+          if (b[0] === slug) return 1;
+          return toFiniteTs(b[1]?.updatedAt) - toFiniteTs(a[1]?.updatedAt);
+        })
         .slice(0, 40);
       workspaces[wsHash] = Object.fromEntries(entries);
       const wsEntries = Object.entries(workspaces);
@@ -96,8 +116,8 @@ export function saveReusableBlock(opts = {}) {
           if (!b || typeof b !== 'object') return 0;
           let maxTs = 0;
           for (const item of Object.values(b)) {
-            const ts = Number(item?.updatedAt || 0);
-            if (Number.isFinite(ts) && ts > maxTs) maxTs = ts;
+            const ts = toFiniteTs(item?.updatedAt);
+            if (ts > maxTs) maxTs = ts;
           }
           return maxTs;
         };
@@ -127,7 +147,7 @@ export function listReusableBlocks(opts = {}) {
   if (!bucket || typeof bucket !== 'object') return [];
   const q = String(query || '').trim().toLowerCase();
   const all = Object.values(bucket).filter((b) => b && b.name && b.command);
-  if (!q) return all.sort((a, b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0));
+  if (!q) return all.sort((a, b) => toFiniteTs(b.updatedAt) - toFiniteTs(a.updatedAt));
   const rawTokens = q.split(/\s+/).filter(Boolean);
   const longTokens = rawTokens.filter((t) => t.length >= 2);
   const tokens = longTokens.length > 0 ? longTokens : rawTokens;
@@ -137,7 +157,7 @@ export function listReusableBlocks(opts = {}) {
       const hay = `${b.name} ${b.description || ''} ${tagsStr} ${b.command}`.toLowerCase();
       return tokens.some((t) => hay.includes(t));
     })
-    .sort((a, b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0));
+    .sort((a, b) => toFiniteTs(b.updatedAt) - toFiniteTs(a.updatedAt));
 }
 
 // ============================================================================
@@ -180,13 +200,13 @@ export function upsertOpenSpecDelta(opts = {}) {
     };
   }
 
-  const rawNow = Number(nowMs);
-  const safeNowMs = Number.isFinite(rawNow) && Math.abs(rawNow) <= 8.64e15 ? rawNow : Date.now();
-  const dir = resolveSpecsDir(workspaceRoot, cacheDir, { create: true });
-  const metaPath = join(dir, `${slug}.meta.json`);
-  const mdPath = join(dir, `${slug}.md`);
+  const safeNowMs = normalizeNowMs(nowMs);
   let savedMeta = null;
+  let mdPath = '';
   try {
+    const dir = resolveSpecsDir(workspaceRoot, cacheDir, { create: true });
+    const metaPath = join(dir, `${slug}.meta.json`);
+    mdPath = join(dir, `${slug}.md`);
     withFileLockSync(metaPath, () => {
       const existingMeta = existsSync(metaPath)
         ? safeReadJsonSync(metaPath, () => null, { selfHeal: false })
@@ -199,8 +219,31 @@ export function upsertOpenSpecDelta(opts = {}) {
         updatedAt: new Date(safeNowMs).toISOString(),
         updatedAtMs: safeNowMs,
       };
+      let hadPrevMd = false;
+      let prevMdBuf = null;
+      try {
+        prevMdBuf = readFileSync(mdPath);
+        hadPrevMd = true;
+      } catch (readErr) {
+        if (readErr?.code !== 'ENOENT') throw readErr;
+      }
       atomicWriteJsonSync(mdPath, filePayload, { raw: true });
-      atomicWriteJsonSync(metaPath, savedMeta);
+      try {
+        atomicWriteJsonSync(metaPath, savedMeta);
+      } catch (metaErr) {
+        try {
+          if (hadPrevMd) {
+            try {
+              atomicWriteJsonSync(mdPath, prevMdBuf.toString('utf8'), { raw: true });
+            } catch {
+              writeFileSync(mdPath, prevMdBuf);
+            }
+          } else {
+            rmSync(mdPath, { force: true });
+          }
+        } catch {}
+        throw metaErr;
+      }
     });
   } catch (err) {
     return { ok: false, error: `spec_write_error: ${err?.message || 'unknown'}` };

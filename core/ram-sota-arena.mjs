@@ -43,6 +43,7 @@ export class SharedRamArena {
     /** @type {Map<string, { sab: SharedArrayBuffer|ArrayBuffer, isShared: boolean, slabIndex: number, byteOffset: number, byteLength: number }>} */
     this.files = new Map();
     this.reclaimedBytes = 0;
+    this._emptyBuffer = this._allocBuffer(0);
   }
 
   _allocBuffer(byteLength) {
@@ -62,7 +63,7 @@ export class SharedRamArena {
   _compactSlab(slabIndex) {
     const slab = this.slabs[slabIndex];
     if (!slab || slab.dedicated) return;
-    if (slab.files.size === 0 || slab.usedBytes === 0) {
+    if (slab.files.size === 0) {
       this.slabs[slabIndex] = null;
       return;
     }
@@ -112,6 +113,18 @@ export class SharedRamArena {
           this._compactSlab(prevSlabIdx);
         }
       }
+    }
+
+    if (byteLength === 0) {
+      const descriptor = {
+        sab: this._emptyBuffer,
+        isShared: HAS_SHARED_ARRAY_BUFFER,
+        slabIndex: -1,
+        byteOffset: 0,
+        byteLength: 0,
+      };
+      this.files.set(key, descriptor);
+      return descriptor;
     }
 
     if (byteLength > this.slabSizeBytes) {
@@ -194,12 +207,13 @@ export class SharedRamArena {
     if (!desc) return false;
 
     this.files.delete(key);
+    if (desc.slabIndex < 0) return true;
     const slab = this.slabs[desc.slabIndex];
     if (slab) {
       slab.files.delete(key);
       slab.usedBytes = Math.max(0, slab.usedBytes - desc.byteLength);
       this.reclaimedBytes += desc.byteLength;
-      if (slab.files.size === 0 || slab.usedBytes === 0) {
+      if (slab.files.size === 0) {
         this.slabs[desc.slabIndex] = null;
       } else if (!slab.dedicated && slab.cursor > 0) {
         const fragRatio = (slab.cursor - slab.usedBytes) / slab.cursor;
@@ -525,16 +539,17 @@ export class ObservationWindowMemoizer {
   _pathMatchesTarget(normCandidate, normRel) {
     if (!normCandidate || !normRel) return false;
     if (normCandidate === normRel) return true;
-    if (normCandidate.endsWith(`/${normRel}`)) return true;
+    const isRelRelative = !normRel.startsWith('/') && !/^[a-zA-Z]:\//.test(normRel);
+    if (isRelRelative && normCandidate.endsWith(`/${normRel}`)) return true;
     if (normCandidate.startsWith(`${normRel}:`) || normCandidate.startsWith(`${normRel}#`)) return true;
     const colonStart = /^[a-zA-Z]:\//.test(normCandidate) ? 3 : 0;
     const colonIdx = normCandidate.indexOf(':', colonStart);
     const hashIdx = normCandidate.indexOf('#');
     const cutIdx = colonIdx !== -1 && hashIdx !== -1 ? Math.min(colonIdx, hashIdx) : Math.max(colonIdx, hashIdx);
-    if (cutIdx > 0) {
-      const baseTarget = normCandidate.slice(0, cutIdx);
-      if (baseTarget === normRel || baseTarget.endsWith(`/${normRel}`)) return true;
-    }
+    const baseTarget = cutIdx > 0 ? normCandidate.slice(0, cutIdx) : normCandidate;
+    if (baseTarget === normRel || (isRelRelative && baseTarget.endsWith(`/${normRel}`))) return true;
+    const isBaseRelative = baseTarget.length > 0 && !baseTarget.startsWith('/') && !/^[a-zA-Z]:\//.test(baseTarget);
+    if (isBaseRelative && normRel.endsWith(`/${baseTarget}`)) return true;
     return false;
   }
 
@@ -760,9 +775,26 @@ export class EpisodicRepairIndex {
   recallFacts({ convoId = 'default', wsPath = '', query = '', topK = 3 } = {}) {
     const key = this._bucketKey(convoId, wsPath);
     const exactBucket = this.buckets.get(key) || [];
-    const genericKey = wsPath ? this._bucketKey(convoId, '') : '';
-    const genericBucket = genericKey ? (this.buckets.get(genericKey) || []) : [];
-    const bucket = exactBucket.length > 0 ? [...exactBucket, ...genericBucket] : genericBucket;
+    const genericKey = this._bucketKey(convoId, '');
+    const genericBucket = genericKey !== key ? (this.buckets.get(genericKey) || []) : [];
+    const bucket = [];
+    const seenTexts = new Set();
+    for (const item of exactBucket) {
+      if (!item) continue;
+      if (item.text !== undefined) {
+        if (seenTexts.has(item.text)) continue;
+        seenTexts.add(item.text);
+      }
+      bucket.push(item);
+    }
+    for (const item of genericBucket) {
+      if (!item) continue;
+      if (item.text !== undefined) {
+        if (seenTexts.has(item.text)) continue;
+        seenTexts.add(item.text);
+      }
+      bucket.push(item);
+    }
     const cleanQuery = String(query || '').trim();
     if (bucket.length === 0 || !cleanQuery) {
       return { recalled: [], formattedHint: '' };
@@ -865,7 +897,7 @@ export function orderSlicesPrefixStable(slices = [], { pinnedFiles = [] } = {}) 
   }
 
   const pinnedSet = new Set(
-    (Array.isArray(pinnedFiles) ? pinnedFiles : []).map((f) => toPosixPath(f).replace(/^\.\//, ''))
+    (Array.isArray(pinnedFiles) ? pinnedFiles : []).map((f) => normalizeArenaPath(f)).filter(Boolean)
   );
 
   const stableBase = [];
@@ -873,9 +905,11 @@ export function orderSlicesPrefixStable(slices = [], { pinnedFiles = [] } = {}) 
 
   for (const slice of slices) {
     if (!slice || typeof slice !== 'object') continue;
-    const posixFile = toPosixPath(slice.file || slice.relPath || '').replace(/^\.\//, '');
+    const rawFile = slice.file || slice.relPath || '';
+    const posixFile = toPosixPath(rawFile).trim().replace(/^\.\//, '');
+    const normFile = normalizeArenaPath(rawFile);
     const isStable =
-      pinnedSet.has(posixFile) ||
+      pinnedSet.has(normFile) ||
       slice.pinned === true ||
       slice.isContract === true ||
       slice.stable === true ||
@@ -889,7 +923,7 @@ export function orderSlicesPrefixStable(slices = [], { pinnedFiles = [] } = {}) 
   }
 
   stableBase.sort(
-    (a, b) => a.posixFile.localeCompare(b.posixFile) || a.startLine - b.startLine
+    (a, b) => (a.posixFile < b.posixFile ? -1 : (a.posixFile > b.posixFile ? 1 : 0)) || a.startLine - b.startLine
   );
 
   return [...stableBase.map((entry) => entry.slice), ...volatileTail];
