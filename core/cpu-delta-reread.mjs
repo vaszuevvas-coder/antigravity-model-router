@@ -23,6 +23,9 @@ const MAX_SNAPSHOT_BYTES = 384 * 1024; // 384 KB
 const SNAPSHOT_LRU_CAP = 40;
 const SNAPSHOT_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 const MAX_MYERS_D = 800;
+const AST_DELTA_EXTS = new Set([
+  '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.mts', '.cts', '.py', '.go', '.rs',
+]);
 
 function ensureSnapshotDir() {
   const dir = getSnapshotDir();
@@ -35,13 +38,19 @@ function defaultSnapshotIndex() {
   return { version: 1, entries: [] };
 }
 
+function applyPlatformPathCase(p = '') {
+  return process.platform === 'win32' ? p.toLowerCase() : p;
+}
+
 function normalizePathSafe(filePath = '') {
   if (!filePath || typeof filePath !== 'string') return '';
+  let resolved = filePath;
   try {
-    return resolve(filePath).toLowerCase();
+    resolved = resolve(filePath);
   } catch {
-    return filePath.toLowerCase();
+    resolved = filePath;
   }
+  return applyPlatformPathCase(resolved);
 }
 
 function sanitizeSha1(sha1 = '') {
@@ -66,8 +75,12 @@ function removeOrphanBlobs(activeEntries = []) {
       if (!keepFiles.has(f) && (f.endsWith('.zlib') || f.endsWith('.tmp'))) {
         try {
           const full = join(dir, f);
-          const st = statSync(full);
-          if (Date.now() - st.mtimeMs < 5000) continue;
+          // Only apply the 5s grace window to in-flight .tmp files; unreferenced .zlib blobs
+          // are deleted immediately because callers already hold the index file lock.
+          if (f.endsWith('.tmp')) {
+            const st = statSync(full);
+            if (Date.now() - st.mtimeMs < 5000) continue;
+          }
           rmSync(full, { force: true });
         } catch {}
       }
@@ -96,7 +109,7 @@ export function saveReadSnapshot(params = {}, positionalText = undefined, positi
   const lines = text.split('\n').length;
   if (lines < MIN_SNAPSHOT_LINES) return false;
 
-  const normPath = opts.normPath ? String(opts.normPath).toLowerCase() : normalizePathSafe(opts.filePath || '');
+  const normPath = opts.normPath ? applyPlatformPathCase(String(opts.normPath)) : normalizePathSafe(opts.filePath || '');
   const convoKey = String(opts.convoKey || opts.conversationId || 'default');
 
   try {
@@ -202,7 +215,7 @@ export function loadReadSnapshot(sha1OrOpts = '') {
   const sha1 = sanitizeSha1(opts.sha1);
   if (!sha1) return null;
   const reqNormPath = opts.normPath
-    ? String(opts.normPath).toLowerCase()
+    ? applyPlatformPathCase(String(opts.normPath))
     : normalizePathSafe(opts.filePath || '');
   const reqConvoKey = String(opts.convoKey || opts.conversationId || '');
 
@@ -219,31 +232,52 @@ export function loadReadSnapshot(sha1OrOpts = '') {
     (!reqNormPath || e.normPath === reqNormPath) &&
     (!reqConvoKey || e.convoKey === reqConvoKey)
   );
-  const matching = entries.find(matchesEntry);
-  if (!matching || (now - (matching.ts || 0) > SNAPSHOT_TTL_MS)) {
+  const isFresh = (e, refNow) => (refNow - (e?.ts || 0)) <= SNAPSHOT_TTL_MS;
+  const matching = entries.find((e) => matchesEntry(e) && isFresh(e, now));
+  if (!matching) {
     return null;
   }
 
+  let rawBuf;
   try {
-    const raw = inflateSync(readFileSync(blobFile)).toString('utf8');
-    // Touch LRU timestamp if tracked in index
-    if (matching) {
-      try {
-        updateJsonAtomicSync(indexFile, defaultSnapshotIndex, (state) => {
-          const list = Array.isArray(state?.entries) ? state.entries : [];
-          for (const e of list) {
-            if (matchesEntry(e)) {
-              e.ts = Date.now();
-            }
-          }
-          return { version: 1, entries: list };
-        });
-      } catch {}
-    }
-    return raw;
+    rawBuf = readFileSync(blobFile);
   } catch {
     return null;
   }
+
+  let raw;
+  try {
+    raw = inflateSync(rawBuf).toString('utf8');
+  } catch {
+    // Self-heal corrupt .zlib blob under lock so subsequent saveReadSnapshot calls can recreate it
+    try {
+      withFileLockSync(indexFile, () => {
+        if (existsSync(blobFile)) {
+          try {
+            inflateSync(readFileSync(blobFile));
+          } catch {
+            rmSync(blobFile, { force: true });
+          }
+        }
+      });
+    } catch {}
+    return null;
+  }
+
+  // Touch LRU timestamp only for non-expired matching entries
+  try {
+    updateJsonAtomicSync(indexFile, defaultSnapshotIndex, (state) => {
+      const touchNow = Date.now();
+      const list = Array.isArray(state?.entries) ? state.entries : [];
+      for (const e of list) {
+        if (matchesEntry(e) && isFresh(e, touchNow)) {
+          e.ts = touchNow;
+        }
+      }
+      return { version: 1, entries: list };
+    });
+  } catch {}
+  return raw;
 }
 
 /**
@@ -255,7 +289,7 @@ export function clearReadSnapshots(filter = {}) {
   if (!existsSync(snapshotDir)) return;
   const indexFile = getSnapshotIndexFile();
   const targetNorm = filter?.normPath
-    ? String(filter.normPath).toLowerCase()
+    ? applyPlatformPathCase(String(filter.normPath))
     : normalizePathSafe(filter?.filePath || '');
   const rawConvo = filter?.convoKey || filter?.conversationId || '';
   const targetSha1 = filter?.sha1 ? sanitizeSha1(filter.sha1) : '';
@@ -264,6 +298,20 @@ export function clearReadSnapshots(filter = {}) {
     typeof filter === 'object' &&
     ('filePath' in filter || 'normPath' in filter || 'conversationId' in filter || 'convoKey' in filter || 'sha1' in filter)
   );
+  const hasNormField = Boolean(
+    filter && typeof filter === 'object' && (filter.normPath !== undefined || filter.filePath !== undefined)
+  );
+  const hasConvoField = Boolean(
+    filter && typeof filter === 'object' && (filter.convoKey !== undefined || filter.conversationId !== undefined)
+  );
+  const hasSha1Field = Boolean(
+    filter && typeof filter === 'object' && filter.sha1 !== undefined
+  );
+
+  // Reject invalid explicitly provided filter dimensions instead of silently widening deletion
+  if ((hasNormField && !targetNorm) || (hasConvoField && !rawConvo) || (hasSha1Field && !targetSha1)) {
+    return;
+  }
 
   if (!targetNorm && !rawConvo && !targetSha1) {
     if (hasExplicitFilter) return;
@@ -292,14 +340,15 @@ export function clearReadSnapshots(filter = {}) {
         const entries = (Array.isArray(state?.entries) ? state.entries : []).filter((e) => {
           if (!e || !e.sha1) return false;
           if (now - (e.ts || 0) > SNAPSHOT_TTL_MS) return false;
-          if (targetSha1 && e.sha1 === targetSha1) return false;
-          if (targetNorm && e.normPath === targetNorm) return false;
+          const matchesSha1 = !targetSha1 || e.sha1 === targetSha1;
+          const matchesNorm = !targetNorm || e.normPath === targetNorm;
+          let matchesConvo = true;
           if (rawConvo) {
             const k = String(e.convoKey || '');
-            if (k === rawConvo || k === baseConvo || k.startsWith(`${baseConvo}__`)) {
-              return false;
-            }
+            matchesConvo = (k === rawConvo || k === baseConvo || k.startsWith(`${baseConvo}__`));
           }
+          // Evict only when all supplied filter dimensions match (conjunctive AND)
+          if (matchesSha1 && matchesNorm && matchesConvo) return false;
           return true;
         });
         activeEntries = entries;
@@ -501,7 +550,7 @@ function formatDiffHunks(prevSlice, nextSlice, prefix, suffix, middleOps, effSta
 export function computeMyersLineDelta(
   prevText = '',
   nextText = '',
-  { startLine = 1, endLine = 999999, contextLines = 2, maxChangedRatio = 0.35, filePath = 'file.mjs' } = {}
+  { startLine = 1, endLine = 999999, contextLines = 2, maxChangedRatio = 0.35, filePath = '' } = {}
 ) {
   const t0 = performance.now();
   if (typeof prevText !== 'string' || typeof nextText !== 'string' || !prevText || !nextText) {
@@ -584,36 +633,44 @@ export function computeMyersLineDelta(
 
   let astSymbolSummary = '';
   try {
-    const ext = extname(String(filePath || 'file.mjs')).toLowerCase() || '.mjs';
-    const syms = extractFileSymbolsWithRanges(ext, nextText) || [];
-    if (syms.length >= 3) {
-      const changedLines = new Set();
-      for (const op of middleOps) {
-        if (op.type === 'add') {
-          changedLines.add(effStart + (op.newIdx ?? 0));
-        } else if (op.type === 'del') {
-          changedLines.add(effStart + (op.newIdx ?? op.oldIdx ?? 0));
-        }
-      }
-      const modifiedNames = [];
-      for (const s of syms) {
-        if (!s?.name || s.name === 'anonymous') continue;
-        const sStart = Number(s.startLine) || 1;
-        const sEnd = Number(s.endLine) || sStart;
-        let touched = false;
-        for (const ln of changedLines) {
-          if (ln >= sStart && ln <= sEnd) {
-            touched = true;
-            break;
+    const ext = typeof filePath === 'string' && filePath ? extname(filePath).toLowerCase() : '';
+    if (ext && AST_DELTA_EXTS.has(ext)) {
+      const syms = extractFileSymbolsWithRanges(ext, nextText) || [];
+      if (syms.length >= 3) {
+        const addedLinesSet = new Set();
+        const deletedLinesSet = new Set();
+        for (const op of middleOps) {
+          if (op.type === 'add') {
+            addedLinesSet.add(effStart + (op.newIdx ?? 0));
+          } else if (op.type === 'del') {
+            deletedLinesSet.add(effStart + (op.oldIdx ?? 0));
           }
         }
-        if (touched && !modifiedNames.includes(s.name)) {
-          modifiedNames.push(s.name);
+        const modifiedNames = [];
+        const markTouched = (symList, lineSet) => {
+          if (lineSet.size === 0) return;
+          for (const s of symList) {
+            if (!s?.name || s.name === 'anonymous') continue;
+            const sStart = Number(s.startLine) || 1;
+            const sEnd = Number(s.endLine) || sStart;
+            for (const ln of lineSet) {
+              if (ln >= sStart && ln <= sEnd) {
+                if (!modifiedNames.includes(s.name)) modifiedNames.push(s.name);
+                break;
+              }
+            }
+          }
+        };
+        markTouched(syms, addedLinesSet);
+        if (deletedLinesSet.size > 0) {
+          const prevSyms = extractFileSymbolsWithRanges(ext, prevText) || [];
+          markTouched(prevSyms, deletedLinesSet);
         }
-      }
-      if (modifiedNames.length > 0 && modifiedNames.length <= 3) {
-        const unchangedCount = Math.max(0, syms.length - modifiedNames.length);
-        astSymbolSummary = `[AST-Delta: ${unchangedCount} unchanged symbols | Modified: ${modifiedNames.join(', ')}]`;
+        if (modifiedNames.length > 0 && modifiedNames.length <= 3) {
+          const modifiedSet = new Set(modifiedNames);
+          const unchangedCount = syms.reduce((acc, s) => acc + (modifiedSet.has(s?.name) ? 0 : 1), 0);
+          astSymbolSummary = `[AST-Delta: ${unchangedCount} unchanged symbols | Modified: ${modifiedNames.join(', ')}]`;
+        }
       }
     }
   } catch {}

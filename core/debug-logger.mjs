@@ -106,15 +106,16 @@ export function shouldLogDebug(level = 'info', mode = 'errors') {
 }
 
 function resolveUserIdentityHints(opts = {}) {
-  let home = typeof opts.homedir === 'string' ? opts.homedir.trim() : '';
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  let home = typeof safeOpts.homedir === 'string' ? safeOpts.homedir.trim() : '';
   if (!home) {
     try { home = homedir(); } catch { home = ''; }
   }
-  let user = typeof opts.username === 'string' ? opts.username.trim() : '';
+  let user = typeof safeOpts.username === 'string' ? safeOpts.username.trim() : '';
   if (!user) {
     try { user = userInfo().username || ''; } catch { user = ''; }
   }
-  let host = typeof opts.hostname === 'string' ? opts.hostname.trim() : '';
+  let host = typeof safeOpts.hostname === 'string' ? safeOpts.hostname.trim() : '';
   if (!host) {
     try { host = hostname() || ''; } catch { host = ''; }
   }
@@ -128,21 +129,28 @@ function resolveUserIdentityHints(opts = {}) {
  */
 export function sanitizeDebugText(text = '', opts = {}) {
   if (typeof text !== 'string' || !text) return '';
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
   let out = redactSecretsInText(text);
-  const { home, user, host } = resolveUserIdentityHints(opts);
+  const { home, user, host } = resolveUserIdentityHints(safeOpts);
 
   if (home && home.length >= 3) {
     const winHome = home.replace(/\//g, '\\').replace(/\\+$/, '');
+    const winHomeEscaped = winHome.includes('\\') ? winHome.replace(/\\/g, '\\\\') : '';
     const posixHome = home.replace(/\\/g, '/').replace(/\/+$/, '');
-    for (const variant of new Set([winHome, posixHome])) {
-      if (!variant) continue;
-      const flags = process.platform === 'win32' ? 'gi' : 'g';
-      out = out.replace(new RegExp(escapeRegexLiteral(variant), flags), '<HOME>');
+    const homeVariants = Array.from(new Set([winHomeEscaped, winHome, posixHome].filter(Boolean)))
+      .sort((a, b) => b.length - a.length);
+    for (const variant of homeVariants) {
+      const isWinVariant = /^[A-Za-z]:[\\/]/.test(variant);
+      const flags = isWinVariant || process.platform === 'win32' ? 'gi' : 'g';
+      out = out.replace(
+        new RegExp(`${escapeRegexLiteral(variant)}(?=$|[\\\\/"'\`\\s,;:()\\]}>?#])`, flags),
+        '<HOME>'
+      );
     }
   }
 
-  out = out.replace(/([A-Za-z]:\\Users\\)([^\\/:*?"<>|\r\n\s]+)/gi, '$1<USER>');
-  out = out.replace(/(\/(?:Users|home)\/)([^/\r\n\s]+)/g, '$1<USER>');
+  out = out.replace(/([A-Za-z]:\\{1,2}Users\\{1,2})([^\\/:*?"'`<>|\r\n\s,;:)\]}#]+)/gi, '$1<USER>');
+  out = out.replace(/(\/(?:Users|home)\/)([^/\\"'`\r\n\s,;:)\]}>?#]+)/gi, '$1<USER>');
 
   if (user && user.length >= 3) {
     const flags = process.platform === 'win32' ? 'gi' : 'g';
@@ -159,8 +167,8 @@ export function sanitizeDebugText(text = '', opts = {}) {
     );
   }
 
-  const limit = Number.isFinite(Number(opts?.maxLen)) && Number(opts.maxLen) > 0
-    ? Math.round(Number(opts.maxLen))
+  const limit = Number.isFinite(Number(safeOpts.maxLen)) && Number(safeOpts.maxLen) > 0
+    ? Math.round(Number(safeOpts.maxLen))
     : MAX_STRING_LEN;
   if (out.length > limit) {
     return `${out.slice(0, limit)}…[truncated]`;
@@ -168,21 +176,18 @@ export function sanitizeDebugText(text = '', opts = {}) {
   return out;
 }
 
-/**
- * Recursively sanitizes structured metadata for safe persistence and export.
- * @param {any} value
- * @param {{ homedir?: string, username?: string, hostname?: string, maxArrayItems?: number, maxObjectKeys?: number }} [opts={}]
- * @param {number} [depth=0]
- */
-export function sanitizeDebugPayload(value, opts = {}, depth = 0) {
+function sanitizeDebugPayloadInner(value, safeOpts, depth, ancestors) {
   if (value === null || value === undefined) return value;
-  if (typeof value === 'string') return sanitizeDebugText(value, opts);
+  if (typeof value === 'string') return sanitizeDebugText(value, safeOpts);
   if (typeof value === 'number' || typeof value === 'boolean') return value;
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? 'Invalid Date' : value.toISOString();
+  }
   if (value instanceof Error) {
     return {
-      name: sanitizeDebugText(value.name || 'Error', opts),
-      message: sanitizeDebugText(value.message || '', opts),
-      stack: sanitizeDebugText(String(value.stack || ''), { ...opts, maxLen: 1200 }),
+      name: sanitizeDebugText(value.name || 'Error', safeOpts),
+      message: sanitizeDebugText(value.message || '', safeOpts),
+      stack: sanitizeDebugText(String(value.stack || ''), { ...safeOpts, maxLen: 1200 }),
     };
   }
   if (Buffer.isBuffer(value)) {
@@ -196,36 +201,75 @@ export function sanitizeDebugPayload(value, opts = {}, depth = 0) {
     return `[ArrayBuffer ${value.byteLength} bytes]`;
   }
   if (depth >= MAX_DEPTH) return '[max-depth]';
-  const maxArr = Number.isFinite(Number(opts?.maxArrayItems)) && Number(opts.maxArrayItems) > 0
-    ? Math.round(Number(opts.maxArrayItems))
+  const maxArr = Number.isFinite(Number(safeOpts.maxArrayItems)) && Number(safeOpts.maxArrayItems) > 0
+    ? Math.round(Number(safeOpts.maxArrayItems))
     : MAX_ARRAY_ITEMS;
-  const maxKeys = Number.isFinite(Number(opts?.maxObjectKeys)) && Number(opts.maxObjectKeys) > 0
-    ? Math.round(Number(opts.maxObjectKeys))
+  const maxKeys = Number.isFinite(Number(safeOpts.maxObjectKeys)) && Number(safeOpts.maxObjectKeys) > 0
+    ? Math.round(Number(safeOpts.maxObjectKeys))
     : MAX_OBJECT_KEYS;
-  const keyMaxLen = Number.isFinite(Number(opts?.maxLen)) && Number(opts.maxLen) > 0
-    ? Math.min(MAX_KEY_LEN, Math.round(Number(opts.maxLen)))
+  const keyMaxLen = Number.isFinite(Number(safeOpts.maxLen)) && Number(safeOpts.maxLen) > 0
+    ? Math.min(MAX_KEY_LEN, Math.round(Number(safeOpts.maxLen)))
     : MAX_KEY_LEN;
-  if (Array.isArray(value)) {
-    return value.slice(0, maxArr).map((item) => sanitizeDebugPayload(item, opts, depth + 1));
-  }
   if (typeof value === 'object') {
-    const out = {};
-    const keys = Object.keys(value).slice(0, maxKeys);
-    for (const k of keys) {
-      if (UNSAFE_OBJECT_KEYS.has(k)) continue;
-      const safeKey = sanitizeDebugText(k, { ...opts, maxLen: keyMaxLen });
-      if (UNSAFE_OBJECT_KEYS.has(safeKey)) continue;
-      const v = value[k];
-      const isSensitiveKey = SENSITIVE_KEY_RE.test(k) || SENSITIVE_KEY_RE.test(safeKey);
-      if (isSensitiveKey && !((typeof v === 'number' || typeof v === 'boolean') && SAFE_NUMERIC_COUNT_KEY_RE.test(k))) {
-        out[safeKey] = '[REDACTED]';
-        continue;
+    if (ancestors.has(value)) return '[circular]';
+    ancestors.add(value);
+    try {
+      if (Array.isArray(value)) {
+        return value.slice(0, maxArr).map((item) => sanitizeDebugPayloadInner(item, safeOpts, depth + 1, ancestors));
       }
-      out[safeKey] = sanitizeDebugPayload(v, opts, depth + 1);
+      if (value instanceof Set) {
+        const items = [];
+        for (const item of value) {
+          if (items.length >= maxArr) break;
+          items.push(sanitizeDebugPayloadInner(item, safeOpts, depth + 1, ancestors));
+        }
+        return items;
+      }
+      if (value instanceof Map) {
+        const entries = [];
+        for (const [k, v] of value.entries()) {
+          if (entries.length >= maxKeys) break;
+          const safeK = sanitizeDebugPayloadInner(k, safeOpts, depth + 1, ancestors);
+          const keyStr = typeof k === 'string' ? k : (typeof safeK === 'string' ? safeK : '');
+          const isSensitive = Boolean(keyStr && SENSITIVE_KEY_RE.test(keyStr));
+          const safeV = (isSensitive && !((typeof v === 'number' || typeof v === 'boolean') && SAFE_NUMERIC_COUNT_KEY_RE.test(keyStr)))
+            ? '[REDACTED]'
+            : sanitizeDebugPayloadInner(v, safeOpts, depth + 1, ancestors);
+          entries.push([safeK, safeV]);
+        }
+        return entries;
+      }
+      const out = {};
+      const keys = Object.keys(value).slice(0, maxKeys);
+      for (const k of keys) {
+        if (UNSAFE_OBJECT_KEYS.has(k)) continue;
+        const safeKey = sanitizeDebugText(k, { ...safeOpts, maxLen: keyMaxLen });
+        if (UNSAFE_OBJECT_KEYS.has(safeKey)) continue;
+        const v = value[k];
+        const isSensitiveKey = SENSITIVE_KEY_RE.test(k) || SENSITIVE_KEY_RE.test(safeKey);
+        if (isSensitiveKey && !((typeof v === 'number' || typeof v === 'boolean') && SAFE_NUMERIC_COUNT_KEY_RE.test(k))) {
+          out[safeKey] = '[REDACTED]';
+          continue;
+        }
+        out[safeKey] = sanitizeDebugPayloadInner(v, safeOpts, depth + 1, ancestors);
+      }
+      return out;
+    } finally {
+      ancestors.delete(value);
     }
-    return out;
   }
-  return sanitizeDebugText(String(value), opts);
+  return sanitizeDebugText(String(value), safeOpts);
+}
+
+/**
+ * Recursively sanitizes structured metadata for safe persistence and export.
+ * @param {any} value
+ * @param {{ homedir?: string, username?: string, hostname?: string, maxArrayItems?: number, maxObjectKeys?: number }} [opts={}]
+ * @param {number} [depth=0]
+ */
+export function sanitizeDebugPayload(value, opts = {}, depth = 0) {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  return sanitizeDebugPayloadInner(value, safeOpts, depth, new WeakSet());
 }
 
 function parseStrictTimestampMs(raw) {
@@ -312,10 +356,23 @@ export function appendDebugLog(entry = {}, opts = {}) {
       record.meta = sanitizeDebugPayload(safeEntry.meta, safeOpts);
     }
 
+    const doAppend = typeof safeOpts.appendFileFn === 'function' ? safeOpts.appendFileFn : appendFileSync;
     const line = `${JSON.stringify(record)}\n`;
     withFileLockSync(activePath, () => {
       rotateLogIfNeededLocked(activePath, prevPath, maxBytes);
-      appendFileSync(activePath, line, 'utf8');
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+          doAppend(activePath, line, 'utf8');
+          break;
+        } catch (err) {
+          const code = err?.code;
+          if ((code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') && attempt < 3) {
+            sleepSync(15 * (attempt + 1));
+            continue;
+          }
+          throw err;
+        }
+      }
     }, DEBUG_LOG_LOCK_OPTS);
     return true;
   } catch {

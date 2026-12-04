@@ -5,9 +5,10 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { resolveTunnelTempDir } from './cache-dir.mjs';
+import { sleepSync } from './safe-json.mjs';
 
 const BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.cache', 'dist', 'build', '.next', 'coverage', '.venv', 'venv', 'target', 'scratch']);
@@ -256,6 +257,8 @@ function copyWorkspaceSubsetToTemp(wsRoot, tempRoot, priorityRelPaths = []) {
     try {
       mkdirSync(dirname(dst), { recursive: true });
       copyFileSync(src, dst);
+      // Add owner write permission only when read-only, preserving execute bits on POSIX
+      ensureOwnerWritableSync(dst);
       copiedRelSet.add(rel);
       copiedCount += 1;
       return true;
@@ -338,12 +341,54 @@ function isRegularFileSync(filePath) {
   }
 }
 
+function resolveRealPathNative(targetPath) {
+  return typeof realpathSync.native === 'function'
+    ? realpathSync.native(targetPath)
+    : realpathSync(targetPath);
+}
+
+function ensureOwnerWritableSync(filePath) {
+  try {
+    const mode = statSync(filePath).mode & 0o777;
+    if ((mode & 0o200) === 0) {
+      chmodSync(filePath, mode | 0o600);
+    }
+  } catch {}
+}
+
+function isSafeInsideRelative(rel) {
+  return Boolean(
+    rel &&
+    rel !== '..' &&
+    !rel.startsWith('../') &&
+    !rel.startsWith('..\\') &&
+    !isAbsolute(rel)
+  );
+}
+
+function writeTempTargetWithRetry(targetPath, content) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      writeFileSync(targetPath, content, 'utf8');
+      return;
+    } catch (err) {
+      const code = err?.code;
+      if ((code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') && attempt < 3) {
+        ensureOwnerWritableSync(targetPath);
+        sleepSync(20 * (attempt + 1));
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
 function isContainedInRealRoot(realWsRoot, candidatePath) {
   if (!realWsRoot || !candidatePath) return false;
   try {
-    const realCandidate = realpathSync(candidatePath);
+    const realCandidate = resolveRealPathNative(candidatePath);
     const rel = relative(realWsRoot, realCandidate);
-    if (!rel || rel === '..' || rel.startsWith('../') || rel.startsWith('..\\') || isAbsolute(rel)) {
+    if (!isSafeInsideRelative(rel)) {
       return false;
     }
     return true;
@@ -356,21 +401,26 @@ function resolveMatchingTestRelPath(wsRoot, relSource, explicitTestPath = '', re
   let effectiveRealWs = realWsRoot;
   if (!effectiveRealWs) {
     try {
-      effectiveRealWs = realpathSync(wsRoot);
+      effectiveRealWs = resolveRealPathNative(wsRoot);
     } catch {
       return '';
     }
   }
   if (explicitTestPath) {
     const absT = isAbsolute(explicitTestPath) ? resolve(explicitTestPath) : resolve(wsRoot, explicitTestPath);
-    const relT = relative(wsRoot, absT);
+    let relT = relative(wsRoot, absT);
+    if (!isSafeInsideRelative(relT) && isAbsolute(explicitTestPath) && existsSync(absT)) {
+      try {
+        const realCandidate = resolveRealPathNative(absT);
+        const relFromReal = relative(effectiveRealWs, realCandidate);
+        if (isSafeInsideRelative(relFromReal)) {
+          relT = relFromReal;
+        }
+      } catch {}
+    }
     const extT = extname(absT).toLowerCase();
     if (
-      relT &&
-      relT !== '..' &&
-      !relT.startsWith('../') &&
-      !relT.startsWith('..\\') &&
-      !isAbsolute(relT) &&
+      isSafeInsideRelative(relT) &&
       TEST_FILE_EXTS.has(extT) &&
       isRegularFileSync(absT) &&
       isContainedInRealRoot(effectiveRealWs, absT)
@@ -445,20 +495,22 @@ export function runSemanticMutationGuard(opts = {}) {
   const wsRoot = resolve(rawWs);
   let realWsRoot = '';
   try {
-    realWsRoot = realpathSync(wsRoot);
+    realWsRoot = resolveRealPathNative(wsRoot);
   } catch {
     return { ok: false, error: isEn ? 'Valid workspaceRoot and filePath are required' : 'Не указаны корректные workspaceRoot и filePath' };
   }
   const absFile = isAbsolute(rawFile) ? resolve(rawFile) : resolve(wsRoot, rawFile);
-  const relFile = relative(wsRoot, absFile);
-  if (
-    !relFile ||
-    relFile === '..' ||
-    relFile.startsWith('../') ||
-    relFile.startsWith('..\\') ||
-    isAbsolute(relFile) ||
-    !existsSync(absFile)
-  ) {
+  let relFile = relative(wsRoot, absFile);
+  if (!isSafeInsideRelative(relFile) && isAbsolute(rawFile) && existsSync(absFile)) {
+    try {
+      const realCandidate = resolveRealPathNative(absFile);
+      const relFromReal = relative(realWsRoot, realCandidate);
+      if (isSafeInsideRelative(relFromReal)) {
+        relFile = relFromReal;
+      }
+    } catch {}
+  }
+  if (!isSafeInsideRelative(relFile) || !existsSync(absFile)) {
     return { ok: false, error: isEn ? 'Target file not found inside workspace root' : 'Целевой файл не найден в рабочей директории' };
   }
   if (!isContainedInRealRoot(realWsRoot, absFile)) {
@@ -522,15 +574,27 @@ export function runSemanticMutationGuard(opts = {}) {
     ? ['--test', TEST_ISOLATION_NONE_FLAG, '--', relTestArg]
     : ['--test', '--', relTestArg];
 
-  const sandboxParent = mkdtempSync(join(tunnelTempDir, 'amr-mut-'));
-  const tempRoot = join(sandboxParent, basename(wsRoot) || 'repo');
-  mkdirSync(tempRoot, { recursive: true });
+  let sandboxParent = '';
   try {
+    sandboxParent = mkdtempSync(join(tunnelTempDir, 'amr-mut-'));
+  } catch (err) {
+    return {
+      ok: false,
+      elapsedMs: Date.now() - startedAt,
+      error: isEn
+        ? `Failed to create mutation sandbox: ${err?.code || err?.message || 'mkdtemp error'}`
+        : `Не удалось создать песочницу мутаций: ${err?.code || err?.message || 'ошибка mkdtemp'}`,
+    };
+  }
+  const tempRoot = join(sandboxParent, basename(wsRoot) || 'repo');
+  try {
+    mkdirSync(tempRoot, { recursive: true });
     copyWorkspaceSubsetToTemp(wsRoot, tempRoot, [relFile, relTest]);
     const tempTarget = join(tempRoot, relFile);
     if (!existsSync(tempTarget)) {
       return { ok: false, error: isEn ? 'Failed to prepare isolated copy of file' : 'Не удалось подготовить изолированную копию файла' };
     }
+    ensureOwnerWritableSync(tempTarget);
 
     const baseRem = deadlineAt - Date.now();
     if (baseRem < 500) {
@@ -594,7 +658,7 @@ export function runSemanticMutationGuard(opts = {}) {
         skippedMutants = mutants.length - i;
         break;
       }
-      writeFileSync(tempTarget, m.mutatedCode, 'utf8');
+      writeTempTargetWithRetry(tempTarget, m.mutatedCode);
       const budgetCappedMutant = (remMs - 300) <= timeoutMs;
       const run = spawnSync(process.execPath, testRunArgs, {
         cwd: tempRoot,
@@ -604,7 +668,7 @@ export function runSemanticMutationGuard(opts = {}) {
         windowsHide: true,
         shell: false,
       });
-      writeFileSync(tempTarget, origCode, 'utf8');
+      writeTempTargetWithRetry(tempTarget, origCode);
       const mutantTimedOut = run.error?.code === 'ETIMEDOUT';
       if (run.status === 0) {
         survived += 1;
@@ -640,6 +704,14 @@ export function runSemanticMutationGuard(opts = {}) {
       budgetExceeded,
       skippedMutants,
       elapsedMs: Date.now() - startedAt,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      elapsedMs: Date.now() - startedAt,
+      error: isEn
+        ? `Mutation sandbox I/O error: ${err?.code || err?.message || 'io error'}`
+        : `Ошибка ввода-вывода песочницы мутаций: ${err?.code || err?.message || 'ошибка ввода-вывода'}`,
     };
   } finally {
     try {
