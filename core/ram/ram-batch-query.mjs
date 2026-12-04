@@ -61,7 +61,17 @@ function isGraphEndpointAllowed(wsRoot, rawVal = '') {
 function resolveIndexedFileInWs(ws, engine, rawRef = '') {
   const filePart = stripGraphSymbolFragment(rawRef);
   if (!filePart || !ws?.files) return '';
-  const cleaned = filePart.replace(/\\/g, '/').replace(/^\.\//, '');
+  if (typeof engine?.resolveWorkspaceEntry === 'function') {
+    const entry = engine.resolveWorkspaceEntry(ws, filePart);
+    if (entry?.relPath && ws.files.has(entry.relPath)) return entry.relPath;
+  }
+  let candidate = filePart;
+  if (path.isAbsolute(filePart) && ws.absRoot) {
+    const rel = path.relative(ws.absRoot, path.resolve(filePart)).replace(/\\/g, '/');
+    if (!rel || rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) return '';
+    candidate = rel;
+  }
+  const cleaned = candidate.replace(/\\/g, '/').replace(/^\.\//, '');
   if (ws.files.has(cleaned)) return cleaned;
   if (typeof engine?._resolveCanonicalRel === 'function') {
     const canon = engine._resolveCanonicalRel(ws, cleaned);
@@ -70,9 +80,43 @@ function resolveIndexedFileInWs(ws, engine, rawRef = '') {
   return '';
 }
 
+function isUnsetFromStep(raw) {
+  return (
+    raw === undefined ||
+    raw === null ||
+    raw === '' ||
+    (typeof raw === 'string' && !raw.trim())
+  );
+}
+
+function parseOptionalLineNumber(val) {
+  if (
+    val === undefined ||
+    val === null ||
+    val === '' ||
+    typeof val === 'boolean' ||
+    typeof val === 'object' ||
+    typeof val === 'symbol' ||
+    (typeof val === 'string' && !val.trim())
+  ) {
+    return undefined;
+  }
+  const n = Number(val);
+  if (!Number.isFinite(n)) return undefined;
+  return Math.max(1, Math.trunc(n));
+}
+
 function resolveFromStepFiles(stepOutputs, fromStepRaw, topN, wsRoot) {
-  if (fromStepRaw === undefined || fromStepRaw === null || fromStepRaw === '') {
+  if (isUnsetFromStep(fromStepRaw)) {
     return { ok: true, files: [], matchesByFile: new Map() };
+  }
+  if (typeof fromStepRaw !== 'number' && typeof fromStepRaw !== 'string') {
+    return {
+      ok: false,
+      error: `Invalid fromStep=${String(fromStepRaw)} (must reference an earlier step 0..${Math.max(0, stepOutputs.length - 1)}).`,
+      files: [],
+      matchesByFile: new Map(),
+    };
   }
   const idx = Number(fromStepRaw);
   if (!Number.isInteger(idx) || idx < 0 || idx >= stepOutputs.length) {
@@ -239,15 +283,17 @@ export function executeRamBatchQuery(engine, wsRoot, args = {}, opts = {}) {
           blocks.push(`[blocked by security/.agentignore: ${target}]`);
           continue;
         }
+        const explicitStart = parseOptionalLineNumber(step.startLine);
+        const explicitEnd = parseOptionalLineNumber(step.endLine);
         const hasExplicitRange =
-          step.startLine !== undefined ||
-          step.endLine !== undefined ||
+          explicitStart !== undefined ||
+          explicitEnd !== undefined ||
           Boolean(step.symbol) ||
           Boolean(step.section) ||
           Boolean(step.skeleton);
         const matchLine = chained.matchesByFile.get(target) || 1;
-        const startLine = hasExplicitRange ? (Number(step.startLine) || 1) : Math.max(1, matchLine - 15);
-        const endLine = hasExplicitRange ? step.endLine : (matchLine + 35);
+        const startLine = hasExplicitRange ? (explicitStart ?? 1) : Math.max(1, matchLine - 15);
+        const endLine = hasExplicitRange ? explicitEnd : (matchLine + 35);
         const sliceRes = engine.slice(wsRoot, target, {
           symbol: step.symbol ? String(step.symbol) : '',
           section: step.section ? String(step.section) : '',
@@ -274,7 +320,7 @@ export function executeRamBatchQuery(engine, wsRoot, args = {}, opts = {}) {
         sections.push(`## Step ${i} (graph)\nError: ${chained.error}`);
         continue;
       }
-      const hasFromStep = step.fromStep !== undefined && step.fromStep !== null && step.fromStep !== '';
+      const hasFromStep = !isUnsetFromStep(step.fromStep);
       const mode = String(step.mode || (hasFromStep ? 'explain' : 'summary')).trim().toLowerCase();
       const blocks = [];
       const outFiles = [];
@@ -303,7 +349,10 @@ export function executeRamBatchQuery(engine, wsRoot, args = {}, opts = {}) {
               maxGodNodes: step.maxGodNodes,
               startWatcher,
             });
-            const indexedFile = resolveIndexedFileInWs(ws, engine, targetFile);
+            const indexedFile =
+              resolveIndexedFileInWs(ws, engine, gRes?.target) ||
+              resolveIndexedFileInWs(ws, engine, gRes?.seedFile) ||
+              resolveIndexedFileInWs(ws, engine, targetFile);
             if (gRes?.ok && indexedFile && isTargetAllowed(wsRoot, indexedFile)) {
               outFiles.push(indexedFile);
             }
@@ -332,7 +381,11 @@ export function executeRamBatchQuery(engine, wsRoot, args = {}, opts = {}) {
             maxGodNodes: step.maxGodNodes,
             startWatcher,
           });
-          const indexedTarget = resolveIndexedFileInWs(ws, engine, rawTarget);
+          const indexedTarget =
+            resolveIndexedFileInWs(ws, engine, gRes?.target) ||
+            resolveIndexedFileInWs(ws, engine, gRes?.seedFile) ||
+            resolveIndexedFileInWs(ws, engine, rawTarget) ||
+            resolveIndexedFileInWs(ws, engine, rawFrom);
           if (gRes?.ok && indexedTarget && isTargetAllowed(wsRoot, indexedTarget)) {
             outFiles.push(indexedTarget);
           }

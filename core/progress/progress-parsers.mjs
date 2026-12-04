@@ -195,11 +195,17 @@ const PROGRESS_EXACT_RU_TO_EN = new Map([
 ]);
 
 const PROGRESS_PREFIX_RU_TO_EN = [
-  [/^Этап\s+(\d+)\s+из\s+(\d+)(.*)$/i, (_, a, b, tail) => `Step ${a} of ${b}${tail ? localizeProgressLabelToEn(tail) : ''}`],
+  [/^Этап\s+(\d+)\s+из\s+(\d+)(.*)$/i, (_, a, b, tail) => {
+    if (!tail) return `Step ${a} of ${b}`;
+    const leadWs = tail.match(/^\s*/)?.[0] || '';
+    const trimmedTail = tail.slice(leadWs.length);
+    return trimmedTail ? `Step ${a} of ${b}${leadWs}${localizeProgressLabelToEn(trimmedTail)}` : `Step ${a} of ${b}`;
+  }],
   [/^Этап\s+(\d+)$/i, 'Step $1'],
   [/^Чат\s+#(\d+)$/i, 'Chat #$1'],
   [/^Рой\s+#(\d+)$/i, 'Swarm #$1'],
   [/^Агент\s+#(\d+)$/i, 'Agent #$1'],
+  [/^Задача\s+(.+)$/i, 'Task $1'],
   [/^Рой:\s*(.+)$/i, (_, rest) => `Swarm: ${localizeProgressLabelToEn(rest)}`],
   [/^Агент:\s*(.+)$/i, (_, rest) => `Agent: ${localizeProgressLabelToEn(rest)}`],
   [/^Субагент:\s*(.+)$/i, (_, rest) => `Subagent: ${localizeProgressLabelToEn(rest)}`],
@@ -222,7 +228,7 @@ const PROGRESS_PREFIX_RU_TO_EN = [
   [/^Запуск тестов:\s*(.+)$/i, 'Running tests: $1'],
   [/^Запуск\s+(.+)$/i, 'Run $1'],
   [/^Уточнение\s+(.+)$/i, 'Refining $1'],
-  [/^Чтение RAM-срезов(?:\s+и\s+символов)?:\s*(.+)$/i, 'Reading RAM slices: $1'],
+  [/^Чтение RAM-срезов(?:\s+и\s+(?:символов|связей))?:\s*(.+)$/i, 'Reading RAM slices: $1'],
   [/^Чтение среза и зависимостей:\s*(.+)$/i, 'Reading slice & deps: $1'],
   [/^Чтение срезов и зависимостей:\s*(.+)$/i, 'Reading slices & deps: $1'],
   [/^Дополнительное чтение\s+(.+)$/i, 'Reading $1'],
@@ -364,28 +370,40 @@ export function buildActiveProjectsSummary(activeChats = []) {
     }));
 }
 
+function parsePositiveProgressNumber(val) {
+  if (val === undefined || val === null || val === '' || typeof val === 'boolean' || (typeof val === 'string' && !val.trim())) {
+    return NaN;
+  }
+  const n = Number(val);
+  return Number.isFinite(n) && n > 0 ? n : NaN;
+}
+
 export function buildFormattedProgressText({ status = 'idle', currentStep = 0, totalSteps = 0, stepTitle = '' } = {}) {
   const cleanTitle = String(stepTitle || '').trim();
-  if (status === 'idle' || totalSteps <= 0 || currentStep <= 0) {
+  const numTotal = parsePositiveProgressNumber(totalSteps);
+  const numStep = parsePositiveProgressNumber(currentStep);
+  if (status === 'idle' || !Number.isFinite(numTotal) || !Number.isFinite(numStep)) {
     return cleanTitle && cleanTitle !== 'В ожидании задач'
       ? `В ожидании задач · ${cleanTitle}`
       : 'В ожидании задач';
   }
-  const safeStep = clampInt(currentStep, 1, Math.max(1, totalSteps), 1);
-  const safeTotal = Math.max(safeStep, clampInt(totalSteps, 1, MAX_TIMELINE_STEPS, 3));
+  const safeTotal = clampInt(numTotal, 1, MAX_TIMELINE_STEPS, 3);
+  const safeStep = clampInt(numStep, 1, safeTotal, 1);
   const fallbackOp = status === 'completed' ? 'Задача выполнена' : (status === 'waiting_user' ? 'Ожидание ответа' : 'Выполнение операции');
   return `Этап ${safeStep} из ${safeTotal} · ${cleanTitle || fallbackOp}`;
 }
 
 export function buildFormattedProgressTextEn({ status = 'idle', currentStep = 0, totalSteps = 0, stepTitle = '', stepTitleEn = '' } = {}) {
   const rawTitle = String(stepTitleEn || '').trim() || localizeProgressLabelToEn(stepTitle || '');
-  if (status === 'idle' || totalSteps <= 0 || currentStep <= 0) {
+  const numTotal = parsePositiveProgressNumber(totalSteps);
+  const numStep = parsePositiveProgressNumber(currentStep);
+  if (status === 'idle' || !Number.isFinite(numTotal) || !Number.isFinite(numStep)) {
     return rawTitle && rawTitle !== 'Waiting for tasks' && rawTitle !== 'Waiting for task'
       ? `Waiting for tasks · ${rawTitle}`
       : 'Waiting for tasks';
   }
-  const safeStep = clampInt(currentStep, 1, Math.max(1, totalSteps), 1);
-  const safeTotal = Math.max(safeStep, clampInt(totalSteps, 1, MAX_TIMELINE_STEPS, 3));
+  const safeTotal = clampInt(numTotal, 1, MAX_TIMELINE_STEPS, 3);
+  const safeStep = clampInt(numStep, 1, safeTotal, 1);
   const fallbackOp = status === 'completed' ? 'Task completed' : (status === 'waiting_user' ? 'Waiting for reply' : 'Running operation');
   return `Step ${safeStep} of ${safeTotal} · ${rawTitle || fallbackOp}`;
 }
@@ -452,10 +470,11 @@ export function resolveTranscriptPathForChat(conversationId = '', explicitPath =
   }
   const cid = normalizeConversationId(conversationId);
   if (!cid || cid === 'default' || !/^[a-zA-Z0-9_-]{1,128}$/.test(cid)) return '';
-  const brainRoots = Array.isArray(customBrainDirs) && customBrainDirs.length > 0
+  const brainRoots = Array.isArray(customBrainDirs)
     ? customBrainDirs
     : ['antigravity', 'antigravity-ide', 'antigravity-cli'].map((d) => join(homedir(), '.gemini', d, 'brain'));
   for (const bRoot of brainRoots) {
+    if (!bRoot || typeof bRoot !== 'string') continue;
     const candidate = join(bRoot, cid, '.system_generated', 'logs', 'transcript.jsonl');
     if (existsSync(candidate)) return candidate;
     const fullCandidate = join(bRoot, cid, '.system_generated', 'logs', 'transcript_full.jsonl');
@@ -1602,8 +1621,15 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
   let coordinatorPostedDone = false;
   let allSubagentsStoppedByRestart = false;
 
+  const normalizeBgTaskId = (rawId = '') =>
+    String(rawId || '')
+      .trim()
+      .replace(/^["'`<]+|["'`>]+$/g, '')
+      .replace(/[.,;:]+$/g, '')
+      .trim();
+
   const upsertBgTask = (rawId, patch = {}) => {
-    const id = String(rawId || '').trim();
+    const id = normalizeBgTaskId(rawId);
     if (!id) return;
     const prev = backgroundTasksMap.get(id);
     const nextSeq = prev ? prev.seq : ++bgSeq;
@@ -1658,18 +1684,20 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
         }
       } else {
         const finIdMatch = /Task id\s+"([^"]+)"\s+(finished|completed|failed|killed|cancelled|canceled|stopped|exited|terminated)/i.exec(entry.content);
-        const senderFinMatch = /sender=([^\s]+)[\s\S]*?(finished with (?:result|error):|task\s+(?:completed|failed|killed|cancelled|canceled|stopped|exited|terminated))/i.exec(entry.content);
+        const senderFinMatch = /sender=["']?([^"'\s<>]+)["']?[\s\S]*?(finished with (?:result|error):|task\s+(?:completed|failed|killed|cancelled|canceled|stopped|exited|terminated))/i.exec(entry.content);
         if (finIdMatch?.[1]) {
-          const finId = finIdMatch[1].trim();
-          const hasNonZeroExit = /Command exited with code\s+[1-9]\d*/i.test(entry.content);
-          upsertBgTask(finId, {
-            status: hasNonZeroExit ? 'error' : classifyBgTerminalStatus(finIdMatch[2], 'done'),
-            updatedAt: entryTs || undefined,
-          });
+          const finId = normalizeBgTaskId(finIdMatch[1]);
+          if (finId) {
+            const hasNonZeroExit = /Command exited with code\s+[1-9]\d*/i.test(entry.content);
+            upsertBgTask(finId, {
+              status: hasNonZeroExit ? 'error' : classifyBgTerminalStatus(finIdMatch[2], 'done'),
+              updatedAt: entryTs || undefined,
+            });
+          }
         }
         if (senderFinMatch?.[1]) {
-          const senderId = senderFinMatch[1].trim();
-          if (backgroundTasksMap.has(senderId)) {
+          const senderId = normalizeBgTaskId(senderFinMatch[1]);
+          if (senderId && backgroundTasksMap.has(senderId)) {
             const hasNonZeroExit = /Command exited with code\s+[1-9]\d*/i.test(entry.content);
             upsertBgTask(senderId, {
               status: hasNonZeroExit ? 'error' : classifyBgTerminalStatus(senderFinMatch[2], 'done'),
@@ -1678,21 +1706,23 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
           }
         }
         if (!finIdMatch && !senderFinMatch) {
-          const stillRunningMatch = /sender=([^\s]+)[\s\S]*?Background command is still running(?:\s+after\s+\d+s)?:\s*([^\r\n<]*)/i.exec(entry.content);
+          const stillRunningMatch = /sender=["']?([^"'\s<>]+)["']?[\s\S]*?Background command is still running(?:\s+after\s+\d+s)?:\s*([^\r\n<]*)/i.exec(entry.content);
           if (stillRunningMatch?.[1]) {
-            const bgId = stillRunningMatch[1].trim();
-            const bgDesc = String(stillRunningMatch[2] || '').replace(/\s+Task logs are available at:.*$/i, '').trim().slice(0, 160);
-            const prevBg = backgroundTasksMap.get(bgId);
-            const safePreview = sanitizeBgPreviewText(bgDesc, 120);
-            const niceLabel = (!prevBg?.label && safePreview)
-              ? (formatCommandStepLabel(safePreview, '', false).title || safePreview)
-              : '';
-            upsertBgTask(bgId, {
-              status: 'running',
-              ...(niceLabel ? { label: niceLabel } : {}),
-              ...(!prevBg?.commandPreview && safePreview ? { commandPreview: safePreview } : {}),
-              updatedAt: entryTs || undefined,
-            });
+            const bgId = normalizeBgTaskId(stillRunningMatch[1]);
+            if (bgId) {
+              const bgDesc = String(stillRunningMatch[2] || '').replace(/\s+Task logs are available at:.*$/i, '').trim().slice(0, 160);
+              const prevBg = backgroundTasksMap.get(bgId);
+              const safePreview = sanitizeBgPreviewText(bgDesc, 120);
+              const niceLabel = (!prevBg?.label && safePreview)
+                ? (formatCommandStepLabel(safePreview, '', false).title || safePreview)
+                : '';
+              upsertBgTask(bgId, {
+                status: 'running',
+                ...(niceLabel ? { label: niceLabel } : {}),
+                ...(!prevBg?.commandPreview && safePreview ? { commandPreview: safePreview } : {}),
+                updatedAt: entryTs || undefined,
+              });
+            }
           }
         }
       }
@@ -1784,10 +1814,10 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
       const isCodeDump = isCodeOrFileReadPayload(gBody);
       const entryStatusUpper = String(entry.status || '').toUpperCase();
       const bgStartMatch = (!isCodeDump && !(hasCompletedAt && entryStatusUpper === 'DONE'))
-        ? /^Tool is running as a background task with task id:\s*([A-Za-z0-9_./:-]+)/i.exec(gBody)
+        ? /^Tool is running as a background task with task id:\s*["']?([A-Za-z0-9_./:-]+)["']?/i.exec(gBody)
         : null;
-      if (bgStartMatch?.[1]) {
-        const bgTaskId = bgStartMatch[1].trim();
+      const bgTaskId = bgStartMatch?.[1] ? normalizeBgTaskId(bgStartMatch[1]) : '';
+      if (bgTaskId) {
         const gHead = gBody.slice(0, 500);
         const bgDescMatch = /^Task Description:\s*([^\r\n]+)/im.exec(gHead);
         const bgDesc = String(bgDescMatch?.[1] || '').replace(/\s+Task logs are available at:.*$/i, '').trim().slice(0, 160);
@@ -1808,7 +1838,11 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
               }
             }
           }
-          pairedCmd = matchIdx !== -1 ? pendingRunCommands.splice(matchIdx, 1)[0] : pendingRunCommands.pop();
+          if (matchIdx !== -1) {
+            pairedCmd = pendingRunCommands.splice(matchIdx, 1)[0];
+          } else if (!normDesc) {
+            pairedCmd = pendingRunCommands.pop();
+          }
         }
         const safePreview = sanitizeBgPreviewText(pairedCmd?.command || bgDesc, 120);
         const cmdFormatted = bgDesc ? formatCommandStepLabel(bgDesc, '', false).title : (pairedCmd?.command ? formatCommandStepLabel(pairedCmd.command, '', false).title : '');
@@ -1831,19 +1865,21 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
         if (cmdIdx !== -1) pendingRunCommands.splice(cmdIdx, 1);
       }
       const bgStatusDoneMatch = !isCodeDump
-        ? /^Task:\s*([A-Za-z0-9_./:-]+)\s+Status:\s*(COMPLETED|DONE|FAILED|ERROR|KILLED|CANCELLED|CANCELED|EXITED|STOPPED|TERMINATED)\b/im.exec(gBody)
+        ? /^Task:\s*["']?([A-Za-z0-9_./:-]+)["']?[.,;:]?\s+Status:\s*(COMPLETED|DONE|FAILED|ERROR|KILLED|CANCELLED|CANCELED|EXITED|STOPPED|TERMINATED)\b/im.exec(gBody)
         : null;
-      if (bgStatusDoneMatch?.[1]) {
-        upsertBgTask(bgStatusDoneMatch[1].trim(), {
+      const bgStatusDoneId = bgStatusDoneMatch?.[1] ? normalizeBgTaskId(bgStatusDoneMatch[1]) : '';
+      if (bgStatusDoneId) {
+        upsertBgTask(bgStatusDoneId, {
           status: classifyBgTerminalStatus(bgStatusDoneMatch[2], 'done'),
           updatedAt: entryTs || undefined,
         });
       }
       const bgKilledMatch = !isCodeDump
-        ? /^(?:Killed|Stopped|Cancelled|Canceled)\s+task(?:\s+id)?[:\s"]+([A-Za-z0-9_./:-]+)/im.exec(gBody)
+        ? /^(?:Killed|Stopped|Cancelled|Canceled)\s+task(?:\s+id)?[:\s"']+([A-Za-z0-9_./:-]+)/im.exec(gBody)
         : null;
-      if (bgKilledMatch?.[1]) {
-        upsertBgTask(bgKilledMatch[1].trim(), {
+      const bgKilledId = bgKilledMatch?.[1] ? normalizeBgTaskId(bgKilledMatch[1]) : '';
+      if (bgKilledId) {
+        upsertBgTask(bgKilledId, {
           status: 'cancelled',
           updatedAt: entryTs || undefined,
         });
@@ -2177,7 +2213,7 @@ export function inspectTranscriptTurnState(transcriptPath = '', now = Date.now()
 
   if (lastMeaningful?.type === 'PLANNER_RESPONSE') {
     const tcs = Array.isArray(lastMeaningful.tool_calls) ? lastMeaningful.tool_calls : [];
-    if (tcs.some((tc) => tc?.name === 'ask_question')) {
+    if (!stoppedByServerRestart && tcs.some((tc) => tc?.name === 'ask_question')) {
       return { ...baseTelemetry, state: 'waiting_user' };
     }
     if (tcs.length === 0 && (statusUpper === 'DONE' || statusUpper === '')) {
