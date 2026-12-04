@@ -33,6 +33,71 @@ export const UNSAFE_KEYS = new Set([
   '__lookupsetter__',
 ]);
 
+const SAFE_SCRIPT_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
+
+function sanitizeSingleLine(value = '') {
+  return String(value ?? '').replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+export function normalizePathForCompare(p = '', platform = process.platform) {
+  const raw = String(p || '');
+  if (!raw) return '';
+  if (platform === process.platform) {
+    const abs = resolve(raw);
+    return platform === 'win32' ? abs.toLowerCase() : abs;
+  }
+  if (platform === 'win32') {
+    const winNorm = raw.replace(/\//g, '\\').replace(/\\+$/, '');
+    return (/^[a-zA-Z]:$/.test(winNorm) ? `${winNorm}\\` : winNorm).toLowerCase();
+  }
+  const posixNorm = raw.replace(/\\/g, '/').replace(/\/+$/, '');
+  return posixNorm || '/';
+}
+
+export function isSameResolvedPath(a = '', b = '', platform = process.platform) {
+  const normA = normalizePathForCompare(a, platform);
+  const normB = normalizePathForCompare(b, platform);
+  return Boolean(normA) && normA === normB;
+}
+
+export function isPathEqualOrInsideDir(targetPath = '', parentDir = '', platform = process.platform) {
+  const normTarget = normalizePathForCompare(targetPath, platform);
+  const normParent = normalizePathForCompare(parentDir, platform);
+  if (!normTarget || !normParent) return false;
+  if (normTarget === normParent) return true;
+  const dirSep = platform === 'win32' ? '\\' : '/';
+  const prefix =
+    normParent.endsWith(dirSep) || normParent.endsWith('/') || normParent.endsWith('\\')
+      ? normParent
+      : `${normParent}${dirSep}`;
+  return normTarget.startsWith(prefix);
+}
+
+function isDirectoryOrSymlinkDir(parentDir, entry) {
+  if (!entry || !entry.name) return false;
+  if (entry.isDirectory?.()) return true;
+  if (entry.isSymbolicLink?.()) {
+    try {
+      return statSync(join(parentDir, entry.name)).isDirectory();
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function sanitizeSafeScriptName(rawName = '') {
+  const raw = String(rawName ?? '').trim();
+  if (!raw || raw.includes('\0')) return '';
+  const normalized = raw.replace(/\\/g, '/');
+  if (normalized.split('/').some((seg) => seg === '..')) return '';
+  const base = basename(normalized);
+  if (!base || base === '.' || base === '..' || base.endsWith('.')) return '';
+  if (/[\\/:*?"<>|\0\r\n]/.test(base)) return '';
+  if (!SAFE_SCRIPT_NAME_RE.test(base)) return '';
+  return base;
+}
+
 function writeTextAtomicUnlocked(targetPath, text) {
   const dir = dirname(targetPath);
   if (!existsSync(dir)) {
@@ -331,10 +396,13 @@ function formatYamlDescriptionScalar(desc = '') {
 }
 
 function buildSkillBundle({ slug, description, triggers = [], invariants = [], recipeSteps = [], verifyCmd = '' }) {
-  const trigList = triggers.length > 0 ? triggers : ['manual execution'];
-  const fullInvList = invariants.length > 0 ? [...invariants] : ['keep changes minimal and backward-compatible'];
-  const fullStepList = recipeSteps.length > 0 ? [...recipeSteps] : ['execute task adhering to specification'];
-  const vCmd = verifyCmd || 'npm test';
+  const cleanTriggers = (Array.isArray(triggers) ? triggers : []).map(sanitizeSingleLine).filter(Boolean);
+  const cleanInvariants = (Array.isArray(invariants) ? invariants : []).map(sanitizeSingleLine).filter(Boolean);
+  const cleanSteps = (Array.isArray(recipeSteps) ? recipeSteps : []).map(sanitizeSingleLine).filter(Boolean);
+  const trigList = cleanTriggers.length > 0 ? cleanTriggers : ['manual execution'];
+  const fullInvList = cleanInvariants.length > 0 ? cleanInvariants : ['keep changes minimal and backward-compatible'];
+  const fullStepList = cleanSteps.length > 0 ? cleanSteps : ['execute task adhering to specification'];
+  const vCmd = sanitizeSingleLine(verifyCmd) || 'npm test';
 
   const render = (invs, steps, overflowLink = '') => {
     const stepLines = steps.map((step, idx) => `${idx + 1}. ${step}`);
@@ -430,19 +498,63 @@ export function isCapsuleSkill(content = '') {
 
 const LEARNED_SECTION_HEADER = '## Learned Patterns & Verified Recipes';
 
+function findLearnedSectionRange(raw = '') {
+  const lines = String(raw || '').split(/\r?\n/);
+  let inFence = false;
+  let fenceChar = '';
+  let fenceLen = 0;
+  let headerLineIdx = -1;
+  let endLineIdx = lines.length;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!inFence) {
+      const openMatch = line.match(/^\s{0,3}(`{3,}|~{3,})(.*)$/);
+      if (openMatch) {
+        const ch = openMatch[1][0];
+        const info = openMatch[2] || '';
+        // CommonMark: backtick fence info string cannot contain backticks (excludes inline ```code```)
+        if (ch !== '`' || !info.includes('`')) {
+          inFence = true;
+          fenceChar = ch;
+          fenceLen = openMatch[1].length;
+          continue;
+        }
+      }
+      if (!/^(?:\t| {4})/.test(line)) {
+        const trimmed = line.trim();
+        if (headerLineIdx === -1) {
+          if (trimmed === LEARNED_SECTION_HEADER) {
+            headerLineIdx = i;
+          }
+        } else if (/^##\s+/.test(trimmed)) {
+          endLineIdx = i;
+          break;
+        }
+      }
+    } else {
+      const closeMatch = line.match(/^\s{0,3}(`{3,}|~{3,})\s*$/);
+      if (closeMatch && closeMatch[1][0] === fenceChar && closeMatch[1].length >= fenceLen) {
+        inFence = false;
+        fenceChar = '';
+        fenceLen = 0;
+      }
+    }
+  }
+
+  return { lines, headerLineIdx, endLineIdx };
+}
+
 /**
  * Counts how many learned pattern bullets exist in a SKILL.md content string.
  * @param {string} [content='']
  * @returns {number}
  */
 export function countLearnedPatterns(content = '') {
-  const idx = String(content || '').indexOf(LEARNED_SECTION_HEADER);
-  if (idx === -1) return 0;
-  const tail = content.slice(idx + LEARNED_SECTION_HEADER.length);
-  const nextSectionIdx = tail.search(/\r?\n##\s+/);
-  const sectionBody = nextSectionIdx === -1 ? tail : tail.slice(0, nextSectionIdx);
-  return sectionBody
-    .split(/\r?\n/)
+  const { lines, headerLineIdx, endLineIdx } = findLearnedSectionRange(content);
+  if (headerLineIdx === -1) return 0;
+  return lines
+    .slice(headerLineIdx + 1, endLineIdx)
     .map(l => l.trim())
     .filter(l => /^[-*]\s+/.test(l)).length;
 }
@@ -484,25 +596,25 @@ export function mergeIntoRichSkillMd(
   { triggers = [], invariants = [], recipeSteps = [], verifyCmd = '' } = {}
 ) {
   const raw = String(existingContent || '');
-  const idx = raw.indexOf(LEARNED_SECTION_HEADER);
+  const { lines, headerLineIdx, endLineIdx } = findLearnedSectionRange(raw);
 
   let baseContent = raw.trimEnd();
   const existingBullets = [];
 
-  if (idx !== -1) {
-    const before = raw.slice(0, idx).trimEnd();
-    const afterHeader = raw.slice(idx + LEARNED_SECTION_HEADER.length);
-    const nextSectionMatch = afterHeader.match(/\r?\n(##\s+[\s\S]*)$/);
-    const sectionBody = nextSectionMatch ? afterHeader.slice(0, nextSectionMatch.index) : afterHeader;
-    const trailingSections = nextSectionMatch ? `\n\n${nextSectionMatch[1].trimEnd()}` : '';
+  if (headerLineIdx !== -1) {
+    const before = lines.slice(0, headerLineIdx).join('\n').trimEnd();
+    const sectionLines = lines.slice(headerLineIdx + 1, endLineIdx);
+    const trailingLines = lines.slice(endLineIdx);
+    const trailingText = trailingLines.join('\n').trimEnd();
+    const trailingSections = trailingText ? `\n\n${trailingText}` : '';
 
-    for (const line of sectionBody.split(/\r?\n/)) {
+    for (const line of sectionLines) {
       const t = line.trim();
       if (/^[-*]\s+/.test(t)) {
         existingBullets.push(t.replace(/^\*\s+/, '- '));
       }
     }
-    baseContent = `${before}${trailingSections}`;
+    baseContent = before ? `${before}${trailingSections}` : trailingText;
   }
 
   const seenKeys = existingBullets.map(normalizePatternKey).filter(Boolean);
@@ -546,12 +658,21 @@ export function mergeIntoRichSkillMd(
  */
 export function listCrystallizedSkills(customRoot = '', options = {}) {
   const dirsToScan = [];
+  const seenDirs = new Set();
+  const pushUniqueDir = (dirPath) => {
+    if (!dirPath) return;
+    const key = normalizePathForCompare(dirPath);
+    if (!key || seenDirs.has(key)) return;
+    seenDirs.add(key);
+    dirsToScan.push(dirPath);
+  };
+
   if (customRoot) {
-    dirsToScan.push(resolve(customRoot));
+    pushUniqueDir(resolve(customRoot));
   } else {
-    dirsToScan.push(PLUGIN_SKILLS_DIR);
-    if (existsSync(INSTALLED_PLUGIN_SKILLS_DIR) && resolve(INSTALLED_PLUGIN_SKILLS_DIR) !== resolve(PLUGIN_SKILLS_DIR)) {
-      dirsToScan.push(INSTALLED_PLUGIN_SKILLS_DIR);
+    pushUniqueDir(PLUGIN_SKILLS_DIR);
+    if (existsSync(INSTALLED_PLUGIN_SKILLS_DIR)) {
+      pushUniqueDir(INSTALLED_PLUGIN_SKILLS_DIR);
     }
     const wsRoot = options?.workspaceRoot ? resolve(options.workspaceRoot) : '';
     if (wsRoot) {
@@ -560,16 +681,16 @@ export function listCrystallizedSkills(customRoot = '', options = {}) {
         join(wsRoot, '.gemini', 'skills'),
         join(wsRoot, 'skills'),
       ]) {
-        if (existsSync(relWsSkills) && resolve(relWsSkills) !== resolve(PLUGIN_SKILLS_DIR)) {
-          dirsToScan.push(relWsSkills);
+        if (existsSync(relWsSkills)) {
+          pushUniqueDir(relWsSkills);
         }
       }
     }
     if (existsSync(GLOBAL_SKILLS_DIR)) {
-      dirsToScan.push(GLOBAL_SKILLS_DIR);
+      pushUniqueDir(GLOBAL_SKILLS_DIR);
     }
     if (existsSync(LEGACY_GLOBAL_SKILLS_DIR)) {
-      dirsToScan.push(LEGACY_GLOBAL_SKILLS_DIR);
+      pushUniqueDir(LEGACY_GLOBAL_SKILLS_DIR);
     }
   }
 
@@ -585,7 +706,7 @@ export function listCrystallizedSkills(customRoot = '', options = {}) {
     }
 
     for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
+      if (!isDirectoryOrSymlinkDir(dir, entry)) continue;
       const subfolder = join(dir, entry.name);
       const skillFile = join(subfolder, 'SKILL.md');
       if (!existsSync(skillFile)) continue;
@@ -841,6 +962,19 @@ export function crystallizeSkill({
     : (match ? match.skill.path : join(GLOBAL_SKILLS_DIR, effectiveSlug));
   const skillPath = join(skillDir, 'SKILL.md');
 
+  const wantsScriptWrite = Boolean(scriptName && scriptContent);
+  const safeScriptName = wantsScriptWrite ? sanitizeSafeScriptName(scriptName) : '';
+  if (wantsScriptWrite && !safeScriptName) {
+    return {
+      ok: false,
+      action: 'error',
+      mode: 'capsule',
+      slug: effectiveSlug,
+      skillPath,
+      error: 'Invalid scriptName: must be a safe filename inside scripts/',
+    };
+  }
+
   if (!existsSync(skillDir)) {
     mkdirSync(skillDir, { recursive: true });
   }
@@ -908,18 +1042,18 @@ export function crystallizeSkill({
         }
       }
 
-      const mergedTriggers = [...parsed.triggers];
-      for (const t of triggers) {
-        const norm = String(t || '').trim();
+      const mergedTriggers = parsed.triggers.map(sanitizeSingleLine).filter(Boolean);
+      for (const t of Array.isArray(triggers) ? triggers : []) {
+        const norm = sanitizeSingleLine(t);
         if (norm && !mergedTriggers.some(x => x.toLowerCase() === norm.toLowerCase())) {
           mergedTriggers.push(norm);
         }
       }
 
-      const mergedInvariants = [...parsed.invariants];
+      const mergedInvariants = parsed.invariants.map(sanitizeSingleLine).filter(Boolean);
       const invKeys = mergedInvariants.map(normalizePatternKey).filter(Boolean);
-      for (const inv of invariants) {
-        const norm = String(inv || '').trim();
+      for (const inv of Array.isArray(invariants) ? invariants : []) {
+        const norm = sanitizeSingleLine(inv);
         const key = normalizePatternKey(norm);
         if (norm && !mergedInvariants.some(x => x.toLowerCase() === norm.toLowerCase()) && (!key || !invKeys.some(k => arePatternsNearDuplicate(k, key)))) {
           mergedInvariants.push(norm);
@@ -927,10 +1061,10 @@ export function crystallizeSkill({
         }
       }
 
-      const mergedSteps = [...parsed.recipeSteps];
+      const mergedSteps = parsed.recipeSteps.map(sanitizeSingleLine).filter(Boolean);
       const stepKeys = mergedSteps.map(normalizePatternKey).filter(Boolean);
-      for (const step of recipeSteps) {
-        const norm = String(step || '').trim();
+      for (const step of Array.isArray(recipeSteps) ? recipeSteps : []) {
+        const norm = sanitizeSingleLine(step);
         const key = normalizePatternKey(norm);
         if (norm && !mergedSteps.some(x => x.toLowerCase() === norm.toLowerCase()) && (!key || !stepKeys.some(k => arePatternsNearDuplicate(k, key)))) {
           mergedSteps.push(norm);
@@ -945,7 +1079,7 @@ export function crystallizeSkill({
         invariants: mergedInvariants,
         recipeSteps: mergedSteps
       });
-      const finalVerify = verifyCmd || parsed.verifyCmd || 'npm test';
+      const finalVerify = sanitizeSingleLine(verifyCmd) || sanitizeSingleLine(parsed.verifyCmd) || 'npm test';
 
       const bundle = buildSkillBundle({
         slug: effectiveSlug,
@@ -977,11 +1111,11 @@ export function crystallizeSkill({
       overflowMd = bundle.overflowMd;
     }
 
-    // Write SKILL.md inside the outer lock and overflow reference atomically
-    writeTextAtomicUnlocked(skillPath, content);
+    // Write overflow reference BEFORE SKILL.md so any write failure leaves previous intact SKILL.md untouched
     if (overflowMd) {
       writeTextAtomicLocked(join(skillDir, 'references', 'extended-recipes.md'), overflowMd);
     }
+    writeTextAtomicUnlocked(skillPath, content);
   });
 
   if (readFailure) {
@@ -995,45 +1129,49 @@ export function crystallizeSkill({
     };
   }
 
-  const absSkillDir = resolve(skillDir);
-  const absPluginSkillsDir = resolve(PLUGIN_SKILLS_DIR);
   const isCorePluginSkill =
     !isIsolatedTarget &&
-    (absSkillDir === absPluginSkillsDir ||
-      absSkillDir.startsWith(`${absPluginSkillsDir}${sep}`) ||
-      absSkillDir.startsWith(`${absPluginSkillsDir}/`) ||
-      absSkillDir.startsWith(`${absPluginSkillsDir}\\`));
+    isPathEqualOrInsideDir(skillDir, PLUGIN_SKILLS_DIR);
+  const shouldMirrorCoreSkill =
+    isCorePluginSkill &&
+    Boolean(INSTALLED_PLUGIN_SKILLS_DIR) &&
+    !isSameResolvedPath(INSTALLED_PLUGIN_SKILLS_DIR, PLUGIN_SKILLS_DIR) &&
+    existsSync(dirname(INSTALLED_PLUGIN_SKILLS_DIR));
 
   // Mirror core plugin skills only to INSTALLED_PLUGIN_SKILLS_DIR when targetDir is not isolated
-  if (
-    isCorePluginSkill &&
-    INSTALLED_PLUGIN_SKILLS_DIR &&
-    resolve(INSTALLED_PLUGIN_SKILLS_DIR) !== absPluginSkillsDir &&
-    existsSync(dirname(INSTALLED_PLUGIN_SKILLS_DIR))
-  ) {
+  if (shouldMirrorCoreSkill) {
     try {
       const installedDir = join(INSTALLED_PLUGIN_SKILLS_DIR, effectiveSlug);
-      writeTextAtomicLocked(join(installedDir, 'SKILL.md'), content);
       if (overflowMd) {
         writeTextAtomicLocked(join(installedDir, 'references', 'extended-recipes.md'), overflowMd);
       }
+      writeTextAtomicLocked(join(installedDir, 'SKILL.md'), content);
     } catch {}
   }
 
   // Write optional script atomically under per-file lock (mirror only for core plugin skills)
-  if (scriptName && scriptContent) {
-    const safeScriptName = basename(scriptName);
+  if (wantsScriptWrite && safeScriptName) {
     const scriptsDir = join(skillDir, 'scripts');
-    writeTextAtomicLocked(join(scriptsDir, safeScriptName), scriptContent);
+    const scriptTargetPath = join(scriptsDir, safeScriptName);
+    if (!isPathEqualOrInsideDir(scriptTargetPath, scriptsDir) || isSameResolvedPath(scriptTargetPath, scriptsDir)) {
+      return {
+        ok: false,
+        action: 'error',
+        mode: mergeMode,
+        slug: effectiveSlug,
+        skillPath,
+        error: 'Invalid scriptName: resolved target escapes scripts/',
+      };
+    }
+    writeTextAtomicLocked(scriptTargetPath, scriptContent);
 
-    if (
-      isCorePluginSkill &&
-      INSTALLED_PLUGIN_SKILLS_DIR &&
-      resolve(INSTALLED_PLUGIN_SKILLS_DIR) !== absPluginSkillsDir &&
-      existsSync(dirname(INSTALLED_PLUGIN_SKILLS_DIR))
-    ) {
+    if (shouldMirrorCoreSkill) {
       try {
-        writeTextAtomicLocked(join(INSTALLED_PLUGIN_SKILLS_DIR, effectiveSlug, 'scripts', safeScriptName), scriptContent);
+        const installedScriptsDir = join(INSTALLED_PLUGIN_SKILLS_DIR, effectiveSlug, 'scripts');
+        const installedScriptPath = join(installedScriptsDir, safeScriptName);
+        if (isPathEqualOrInsideDir(installedScriptPath, installedScriptsDir) && !isSameResolvedPath(installedScriptPath, installedScriptsDir)) {
+          writeTextAtomicLocked(installedScriptPath, scriptContent);
+        }
       } catch {}
     }
   }
@@ -1326,6 +1464,46 @@ function appendPitfallToGroup(grouped, p, targetSlug) {
   }
 }
 
+function lookupResolvedSkillSlug(resolvedSkillsMap, index, fileName) {
+  if (!resolvedSkillsMap || typeof resolvedSkillsMap !== 'object') return '';
+  if (resolvedSkillsMap instanceof Map) {
+    const byIdx = resolvedSkillsMap.get(index);
+    if (typeof byIdx === 'string' && byIdx.trim()) return byIdx.trim();
+    if (typeof fileName === 'string' && fileName) {
+      const byFile = resolvedSkillsMap.get(fileName);
+      if (typeof byFile === 'string' && byFile.trim()) return byFile.trim();
+    }
+    return '';
+  }
+  if (Object.hasOwn(resolvedSkillsMap, index)) {
+    const byIdx = resolvedSkillsMap[index];
+    if (typeof byIdx === 'string' && byIdx.trim()) return byIdx.trim();
+  }
+  if (typeof fileName === 'string' && fileName && Object.hasOwn(resolvedSkillsMap, fileName)) {
+    const byFile = resolvedSkillsMap[fileName];
+    if (typeof byFile === 'string' && byFile.trim()) return byFile.trim();
+  }
+  return '';
+}
+
+function summarizeDistillResult(evolvedSkills, { dryRun, scannedPitfalls }) {
+  const failedSkills = evolvedSkills.filter((s) => s && s.ok === false);
+  const ok = failedSkills.length === 0;
+  return {
+    ok,
+    ...(ok
+      ? {}
+      : {
+          error: failedSkills
+            .map((s) => `${s.slug || 'skill'}: ${s.error || 'crystallize_failed'}`)
+            .join('; '),
+        }),
+    dryRun: Boolean(dryRun),
+    scannedPitfalls,
+    evolvedSkills
+  };
+}
+
 function applyDistilledPitfallGroups(grouped, { dryRun = false, targetDir = '', workspaceRoot = '' } = {}) {
   const evolvedSkills = [];
   for (const [slug, invariants] of grouped.entries()) {
@@ -1337,16 +1515,26 @@ function applyDistilledPitfallGroups(grouped, { dryRun = false, targetDir = '', 
         invariants
       });
     } else {
-      const res = crystallizeSkill({
-        slug,
-        invariants,
-        targetDir,
-        workspaceRoot
-      });
-      evolvedSkills.push({
-        ...res,
-        invariantsCount: invariants.length
-      });
+      try {
+        const res = crystallizeSkill({
+          slug,
+          invariants,
+          targetDir,
+          workspaceRoot
+        });
+        evolvedSkills.push({
+          ...res,
+          invariantsCount: invariants.length
+        });
+      } catch (err) {
+        evolvedSkills.push({
+          ok: false,
+          action: 'error',
+          slug,
+          error: err?.message || String(err || 'crystallize_failed'),
+          invariantsCount: invariants.length
+        });
+      }
     }
   }
   return evolvedSkills;
@@ -1356,7 +1544,7 @@ function applyDistilledPitfallGroups(grouped, { dryRun = false, targetDir = '', 
  * EvoSkill failure-driven distillation (sync): converts recent Pitfall Ledger regressions into
  * causal "Why"-invariants inside pre-resolved skills or `project-guardrails` in isolated `targetDir`.
  * @param {object} [options={}]
- * @returns {{ ok: boolean, dryRun: boolean, scannedPitfalls: number, evolvedSkills: Array<object> }}
+ * @returns {{ ok: boolean, error?: string, dryRun: boolean, scannedPitfalls: number, evolvedSkills: Array<object> }}
  */
 export function distillPitfallsIntoSkills({
   workspaceRoot = '',
@@ -1372,9 +1560,7 @@ export function distillPitfallsIntoSkills({
   for (let i = 0; i < pitfalls.length; i++) {
     const p = pitfalls[i];
     if (!p || !p.rule) continue;
-    const preResolved = resolvedSkillsMap && typeof resolvedSkillsMap === 'object'
-      ? (resolvedSkillsMap[i] || resolvedSkillsMap[p.fileName] || '')
-      : '';
+    const preResolved = lookupResolvedSkillSlug(resolvedSkillsMap, i, p.fileName);
     const targetSlug =
       preResolved ||
       inferTargetSkillFromContext(`${p.fileName || ''} ${p.rule}`, p.fileName ? [p.fileName] : [], { semanticSkills }) ||
@@ -1384,12 +1570,7 @@ export function distillPitfallsIntoSkills({
 
   const evolvedSkills = applyDistilledPitfallGroups(grouped, { dryRun, targetDir, workspaceRoot });
 
-  return {
-    ok: true,
-    dryRun: Boolean(dryRun),
-    scannedPitfalls: pitfalls.length,
-    evolvedSkills
-  };
+  return summarizeDistillResult(evolvedSkills, { dryRun, scannedPitfalls: pitfalls.length });
 }
 
 /**
@@ -1426,12 +1607,7 @@ export async function distillPitfallsIntoSkillsAi({
 
   const evolvedSkills = applyDistilledPitfallGroups(grouped, { dryRun, targetDir, workspaceRoot });
 
-  return {
-    ok: true,
-    dryRun: Boolean(dryRun),
-    scannedPitfalls: pitfalls.length,
-    evolvedSkills
-  };
+  return summarizeDistillResult(evolvedSkills, { dryRun, scannedPitfalls: pitfalls.length });
 }
 
 /**
