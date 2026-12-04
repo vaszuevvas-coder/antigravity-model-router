@@ -1122,21 +1122,26 @@ export function renderVariantPreviewPngBuffer(variant = {}, idx = 0, width = 600
 
 export function renderOverviewGridPngBuffer(variants = [], cardW = 560, cardH = 340, lang = '') {
   const safeList = Array.isArray(variants) ? variants : [];
-  const list = safeList.slice(0, 3);
+  const list = safeList.slice(0, 6);
   const safeCardW = Number.isFinite(Number(cardW)) && Number(cardW) > 0 ? Math.min(1600, Math.max(64, Math.floor(Number(cardW)))) : 560;
   const safeCardH = Number.isFinite(Number(cardH)) && Number(cardH) > 0 ? Math.min(1600, Math.max(64, Math.floor(Number(cardH)))) : 340;
   const gap = 16;
   const pad = 16;
-  const totalW = pad * 2 + Math.max(1, list.length) * safeCardW + Math.max(0, list.length - 1) * gap;
-  const totalH = pad * 2 + safeCardH;
+  const cols = Math.min(3, Math.max(1, list.length));
+  const rows = Math.max(1, Math.ceil(list.length / cols));
+  const totalW = pad * 2 + cols * safeCardW + Math.max(0, cols - 1) * gap;
+  const totalH = pad * 2 + rows * safeCardH + Math.max(0, rows - 1) * gap;
   const rgba = Buffer.alloc(totalW * totalH * 4, 0);
 
   // Fill neutral showroom canvas background
   drawRoundedRect(rgba, totalW, totalH, 0, 0, totalW, totalH, 0, [24, 24, 28, 255], null, 0);
 
   list.forEach((v, idx) => {
-    const ox = pad + idx * (safeCardW + gap);
-    renderVariantCardOnCanvas(rgba, totalW, totalH, ox, pad, safeCardW, safeCardH, v, idx, lang);
+    const col = idx % cols;
+    const row = Math.floor(idx / cols);
+    const ox = pad + col * (safeCardW + gap);
+    const oy = pad + row * (safeCardH + gap);
+    renderVariantCardOnCanvas(rgba, totalW, totalH, ox, oy, safeCardW, safeCardH, v, idx, lang);
   });
 
   return encodeRgbaToPngBuffer(totalW, totalH, rgba);
@@ -1198,13 +1203,57 @@ export function collectFilesByExt(
 
 const SNAPSHOT_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;";
 
+function stripBalancedTagBlocks(html, tagName) {
+  const tagRe = new RegExp(`<(\\/?)${tagName}\\b[^>]*>`, 'gi');
+  const out = [];
+  let lastPos = 0;
+  let depth = 0;
+  let blockStart = -1;
+  let match;
+  while ((match = tagRe.exec(html)) !== null) {
+    const isClose = match[1] === '/';
+    const isSelfClose = !isClose && /\/\s*>$/.test(match[0]);
+    if (isSelfClose) {
+      if (depth === 0) {
+        out.push(html.slice(lastPos, match.index));
+        lastPos = match.index + match[0].length;
+      }
+      continue;
+    }
+    if (!isClose) {
+      if (depth === 0) {
+        out.push(html.slice(lastPos, match.index));
+        blockStart = match.index;
+      }
+      depth++;
+    } else if (depth > 0) {
+      depth--;
+      if (depth === 0) {
+        lastPos = match.index + match[0].length;
+        blockStart = -1;
+      }
+    } else {
+      // Stray closing tag outside any open block
+      out.push(html.slice(lastPos, match.index));
+      lastPos = match.index + match[0].length;
+    }
+  }
+  if (depth > 0 && blockStart >= 0) {
+    // Unclosed tag: leave content for stray tag stripping rather than truncating tail
+    out.push(html.slice(blockStart));
+  } else {
+    out.push(html.slice(lastPos));
+  }
+  return out.join('');
+}
+
 function sanitizeSnapshotHtml(raw = '') {
-  return String(raw || '')
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')
-    .replace(/<\/?script\b[^>]*>/gi, '')
-    .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe\s*>/gi, '')
-    .replace(/<object\b[^>]*>[\s\S]*?<\/object\s*>/gi, '')
-    .replace(/<(?:iframe|object|embed|meta|base|link)\b[^>]*\/?>/gi, '')
+  let out = String(raw || '');
+  out = stripBalancedTagBlocks(out, 'script');
+  out = stripBalancedTagBlocks(out, 'iframe');
+  out = stripBalancedTagBlocks(out, 'object');
+  return out
+    .replace(/<\/?(?:script|iframe|object|embed|meta|base|link)\b[^>]*\/?>/gi, '')
     .replace(/\bon[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
     .replace(/javascript\s*:/gi, 'blocked:');
 }
@@ -1558,6 +1607,30 @@ export function runHeadlessBrowserSync(browserExe, args = [], timeoutMs = 8000) 
   return { ok: res.status === 0, status: res.status, error: res.error || null };
 }
 
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const PNG_IEND_CHUNK = Buffer.from([0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]);
+
+export function isCompletePngBuffer(buf, minBytes = 67) {
+  if (!Buffer.isBuffer(buf) || buf.length < Math.max(57, minBytes)) return false;
+  if (!buf.subarray(0, 8).equals(PNG_SIGNATURE)) return false;
+  if (buf.subarray(12, 16).toString('ascii') !== 'IHDR') return false;
+  if (!buf.subarray(buf.length - 12).equals(PNG_IEND_CHUNK)) return false;
+  let offset = 8;
+  let sawIend = false;
+  while (offset + 12 <= buf.length) {
+    const chunkLen = buf.readUInt32BE(offset);
+    const type = buf.subarray(offset + 4, offset + 8).toString('ascii');
+    const nextOffset = offset + 12 + chunkLen;
+    if (nextOffset > buf.length) return false;
+    if (type === 'IEND') {
+      sawIend = chunkLen === 0 && nextOffset === buf.length;
+      break;
+    }
+    offset = nextOffset;
+  }
+  return sawIend;
+}
+
 /**
  * Generates visual PNG previews for each variant + an overview comparison PNG + Markdown carousel.
  * Uses headless Edge/Chrome when available and falls back to the built-in pure-Node PNG renderer.
@@ -1579,7 +1652,10 @@ export function generateShowroomVisualPreviews(spec = {}, outputDir, options = {
     rawV && typeof rawV === 'object' && !Array.isArray(rawV) ? rawV : {}
   ));
   const screenshots = [];
-  const browserExe = safeOpts.fastPng ? null : findHeadlessBrowserExecutable();
+  const browserExe = safeOpts.fastPng
+    ? null
+    : (typeof safeOpts.browserExe === 'string' ? safeOpts.browserExe.trim() || null : findHeadlessBrowserExecutable());
+  const runBrowser = typeof safeOpts.runBrowser === 'function' ? safeOpts.runBrowser : runHeadlessBrowserSync;
   let tmpProfileDir = null;
 
   if (browserExe) {
@@ -1608,11 +1684,11 @@ export function generateShowroomVisualPreviews(spec = {}, outputDir, options = {
 
       if (browserExe && tmpProfileDir) {
         try {
-          try { fs.rmSync(pngPath, { force: true }); } catch {}
+          const tmpPngPath = path.join(tmpProfileDir, `shot-${badge}-${i}.png`);
           const snapHtmlPath = path.join(tmpProfileDir, `snap-${badge}.html`);
           fs.writeFileSync(snapHtmlPath, buildSnapshotStandaloneHtml(v, i, prevLang), 'utf8');
           const fileUrl = pathToFileURL(snapHtmlPath).href;
-          runHeadlessBrowserSync(
+          const runRes = runBrowser(
             browserExe,
             [
               '--headless',
@@ -1623,13 +1699,17 @@ export function generateShowroomVisualPreviews(spec = {}, outputDir, options = {
               '--host-resolver-rules=MAP * ~NOTFOUND',
               `--user-data-dir=${path.join(tmpProfileDir, `prof-${i}`)}`,
               '--window-size=600,340',
-              `--screenshot=${pngPath}`,
+              `--screenshot=${tmpPngPath}`,
               fileUrl
             ],
             6000
           );
-          if (fs.existsSync(pngPath) && fs.statSync(pngPath).size > 500) {
-            capturedByBrowser = true;
+          if (runRes && runRes.ok && fs.existsSync(tmpPngPath)) {
+            const candidateBuf = fs.readFileSync(tmpPngPath);
+            if (isCompletePngBuffer(candidateBuf, 500)) {
+              fs.writeFileSync(pngPath, candidateBuf);
+              capturedByBrowser = true;
+            }
           }
         } catch {}
       }
@@ -1644,12 +1724,14 @@ export function generateShowroomVisualPreviews(spec = {}, outputDir, options = {
     let overviewCapturedByBrowser = false;
     if (browserExe && tmpProfileDir) {
       try {
-        try { if (fs.existsSync(overviewPath)) fs.unlinkSync(overviewPath); } catch {}
+        const tmpOverviewPath = path.join(tmpProfileDir, 'shot-overview.png');
+        const overviewRows = Math.max(1, Math.ceil(Math.min(6, Math.max(1, variants.length)) / 3));
+        const overviewHeight = overviewRows > 1 ? 780 : 420;
         const overviewSnapHtml = buildOverviewSnapshotHtml(safeSpec, variants, prevLang);
         const overviewHtmlPath = path.join(tmpProfileDir, 'snap-overview.html');
         fs.writeFileSync(overviewHtmlPath, overviewSnapHtml, 'utf8');
         const fileUrl = pathToFileURL(overviewHtmlPath).href;
-        runHeadlessBrowserSync(
+        const runRes = runBrowser(
           browserExe,
           [
             '--headless',
@@ -1659,14 +1741,18 @@ export function generateShowroomVisualPreviews(spec = {}, outputDir, options = {
             '--no-default-browser-check',
             '--host-resolver-rules=MAP * ~NOTFOUND',
             `--user-data-dir=${path.join(tmpProfileDir, 'prof-overview')}`,
-            '--window-size=1440,420',
-            `--screenshot=${overviewPath}`,
+            `--window-size=1440,${overviewHeight}`,
+            `--screenshot=${tmpOverviewPath}`,
             fileUrl
           ],
           7000
         );
-        if (fs.existsSync(overviewPath) && fs.statSync(overviewPath).size > 1000) {
-          overviewCapturedByBrowser = true;
+        if (runRes && runRes.ok && fs.existsSync(tmpOverviewPath)) {
+          const candidateBuf = fs.readFileSync(tmpOverviewPath);
+          if (isCompletePngBuffer(candidateBuf, 1000)) {
+            fs.writeFileSync(overviewPath, candidateBuf);
+            overviewCapturedByBrowser = true;
+          }
         }
       } catch {}
     }
@@ -1770,12 +1856,13 @@ if (isMain) {
     } else if (arg === '--fast-png') {
       fastPng = true;
     } else if (arg === '--lang') {
-      const val = rawArgs[i + 1];
+      const val = String(rawArgs[i + 1] ?? '').trim();
       if (!val || val.startsWith('-')) {
         console.error(JSON.stringify({ ok: false, error: 'Missing value for --lang' }));
         process.exit(1);
       }
-      cliLang = rawArgs[++i].trim();
+      i++;
+      cliLang = val;
     } else if (arg.startsWith('--lang=')) {
       const val = arg.slice('--lang='.length).trim();
       if (!val) {
@@ -1784,12 +1871,13 @@ if (isMain) {
       }
       cliLang = val;
     } else if (arg === '--artifact-dir') {
-      const val = rawArgs[i + 1];
+      const val = String(rawArgs[i + 1] ?? '').trim();
       if (!val || val.startsWith('-')) {
         console.error(JSON.stringify({ ok: false, error: 'Missing value for --artifact-dir' }));
         process.exit(1);
       }
-      artifactDir = path.resolve(rawArgs[++i].trim());
+      i++;
+      artifactDir = path.resolve(val);
     } else if (arg.startsWith('--artifact-dir=')) {
       const val = arg.slice('--artifact-dir='.length).trim();
       if (!val) {

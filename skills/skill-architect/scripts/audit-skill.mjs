@@ -184,19 +184,24 @@ function stripFencedCodeBlocks(body = '') {
   const lines = String(body || '').split(/\r?\n/);
   const proseLines = [];
   const blockLengths = [];
-  let fenceTicks = 0;
+  let fenceChar = '';
+  let fenceWidth = 0;
   let fenceLen = 0;
 
   for (const line of lines) {
     const trimmed = line.trim();
-    if (fenceTicks === 0) {
-      const openMatch = /^(`{3,})(.*)$/.exec(trimmed);
+    if (fenceWidth === 0) {
+      const openMatch = /^(`{3,}|~{3,})(.*)$/.exec(trimmed);
       if (openMatch) {
-        const ticks = openMatch[1];
+        const fenceSeq = openMatch[1];
+        const ch = fenceSeq[0];
         const rest = openMatch[2] || '';
-        // Single-line ```code``` snippet should not open a multi-line fence
-        if (!rest.includes(ticks)) {
-          fenceTicks = ticks.length;
+        // CommonMark: backtick fence info strings cannot contain any backtick (also guards inline ```code```).
+        // For tilde fences, avoid treating single-line ~~~text~~~ spans as unclosed blocks.
+        const invalidOpening = ch === '`' ? rest.includes('`') : rest.includes(fenceSeq);
+        if (!invalidOpening) {
+          fenceChar = ch;
+          fenceWidth = fenceSeq.length;
           fenceLen = 0;
         } else {
           proseLines.push(line);
@@ -205,16 +210,17 @@ function stripFencedCodeBlocks(body = '') {
       }
       proseLines.push(line);
     } else {
-      const closeMatch = /^(`{3,})\s*$/.exec(trimmed);
-      if (closeMatch && closeMatch[1].length >= fenceTicks) {
-        fenceTicks = 0;
+      const closeMatch = fenceChar === '~' ? /^(~{3,})\s*$/.exec(trimmed) : /^(`{3,})\s*$/.exec(trimmed);
+      if (closeMatch && closeMatch[1].length >= fenceWidth) {
+        fenceChar = '';
+        fenceWidth = 0;
         blockLengths.push(fenceLen);
       } else {
         fenceLen++;
       }
     }
   }
-  if (fenceTicks > 0) {
+  if (fenceWidth > 0) {
     blockLengths.push(fenceLen);
   }
   return { prose: proseLines.join('\n'), proseLines, blockLengths };
@@ -612,6 +618,19 @@ export function evaluateSkillTriggers({
   };
 }
 
+function isDirectoryEntry(parentDir, entry) {
+  if (!entry) return false;
+  if (entry.isDirectory()) return true;
+  if (entry.isSymbolicLink()) {
+    try {
+      return statSync(join(parentDir, entry.name)).isDirectory();
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 function loadSkillMeta(rawSkillDir) {
   const skillDir = canonicalizeDirPath(rawSkillDir);
   const skillMdPath = join(skillDir, 'SKILL.md');
@@ -623,8 +642,8 @@ function loadSkillMeta(rawSkillDir) {
     return null;
   }
   const parsed = parseYamlFrontmatter(content);
-  const headings = parsed.body
-    .split(/\r?\n/)
+  const { proseLines } = stripFencedCodeBlocks(parsed.body);
+  const headings = proseLines
     .filter((l) => /^#{1,3}\s+/.test(l))
     .map((l) => l.replace(/^#{1,3}\s+/, '').trim())
     .join(' ');
@@ -650,7 +669,7 @@ function loadSiblingSkills(skillsRoot, excludeSlug = '') {
     return list;
   }
   for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
+    if (!isDirectoryEntry(skillsRoot, entry)) continue;
     const entryName = process.platform === 'win32' ? entry.name.toLowerCase() : entry.name;
     if (normExcl && entryName === normExcl) continue;
     try {
@@ -852,16 +871,21 @@ export function auditSkill(targetPathOrSlug, { skillsRoot = DEFAULT_SKILLS_ROOT,
  * @returns {{ ok: boolean, total: number, averageScore: number, results: object[] }}
  */
 export function auditAllSkills(skillsRoot = DEFAULT_SKILLS_ROOT) {
-  const root = resolve(skillsRoot);
-  let isDir = false;
-  try {
-    isDir = existsSync(root) && statSync(root).isDirectory();
-  } catch {}
-  if (!isDir) {
+  if (typeof skillsRoot !== 'string' || !skillsRoot.trim()) {
     return { ok: false, total: 0, averageScore: 0, results: [] };
   }
-  const slugs = readdirSync(root, { withFileTypes: true })
-    .filter((d) => d.isDirectory() && existsSync(join(root, d.name, 'SKILL.md')))
+  const root = resolve(skillsRoot.trim());
+  let entries = [];
+  try {
+    if (!existsSync(root) || !statSync(root).isDirectory()) {
+      return { ok: false, total: 0, averageScore: 0, results: [] };
+    }
+    entries = readdirSync(root, { withFileTypes: true });
+  } catch {
+    return { ok: false, total: 0, averageScore: 0, results: [] };
+  }
+  const slugs = entries
+    .filter((d) => isDirectoryEntry(root, d) && existsSync(join(root, d.name, 'SKILL.md')))
     .map((d) => d.name)
     .sort();
 
@@ -936,12 +960,24 @@ if (isExecutedDirectly()) {
       }
       outFile = resolve(v);
     } else if (a === '--output' || a === '-o') outFile = resolve(readFlagValue(a));
-    else if (!a.startsWith('-') && !target) target = a;
+    else if (a.startsWith('-')) {
+      console.error(`Error: Unknown flag "${a}"`);
+      process.exit(1);
+    } else if (!target) target = a;
   }
 
-  if (outFile && existsSync(outFile) && statSync(outFile).isDirectory()) {
-    console.error(`Error: --output path is a directory: ${outFile}`);
-    process.exit(1);
+  if (outFile) {
+    let outIsDir = false;
+    try {
+      outIsDir = existsSync(outFile) && statSync(outFile).isDirectory();
+    } catch (err) {
+      console.error(`Error: Cannot access --output path "${outFile}": ${err.message}`);
+      process.exit(1);
+    }
+    if (outIsDir) {
+      console.error(`Error: --output path is a directory: ${outFile}`);
+      process.exit(1);
+    }
   }
 
   if (!runAll && !target) {
@@ -949,16 +985,35 @@ if (isExecutedDirectly()) {
     process.exit(1);
   }
 
+  const isBareSlugTarget =
+    Boolean(target) &&
+    !isAbsolute(target) &&
+    !/[\\/]|^[a-zA-Z]:/.test(target) &&
+    target !== '.' &&
+    target !== '..';
+  const existsAsBareSlugInRoot =
+    isBareSlugTarget &&
+    typeof skillsRoot === 'string' &&
+    Boolean(skillsRoot.trim()) &&
+    existsSync(join(resolve(skillsRoot.trim()), target, 'SKILL.md'));
+
   const resolvedTargetDir = target ? resolve(process.cwd(), target) : '';
-  const isSkillsBatchDir =
-    !runAll &&
-    Boolean(resolvedTargetDir) &&
-    existsSync(resolvedTargetDir) &&
-    statSync(resolvedTargetDir).isDirectory() &&
-    !existsSync(join(resolvedTargetDir, 'SKILL.md')) &&
-    readdirSync(resolvedTargetDir, { withFileTypes: true }).some(
-      (entry) => entry.isDirectory() && existsSync(join(resolvedTargetDir, entry.name, 'SKILL.md'))
-    );
+  let isSkillsBatchDir = false;
+  if (!runAll && Boolean(resolvedTargetDir) && !existsAsBareSlugInRoot) {
+    try {
+      if (
+        existsSync(resolvedTargetDir) &&
+        statSync(resolvedTargetDir).isDirectory() &&
+        !existsSync(join(resolvedTargetDir, 'SKILL.md'))
+      ) {
+        isSkillsBatchDir = readdirSync(resolvedTargetDir, { withFileTypes: true }).some(
+          (entry) => isDirectoryEntry(resolvedTargetDir, entry) && existsSync(join(resolvedTargetDir, entry.name, 'SKILL.md'))
+        );
+      }
+    } catch {
+      isSkillsBatchDir = false;
+    }
+  }
 
   const output = runAll
     ? auditAllSkills(skillsRoot)
@@ -987,8 +1042,13 @@ if (isExecutedDirectly()) {
   }
   const renderedOut = outLines.join('\n');
   if (outFile) {
-    mkdirSync(dirname(outFile), { recursive: true });
-    writeFileSync(outFile, renderedOut + '\n', 'utf8');
+    try {
+      mkdirSync(dirname(outFile), { recursive: true });
+      writeFileSync(outFile, renderedOut + '\n', 'utf8');
+    } catch (err) {
+      console.error(`Error: Failed to write --output file "${outFile}": ${err.message}`);
+      process.exit(1);
+    }
   } else {
     console.log(renderedOut);
   }
