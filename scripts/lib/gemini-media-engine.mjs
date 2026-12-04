@@ -127,7 +127,7 @@ export function detectPcmWavSpeechBoundsMs(wavBuffer) {
   }
   const speechStartMs = Math.max(0, Math.round((firstActiveFrame / sampleRate) * 1000));
   const speechEndMs = Math.min(durationMs, Math.round((lastActiveFrame / sampleRate) * 1000));
-  return { durationMs, speechStartMs, speechEndMs: Math.max(speechStartMs + 120, speechEndMs) };
+  return { durationMs, speechStartMs, speechEndMs: Math.min(durationMs, Math.max(speechStartMs + 120, speechEndMs)) };
 }
 
 export function extractAudioFromInteractionResponse(respJson) {
@@ -419,7 +419,9 @@ export async function ensureDesignedChannelVoice({
           headers: { 'x-goog-api-key': resolvedKey },
           signal: AbortSignal.timeout(10000),
         });
-        if (check.ok) {
+        const isOk = Boolean(check?.ok);
+        try { await check?.body?.cancel?.(); } catch {}
+        if (isOk) {
           return { ...cached, cached: true };
         }
       }
@@ -457,8 +459,11 @@ export async function ensureDesignedChannelVoice({
       if (typeof created?.id === 'string' && created.id.startsWith('voice_')) {
         let sampleAudioPath = '';
         if (created.sample_audio?.data) {
-          sampleAudioPath = path.join(absCache, `voice-preview-${profileHash}.wav`);
-          fs.writeFileSync(sampleAudioPath, Buffer.from(created.sample_audio.data, 'base64'));
+          const sampleBuf = Buffer.from(created.sample_audio.data, 'base64');
+          if (sampleBuf.length > 0) {
+            sampleAudioPath = path.join(absCache, `voice-preview-${profileHash}.wav`);
+            writeFileAtomic(sampleAudioPath, sampleBuf);
+          }
         }
         const profile = {
           engine: baseVoice ? 'gemini-voice-remix' : 'gemini-voice-design',
@@ -474,9 +479,9 @@ export async function ensureDesignedChannelVoice({
           createdAt: new Date().toISOString(),
         };
         const serialized = JSON.stringify(profile, null, 2);
-        fs.writeFileSync(hashedProfilePath, serialized, 'utf8');
+        writeFileAtomic(hashedProfilePath, serialized, 'utf8');
         if (!baseVoice) {
-          fs.writeFileSync(profilePath, serialized, 'utf8');
+          writeFileAtomic(profilePath, serialized, 'utf8');
         }
         return { ...profile, cached: false };
       }
@@ -548,6 +553,9 @@ export async function synthesizeGemini38Segment({
     throw new Error(`Gemini TTS (${model}) returned no audio block`);
   }
   const wavBuf = Buffer.from(audio.data, 'base64');
+  if (wavBuf.length === 0) {
+    throw new Error(`Gemini TTS (${model}) returned empty decoded audio`);
+  }
   writeFileAtomic(outWavPath, wavBuf);
 
   const rawBounds = detectPcmWavSpeechBoundsMs(wavBuf);
@@ -704,16 +712,17 @@ export async function generateLyriaSoundtrack({
       const audio = extractAudioFromInteractionResponse(resp);
       if (audio?.data) {
         const buf = Buffer.from(audio.data, 'base64');
-        fs.mkdirSync(path.dirname(absOut), { recursive: true });
-        fs.writeFileSync(absOut, buf);
-        return {
-          ok: true,
-          model,
-          audioPath: absOut,
-          mimeType: audio.mimeType || detectAudioMimeType(buf, 'audio/mp3'),
-          bytes: buf.length,
-          cached: false,
-        };
+        if (buf.length > 0) {
+          writeFileAtomic(absOut, buf);
+          return {
+            ok: true,
+            model,
+            audioPath: absOut,
+            mimeType: audio.mimeType || detectAudioMimeType(buf, 'audio/mp3'),
+            bytes: buf.length,
+            cached: false,
+          };
+        }
       }
       sawEmptyAudio = true;
     } catch (err) {
@@ -813,6 +822,18 @@ export async function synthesizeStudioRussianVoiceover(segments, outDir, rawOpts
 
   const segList = Array.isArray(segments) ? segments : [];
   const absOutDir = path.resolve(outDir);
+  for (const seg of segList) {
+    if (!seg || typeof seg !== 'object' || !seg.id) continue;
+    const segId = String(seg.id).trim();
+    if (!segId || segId === '.' || segId === '..' || /[<>:"/\\|?*\0]/.test(segId)) {
+      throw new Error(`Invalid voiceover segment id: "${seg.id}"`);
+    }
+    const probeWav = path.resolve(absOutDir, `${segId}-0000000000.wav`);
+    const relProbe = path.relative(absOutDir, probeWav);
+    if (!relProbe || relProbe.startsWith('..') || path.isAbsolute(relProbe) || relProbe.includes(path.sep)) {
+      throw new Error(`Segment path escapes outDir: "${segId}"`);
+    }
+  }
   fs.mkdirSync(absOutDir, { recursive: true });
   const pacingDelayMs = Number.isFinite(Number(options.pacingDelayMs))
     ? Math.max(0, Number(options.pacingDelayMs))
@@ -835,7 +856,7 @@ export async function synthesizeStudioRussianVoiceover(segments, outDir, rawOpts
   for (const seg of segList) {
     if (!seg || typeof seg !== 'object' || !seg.id) continue;
     const segId = String(seg.id).trim();
-    if (!segId || segId === '.' || segId === '..' || /[/\\:\0]/.test(segId)) {
+    if (!segId || segId === '.' || segId === '..' || /[<>:"/\\|?*\0]/.test(segId)) {
       throw new Error(`Invalid voiceover segment id: "${seg.id}"`);
     }
     const rawText = String(seg.ttsText || seg.text || '').trim();
@@ -848,8 +869,12 @@ export async function synthesizeStudioRussianVoiceover(segments, outDir, rawOpts
       .digest('hex')
       .slice(0, 10);
 
-    const wavPath = path.join(absOutDir, `${segId}-${cacheKey}.wav`);
-    const metaPath = path.join(absOutDir, `${segId}-${cacheKey}.json`);
+    const wavPath = path.resolve(absOutDir, `${segId}-${cacheKey}.wav`);
+    const metaPath = path.resolve(absOutDir, `${segId}-${cacheKey}.json`);
+    const relWav = path.relative(absOutDir, wavPath);
+    if (!relWav || relWav.startsWith('..') || path.isAbsolute(relWav) || relWav.includes(path.sep)) {
+      throw new Error(`Segment path escapes outDir: "${segId}"`);
+    }
 
     if (!options.refreshTts && isValidCachedWavFile(wavPath) && fs.existsSync(metaPath)) {
       try {
@@ -1029,7 +1054,10 @@ export function alignMonologueWordsToSegments(transcribedWords = [], segmentText
 
     if (i === segCount - 1) {
       const slice = allWords.slice(cursor);
-      const startMs = slice[0]?.offsetMs ?? (aligned[i - 1]?.speechEndMs ?? speechStart);
+      const prevEnd = aligned[i - 1]?.speechEndMs ?? speechStart;
+      const startMs = i === 0
+        ? Math.min(slice[0]?.offsetMs ?? speechStart, speechStart)
+        : Math.max(prevEnd, slice[0]?.offsetMs ?? prevEnd);
       const lastW = slice[slice.length - 1];
       const endMs = Math.max(startMs, lastW ? lastW.offsetMs + Math.max(100, Number(lastW.durationMs) || 100) : startMs, speechEnd);
       aligned.push({ speechStartMs: startMs, speechEndMs: endMs, words: slice });
@@ -1092,6 +1120,7 @@ export async function synthesizeSingleTakeRussianMonologue(segments, outDir, raw
   }
   const fetchImpl = options.fetchImpl || fetch;
   const segList = (Array.isArray(segments) ? segments : []).filter((s) => s && typeof s === 'object' && s.id);
+  if (segList.length === 0) return [];
   const absOutDir = path.resolve(outDir);
   fs.mkdirSync(absOutDir, { recursive: true });
 

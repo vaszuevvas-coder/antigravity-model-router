@@ -64,23 +64,26 @@ const UNINSTALL_BAT_CONTENT = [
   '',
   'set "SILENT_MODE=0"',
   'call :PARSE_ARGS %*',
-  'setlocal EnableDelayedExpansion',
   '',
   'call :FIND_NODE',
   '',
   'if not defined NODE_EXE (',
   '  echo [ОШИБКА] Node.js v22+ не найден. Запустите Setup.exe с параметром --uninstall или удалите папку плагина вручную.',
-  '  if "!SILENT_MODE!"=="0" pause',
+  '  if "%SILENT_MODE%"=="0" pause',
   '  exit /b 1',
   ')',
   '',
-  '"!NODE_EXE!" "!SCRIPT_DIR!install.js" --uninstall %*',
-  'set "EXIT_CODE=!ERRORLEVEL!"',
-  'if "!SILENT_MODE!"=="0" pause',
-  'exit /b !EXIT_CODE!',
+  '"%NODE_EXE%" "%SCRIPT_DIR%install.js" --uninstall %*',
+  'set "EXIT_CODE=%ERRORLEVEL%"',
+  'if "%SILENT_MODE%"=="0" pause',
+  'exit /b %EXIT_CODE%',
   '',
   ':PARSE_ARGS',
-  'if "%~1"=="" goto :EOF',
+  'if "%~1"=="" (',
+  '  if "%~2"=="" goto :EOF',
+  '  shift',
+  '  goto :PARSE_ARGS',
+  ')',
   'if /I "%~1"=="--silent" set "SILENT_MODE=1"',
   'if /I "%~1"=="/S" set "SILENT_MODE=1"',
   'shift',
@@ -111,11 +114,27 @@ const UNINSTALL_BAT_CONTENT = [
   'if defined NODE_EXE goto :EOF',
   'if "%~1"=="" goto :EOF',
   'if not exist "%~1" goto :EOF',
+  'set "_NODE_CAND=%~1"',
   'set "_NODE_MAJOR="',
-  'for /f "usebackq tokens=1 delims=v." %%V in (`""%~1" -v" 2^>nul`) do set "_NODE_MAJOR=%%V"',
+  'for /f "usebackq tokens=1 delims=v." %%V in (`""%%_NODE_CAND%%" -v" 2^>nul`) do set "_NODE_MAJOR=%%V"',
+  'set "_NODE_CAND="',
   'if not defined _NODE_MAJOR goto :EOF',
-  'for /f "delims=0123456789" %%X in ("!_NODE_MAJOR!") do goto :EOF',
-  'if !_NODE_MAJOR! GEQ 22 set "NODE_EXE=%~1"',
+  'setlocal EnableDelayedExpansion',
+  'for /f "delims=0123456789" %%X in ("!_NODE_MAJOR!") do (',
+  '  endlocal',
+  '  set "_NODE_MAJOR="',
+  '  goto :EOF',
+  ')',
+  'if !_NODE_MAJOR! GEQ 22 (',
+  '  endlocal',
+  '  goto :ACCEPT_NODE_CANDIDATE',
+  ')',
+  'endlocal',
+  'set "_NODE_MAJOR="',
+  'goto :EOF',
+  '',
+  ':ACCEPT_NODE_CANDIDATE',
+  'set "NODE_EXE=%~1"',
   'set "_NODE_MAJOR="',
   'goto :EOF',
   '',
@@ -131,23 +150,26 @@ const UNINSTALL_BAT_EN_CONTENT = [
   '',
   'set "SILENT_MODE=0"',
   'call :PARSE_ARGS %*',
-  'setlocal EnableDelayedExpansion',
   '',
   'call :FIND_NODE',
   '',
   'if not defined NODE_EXE (',
   '  echo [ERROR] Node.js v22+ was not found. Run Setup.exe --uninstall or delete the plugin folder manually.',
-  '  if "!SILENT_MODE!"=="0" pause',
+  '  if "%SILENT_MODE%"=="0" pause',
   '  exit /b 1',
   ')',
   '',
-  '"!NODE_EXE!" "!SCRIPT_DIR!install.js" --uninstall --lang=en %*',
-  'set "EXIT_CODE=!ERRORLEVEL!"',
-  'if "!SILENT_MODE!"=="0" pause',
-  'exit /b !EXIT_CODE!',
+  '"%NODE_EXE%" "%SCRIPT_DIR%install.js" --uninstall --lang=en %*',
+  'set "EXIT_CODE=%ERRORLEVEL%"',
+  'if "%SILENT_MODE%"=="0" pause',
+  'exit /b %EXIT_CODE%',
   '',
   ':PARSE_ARGS',
-  'if "%~1"=="" goto :EOF',
+  'if "%~1"=="" (',
+  '  if "%~2"=="" goto :EOF',
+  '  shift',
+  '  goto :PARSE_ARGS',
+  ')',
   'if /I "%~1"=="--silent" set "SILENT_MODE=1"',
   'if /I "%~1"=="/S" set "SILENT_MODE=1"',
   'shift',
@@ -178,11 +200,27 @@ const UNINSTALL_BAT_EN_CONTENT = [
   'if defined NODE_EXE goto :EOF',
   'if "%~1"=="" goto :EOF',
   'if not exist "%~1" goto :EOF',
+  'set "_NODE_CAND=%~1"',
   'set "_NODE_MAJOR="',
-  'for /f "usebackq tokens=1 delims=v." %%V in (`""%~1" -v" 2^>nul`) do set "_NODE_MAJOR=%%V"',
+  'for /f "usebackq tokens=1 delims=v." %%V in (`""%%_NODE_CAND%%" -v" 2^>nul`) do set "_NODE_MAJOR=%%V"',
+  'set "_NODE_CAND="',
   'if not defined _NODE_MAJOR goto :EOF',
-  'for /f "delims=0123456789" %%X in ("!_NODE_MAJOR!") do goto :EOF',
-  'if !_NODE_MAJOR! GEQ 22 set "NODE_EXE=%~1"',
+  'setlocal EnableDelayedExpansion',
+  'for /f "delims=0123456789" %%X in ("!_NODE_MAJOR!") do (',
+  '  endlocal',
+  '  set "_NODE_MAJOR="',
+  '  goto :EOF',
+  ')',
+  'if !_NODE_MAJOR! GEQ 22 (',
+  '  endlocal',
+  '  goto :ACCEPT_NODE_CANDIDATE',
+  ')',
+  'endlocal',
+  'set "_NODE_MAJOR="',
+  'goto :EOF',
+  '',
+  ':ACCEPT_NODE_CANDIDATE',
+  'set "NODE_EXE=%~1"',
   'set "_NODE_MAJOR="',
   'goto :EOF',
   '',
@@ -1059,7 +1097,7 @@ namespace AntigravityModelRouterSetup
             }
         }
 
-        internal static bool HasWinget()
+        internal static string FindWingetExecutable()
         {
             try
             {
@@ -1067,7 +1105,7 @@ namespace AntigravityModelRouterSetup
                 if (!string.IsNullOrWhiteSpace(localApp))
                 {
                     string wingetApp = Path.Combine(localApp, "Microsoft", "WindowsApps", "winget.exe");
-                    if (File.Exists(wingetApp)) return true;
+                    if (File.Exists(wingetApp)) return Path.GetFullPath(wingetApp);
                 }
             }
             catch { }
@@ -1079,57 +1117,71 @@ namespace AntigravityModelRouterSetup
                 if (string.IsNullOrEmpty(cleanDir)) continue;
                 try
                 {
-                    if (File.Exists(Path.Combine(cleanDir, "winget.exe"))) return true;
+                    string candidate = Path.Combine(cleanDir, "winget.exe");
+                    if (File.Exists(candidate)) return Path.GetFullPath(candidate);
                 }
                 catch { }
             }
-            return false;
+            return "";
+        }
+
+        internal static bool HasWinget()
+        {
+            return !string.IsNullOrEmpty(FindWingetExecutable());
         }
 
         internal static string ExtractPayloadToTemp(Action<string> log)
         {
             string tempDir = Path.Combine(Path.GetTempPath(), "ag-router-setup-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tempDir);
-            Assembly asm = Assembly.GetExecutingAssembly();
-            using (Stream stream = asm.GetManifestResourceStream(ResourceName))
+            try
             {
-                if (stream == null)
+                Assembly asm = Assembly.GetExecutingAssembly();
+                using (Stream stream = asm.GetManifestResourceStream(ResourceName))
                 {
-                    throw new InvalidOperationException(T("Встроенный архив плагина не найден в ресурсах.", "Embedded plugin payload archive was not found in resources."));
+                    if (stream == null)
+                    {
+                        throw new InvalidOperationException(T("Встроенный архив плагина не найден в ресурсах.", "Embedded plugin payload archive was not found in resources."));
+                    }
+                    using (ZipArchive archive = new ZipArchive(stream, ZipArchiveMode.Read, false, Encoding.UTF8))
+                    {
+                        string tempDirFull = Path.GetFullPath(tempDir);
+                        if (!tempDirFull.EndsWith(Path.DirectorySeparatorChar.ToString()))
+                        {
+                            tempDirFull += Path.DirectorySeparatorChar;
+                        }
+                        foreach (ZipArchiveEntry entry in archive.Entries)
+                        {
+                            string rel = entry.FullName.Replace('/', Path.DirectorySeparatorChar);
+                            if (string.IsNullOrEmpty(rel) || rel.EndsWith(Path.DirectorySeparatorChar.ToString()))
+                            {
+                                continue;
+                            }
+                            string destPath = Path.GetFullPath(Path.Combine(tempDir, rel));
+                            if (!destPath.StartsWith(tempDirFull, StringComparison.OrdinalIgnoreCase))
+                            {
+                                throw new InvalidOperationException(T("Обнаружен небезопасный путь в архиве: ", "Unsafe archive entry path detected: ") + entry.FullName);
+                            }
+                            string parent = Path.GetDirectoryName(destPath);
+                            if (!string.IsNullOrEmpty(parent))
+                            {
+                                Directory.CreateDirectory(parent);
+                            }
+                            entry.ExtractToFile(destPath, true);
+                        }
+                    }
                 }
-                using (ZipArchive archive = new ZipArchive(stream, ZipArchiveMode.Read, false, Encoding.UTF8))
+                if (log != null)
                 {
-                    string tempDirFull = Path.GetFullPath(tempDir);
-                    if (!tempDirFull.EndsWith(Path.DirectorySeparatorChar.ToString()))
-                    {
-                        tempDirFull += Path.DirectorySeparatorChar;
-                    }
-                    foreach (ZipArchiveEntry entry in archive.Entries)
-                    {
-                        string rel = entry.FullName.Replace('/', Path.DirectorySeparatorChar);
-                        if (string.IsNullOrEmpty(rel) || rel.EndsWith(Path.DirectorySeparatorChar.ToString()))
-                        {
-                            continue;
-                        }
-                        string destPath = Path.GetFullPath(Path.Combine(tempDir, rel));
-                        if (!destPath.StartsWith(tempDirFull, StringComparison.OrdinalIgnoreCase))
-                        {
-                            throw new InvalidOperationException(T("Обнаружен небезопасный путь в архиве: ", "Unsafe archive entry path detected: ") + entry.FullName);
-                        }
-                        string parent = Path.GetDirectoryName(destPath);
-                        if (!string.IsNullOrEmpty(parent))
-                        {
-                            Directory.CreateDirectory(parent);
-                        }
-                        entry.ExtractToFile(destPath, true);
-                    }
+                    log(T("[✓] Файлы плагина v", "[OK] Extracted plugin v") + PluginVersion + T(" распакованы во временную папку.", " files to temporary directory."));
                 }
+                return tempDir;
             }
-            if (log != null)
+            catch
             {
-                log(T("[✓] Файлы плагина v", "[OK] Extracted plugin v") + PluginVersion + T(" распакованы во временную папку.", " files to temporary directory."));
+                TryDeleteDirectory(tempDir);
+                throw;
             }
-            return tempDir;
         }
 
         internal static int RunExternalProcess(string fileName, string arguments, string workingDir, Action<string> log)
@@ -1263,7 +1315,8 @@ namespace AntigravityModelRouterSetup
             string installNodeVer = "";
             if (!IsNode22OrNewer(nodeExe, out installNodeVer))
             {
-                if (opts.Silent && HasWinget())
+                string wingetExe = opts.Silent ? FindWingetExecutable() : "";
+                if (!string.IsNullOrEmpty(wingetExe))
                 {
                     if (log != null)
                     {
@@ -1276,7 +1329,7 @@ namespace AntigravityModelRouterSetup
                             log(T("[i] Обнаружен Node.js ", "[i] Detected Node.js ") + (installNodeVer.Length > 0 ? installNodeVer : "< v22") + T(" (требуется v22+). Установка OpenJS.NodeJS.LTS через winget...", " (v22+ required). Installing OpenJS.NodeJS.LTS via winget..."));
                         }
                     }
-                    RunExternalProcess("winget", "install --id OpenJS.NodeJS.LTS -e --silent --accept-package-agreements --accept-source-agreements", "", log);
+                    RunExternalProcess(wingetExe, "install --id OpenJS.NodeJS.LTS -e --silent --accept-package-agreements --accept-source-agreements", "", log);
                     nodeExe = FindNode22Executable();
                 }
                 else
@@ -1921,9 +1974,11 @@ namespace AntigravityModelRouterSetup
             string nodeExe = Program.FindNodeExecutable();
             string detectedVer = "";
             bool installWingetNode = false;
+            string wingetExe = "";
             if (!Program.IsNode22OrNewer(nodeExe, out detectedVer))
             {
-                if (!Program.HasWinget())
+                wingetExe = Program.FindWingetExecutable();
+                if (string.IsNullOrEmpty(wingetExe))
                 {
                     MessageBox.Show(
                         this,
@@ -1964,7 +2019,7 @@ namespace AntigravityModelRouterSetup
                     {
                         AppendLog(Program.T("[i] Установка OpenJS.NodeJS.LTS через winget...", "[i] Installing OpenJS.NodeJS.LTS via winget..."));
                         int wgCode = Program.RunExternalProcess(
-                            "winget",
+                            wingetExe,
                             "install --id OpenJS.NodeJS.LTS -e --silent --accept-package-agreements --accept-source-agreements",
                             "",
                             AppendLog
@@ -2069,7 +2124,22 @@ namespace AntigravityModelRouterSetup
             string openPath = Directory.Exists(_targetDir) ? _targetDir : Path.GetDirectoryName(_targetDir);
             if (!string.IsNullOrEmpty(openPath) && Directory.Exists(openPath))
             {
-                Process.Start("explorer.exe", openPath);
+                try
+                {
+                    using (Process proc = Process.Start("explorer.exe", Program.QuoteArg(openPath)))
+                    {
+                    }
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(
+                        this,
+                        Program.T("Не удалось открыть папку: ", "Failed to open folder: ") + ex.Message,
+                        Program.T("Ошибка", "Error"),
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error
+                    );
+                }
             }
             else
             {
@@ -2146,11 +2216,12 @@ export function buildReleasePackages(rawOpts = {}) {
     const stagedFiles = collectFilesForZip(stageDir);
     fs.mkdirSync(outDir, { recursive: true });
 
+    const cscPath = !zipOnly ? findCscCompiler() : '';
     const expectedZipName = `The-Tunnel-v${version}.zip`;
     const expectedExeName = `The-Tunnel-v${version}-Setup.exe`;
     for (const entryName of fs.readdirSync(outDir)) {
       if (!/^(?:The-Tunnel|Antigravity-Model-Router)-v.+\.(?:zip|exe)$/i.test(entryName)) continue;
-      const keepCurrentExe = !zipOnly && entryName === expectedExeName;
+      const keepCurrentExe = !zipOnly && Boolean(cscPath) && entryName === expectedExeName;
       if (entryName !== expectedZipName && !keepCurrentExe) {
         try {
           fs.unlinkSync(path.join(outDir, entryName));
@@ -2185,7 +2256,6 @@ export function buildReleasePackages(rawOpts = {}) {
     };
 
     let exeOutPath = '';
-    const cscPath = !zipOnly ? findCscCompiler() : '';
     if (!zipOnly && cscPath) {
       const payloadZipPath = path.join(tmpRoot, 'payload.zip');
       const payloadEntries = stagedFiles.map((item) => ({
@@ -2227,12 +2297,14 @@ export function buildReleasePackages(rawOpts = {}) {
       );
       const exeStat = retryWinFsOp(() => fs.statSync(exeOutPath));
       log(isRuPack ? `[✓] Собран автономный установщик: ${exeOutPath} (${(exeStat.size / 1024).toFixed(1)} КБ)` : `[OK] Built standalone installer: ${exeOutPath} (${(exeStat.size / 1024).toFixed(1)} KB)`);
-    } else if (!zipOnly && process.platform === 'win32') {
+    } else if (!zipOnly) {
       const staleExePath = path.join(outDir, expectedExeName);
       if (fs.existsSync(staleExePath)) {
         try { fs.unlinkSync(staleExePath); } catch {}
       }
-      log(isRuPack ? '[WARN] csc.exe (.NET Framework 4.x) не найден — сборка .exe пропущена, создан только ZIP.' : '[WARN] csc.exe (.NET Framework 4.x) not found — skipped .exe build, created ZIP only.');
+      if (process.platform === 'win32') {
+        log(isRuPack ? '[WARN] csc.exe (.NET Framework 4.x) не найден — сборка .exe пропущена, создан только ZIP.' : '[WARN] csc.exe (.NET Framework 4.x) not found — skipped .exe build, created ZIP only.');
+      }
     }
 
     const artifacts = [];
@@ -2284,14 +2356,30 @@ export function buildReleasePackages(rawOpts = {}) {
   }
 }
 
-function parsePackCliArgs(argv = process.argv.slice(2)) {
+export function parsePackCliArgs(argv = process.argv.slice(2)) {
+  const safeArgv = Array.isArray(argv) ? argv : [];
   const opts = { zipOnly: false, outDir: '', silent: false };
-  for (let i = 0; i < argv.length; i++) {
-    const a = String(argv[i] || '').trim();
-    if (a === '--zip-only') opts.zipOnly = true;
-    else if (a === '--silent') opts.silent = true;
-    else if (a === '--out' && i + 1 < argv.length) opts.outDir = String(argv[++i] || '').trim();
-    else if (a.startsWith('--out=')) opts.outDir = a.slice('--out='.length).trim();
+  for (let i = 0; i < safeArgv.length; i++) {
+    const a = String(safeArgv[i] || '').trim();
+    if (!a) continue;
+    if (a === '--zip-only') {
+      opts.zipOnly = true;
+    } else if (a === '--silent') {
+      opts.silent = true;
+    } else if (a === '--out') {
+      const nextVal = i + 1 < safeArgv.length ? String(safeArgv[i + 1] || '').trim() : '';
+      if (!nextVal || nextVal.startsWith('-')) {
+        throw new Error('Missing or invalid value for --out');
+      }
+      opts.outDir = nextVal;
+      i++;
+    } else if (a.startsWith('--out=')) {
+      const val = a.slice('--out='.length).trim();
+      if (!val || val.startsWith('-')) {
+        throw new Error('Missing or invalid value for --out=');
+      }
+      opts.outDir = val;
+    }
   }
   return opts;
 }
@@ -2304,10 +2392,15 @@ const isMain = (() => {
 })();
 
 if (isMain) {
-  const cli = parsePackCliArgs(process.argv.slice(2));
-  buildReleasePackages({
-    zipOnly: cli.zipOnly,
-    outDir: cli.outDir || undefined,
-    silent: cli.silent,
-  });
+  try {
+    const cli = parsePackCliArgs(process.argv.slice(2));
+    buildReleasePackages({
+      zipOnly: cli.zipOnly,
+      outDir: cli.outDir || undefined,
+      silent: cli.silent,
+    });
+  } catch (err) {
+    console.error(`[ERR] ${err?.message || err}`);
+    process.exit(1);
+  }
 }
