@@ -61,10 +61,33 @@ export const TEXT_EXTENSIONS = new Set([
   '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.mts', '.cts',
   '.py', '.go', '.rs', '.java', '.kt', '.cs', '.cpp', '.c', '.h', '.hpp',
   '.rb', '.php', '.swift', '.lua', '.sql', '.graphql', '.proto',
-  '.json', '.jsonc', '.yaml', '.yml', '.toml', '.ini', '.env.example',
+  '.json', '.jsonc', '.yaml', '.yml', '.toml', '.ini',
   '.html', '.htm', '.css', '.scss', '.sass', '.less', '.vue', '.svelte',
   '.md', '.mdx', '.txt', '.sh', '.bash', '.ps1', '.bat', '.cmd', '.xml',
 ]);
+
+export const INDEXABLE_TEXT_FILENAMES = new Set([
+  '.env.example',
+  'dockerfile',
+  'makefile',
+]);
+
+/**
+ * Checks whether a file path or basename is an indexable text file
+ * (matching either TEXT_EXTENSIONS or exact safe filenames like `.env.example`, `Dockerfile`, `Makefile`).
+ * @param {string} [filePathOrBase='']
+ * @param {string} [extOverride='']
+ * @returns {boolean}
+ */
+export function isIndexableTextFile(filePathOrBase = '', extOverride = '') {
+  const raw = String(filePathOrBase || '').trim().replace(/\\/g, '/');
+  const baseLower = raw ? path.posix.basename(raw).toLowerCase() : '';
+  if (baseLower && INDEXABLE_TEXT_FILENAMES.has(baseLower)) return true;
+  const ext = extOverride
+    ? String(extOverride).toLowerCase()
+    : (baseLower ? path.posix.extname(baseLower).toLowerCase() : '');
+  return Boolean(ext) && TEXT_EXTENSIONS.has(ext);
+}
 
 export const CODE_EXTENSIONS = new Set([
   '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.mts', '.cts', '.py', '.go', '.rs', '.json',
@@ -152,7 +175,7 @@ export const MAX_TRIGRAMS_CODE = 4096;
 export const MAX_TRIGRAMS_DOC = 1536;
 export const MAX_TRIGRAMS_PER_FILE = MAX_TRIGRAMS_CODE;
 export const DOC_TRIGRAM_EXTS = new Set(['.md', '.mdx', '.txt', '.rst', '.adoc']);
-const HASH_COMMENT_EXTS = new Set(['.py', '.rb', '.sh', '.bash', '.ps1', '.yaml', '.yml', '.toml', '.ini', '.graphql', '.env.example', '']);
+const HASH_COMMENT_EXTS = new Set(['.py', '.rb', '.sh', '.bash', '.ps1', '.yaml', '.yml', '.toml', '.ini', '.graphql', '']);
 
 export function resolveMaxTrigramsForExt(ext = '') {
   return DOC_TRIGRAM_EXTS.has(String(ext).toLowerCase()) ? MAX_TRIGRAMS_DOC : MAX_TRIGRAMS_CODE;
@@ -199,8 +222,9 @@ export function tokenizeFieldCounts(text) {
 
 export function buildFileSearchStructures(relPath, ext, text, symbols, exportedSymbols, semanticMeta, enableTrigrams) {
   const normExt = String(ext || '').toLowerCase();
+  const baseLower = path.posix.basename(String(relPath || '').replace(/\\/g, '/')).toLowerCase();
   const isDocExt = DOC_TRIGRAM_EXTS.has(normExt);
-  const allowHashComment = HASH_COMMENT_EXTS.has(normExt);
+  const allowHashComment = HASH_COMMENT_EXTS.has(normExt) || baseLower === '.env.example';
   const bodyLines = [];
   const docLines = [];
   const sigExtras = [];
@@ -460,8 +484,13 @@ export function loadJsAliasRules(absRoot = '') {
     }
   } catch {}
 
-  // Longer prefixes win first (e.g. `@/components/*` before `@/*`)
-  result.rules.sort((a, b) => b.prefix.length - a.prefix.length);
+  // More specific rules win first: longer prefix, then exact before wildcard, then longer suffix
+  result.rules.sort(
+    (a, b) =>
+      (b.prefix.length - a.prefix.length) ||
+      (Number(Boolean(a.wildcard)) - Number(Boolean(b.wildcard))) ||
+      (b.suffix.length - a.suffix.length)
+  );
   return result;
 }
 
@@ -479,6 +508,7 @@ export function extractMarkdownSection(rawText = '', sectionQuery = '') {
   const headings = [];
   let inFence = false;
   let fenceChar = '';
+  let fenceLen = 0;
 
   const slugify = (s) => String(s || '')
     .toLowerCase()
@@ -489,16 +519,27 @@ export function extractMarkdownSection(rawText = '', sectionQuery = '') {
 
   for (let i = 0; i < lines.length; i++) {
     const ln = lines[i];
-    const fenceM = /^\s*(`{3,}|~{3,})/.exec(ln);
+    const fenceM = /^\s*(`{3,}|~{3,})(.*)$/.exec(ln);
     if (fenceM) {
+      const marker = fenceM[1];
+      const rest = fenceM[2] || '';
       if (!inFence) {
-        inFence = true;
-        fenceChar = fenceM[1][0];
-      } else if (fenceM[1][0] === fenceChar) {
-        inFence = false;
-        fenceChar = '';
+        // CommonMark: backtick fence info strings cannot contain backticks (rejects inline ```foo``` spans)
+        if (marker[0] !== '`' || !rest.includes('`')) {
+          inFence = true;
+          fenceChar = marker[0];
+          fenceLen = marker.length;
+          continue;
+        }
+      } else {
+        // CommonMark: closing fence must match char, be >= opening length, and have only trailing whitespace
+        if (marker[0] === fenceChar && marker.length >= fenceLen && /^\s*$/.test(rest)) {
+          inFence = false;
+          fenceChar = '';
+          fenceLen = 0;
+        }
+        continue;
       }
-      continue;
     }
     if (inFence) continue;
     const hM = /^\s*(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/.exec(ln);
@@ -572,7 +613,7 @@ export function buildGraphUncertaintyNote({ mode = '', target = '', ws = null, r
   const hasTarget = ws.files.has(cleanTarget) || Boolean(ws.filesLower?.has(cleanTarget.toLowerCase()));
   if (cleanTarget && !hasTarget) {
     const ext = path.posix.extname(cleanTarget).toLowerCase();
-    if (ext && !TEXT_EXTENSIONS.has(ext)) {
+    if (ext && !isIndexableTextFile(cleanTarget, ext)) {
       return `⚠️ [Graph Uncertainty] "${cleanTarget}" uses unindexed extension (${ext}); static graph cannot trace it.`;
     }
     return `⚠️ [Graph Uncertainty] "${cleanTarget}" is not in the warm RAM index (${totalFiles} files); check exact path or warm workspace.`;
@@ -742,12 +783,12 @@ export function resolveImportRel(fromRel, spec, filesMap, options = {}) {
   // JS/TS tsconfig.json / jsconfig.json paths & package.json #imports aliases
   const jsAliases = options?.jsAliases;
   if (jsAliases && typeof jsAliases === 'object') {
-    const rawSpec = spec.split('?')[0].trim(); // keep leading `#` for package.json imports
+    const aliasSpec = cleanSpec; // preserves leading `#` for package.json #imports while stripping trailing `#fragment`
     const rules = Array.isArray(jsAliases.rules) ? jsAliases.rules : [];
     for (const rule of rules) {
       const isWildcard = typeof rule.wildcard === 'boolean' ? rule.wildcard : true;
       if (!isWildcard) {
-        if (rawSpec === rule.prefix) {
+        if (aliasSpec === rule.prefix) {
           for (const t of rule.targets) {
             const hit = probeJoinedCandidates(t);
             if (hit) return hit;
@@ -756,25 +797,25 @@ export function resolveImportRel(fromRel, spec, filesMap, options = {}) {
         continue;
       }
       if (
-        rawSpec.length >= rule.prefix.length + rule.suffix.length &&
-        rawSpec.startsWith(rule.prefix) &&
-        (!rule.suffix || rawSpec.endsWith(rule.suffix))
+        aliasSpec.length >= rule.prefix.length + rule.suffix.length &&
+        aliasSpec.startsWith(rule.prefix) &&
+        (!rule.suffix || aliasSpec.endsWith(rule.suffix))
       ) {
-        const matchedMid = rawSpec.slice(
+        const matchedMid = aliasSpec.slice(
           rule.prefix.length,
-          rule.suffix ? rawSpec.length - rule.suffix.length : undefined
+          rule.suffix ? aliasSpec.length - rule.suffix.length : undefined
         );
         for (const t of rule.targets) {
           const expanded = t.includes('*')
-            ? t.replace(/\*/g, matchedMid)
+            ? t.replace(/\*/g, () => matchedMid)
             : (matchedMid ? `${t}/${matchedMid}` : t);
           const hit = probeJoinedCandidates(expanded);
           if (hit) return hit;
         }
       }
     }
-    if (jsAliases.baseUrl && !rawSpec.startsWith('#') && !rawSpec.startsWith('node:')) {
-      const hit = probeJoinedCandidates(path.posix.join(jsAliases.baseUrl, rawSpec));
+    if (jsAliases.baseUrl && !aliasSpec.startsWith('#') && !aliasSpec.startsWith('node:')) {
+      const hit = probeJoinedCandidates(path.posix.join(jsAliases.baseUrl, aliasSpec));
       if (hit) return hit;
     }
   }
@@ -1076,20 +1117,51 @@ export function extractExplicitFileMatches(text = '', filesMap) {
   const mentions = String(text).match(FILE_MENTION_RE) || [];
   if (mentions.length === 0) return matched;
 
-  const normMentions = mentions
-    .map((m) => m.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '').toLowerCase())
-    .filter(Boolean);
+  const normMentions = Array.from(
+    new Set(
+      mentions
+        .map((m) => m.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/\/\.\//g, '/').replace(/^\.\//, '').replace(/^\/+/, '').toLowerCase())
+        .filter(Boolean)
+    )
+  );
   if (normMentions.length === 0) return matched;
 
+  const fileEntries = [];
   for (const rel of filesMap.keys()) {
     const relLower = rel.toLowerCase();
-    const baseLower = path.posix.basename(relLower);
-    for (const men of normMentions) {
-      if (relLower === men || relLower.endsWith(`/${men}`) || baseLower === men) {
-        matched.add(rel);
-        break;
+    fileEntries.push({
+      rel,
+      relLower,
+      baseLower: path.posix.basename(relLower),
+      hasSlash: relLower.includes('/'),
+    });
+  }
+
+  for (const men of normMentions) {
+    let foundDirect = false;
+    for (const fe of fileEntries) {
+      if (fe.relLower === men || fe.relLower.endsWith(`/${men}`) || fe.baseLower === men) {
+        matched.add(fe.rel);
+        foundDirect = true;
       }
     }
+    if (foundDirect || !men.includes('/')) continue;
+
+    // Match absolute or parent-prefixed paths (Windows/POSIX) against longest multi-segment workspace path
+    let bestLen = 0;
+    let bestMatches = [];
+    for (const fe of fileEntries) {
+      if (!fe.hasSlash) continue;
+      if (men.endsWith(`/${fe.relLower}`)) {
+        if (fe.relLower.length > bestLen) {
+          bestLen = fe.relLower.length;
+          bestMatches = [fe.rel];
+        } else if (fe.relLower.length === bestLen) {
+          bestMatches.push(fe.rel);
+        }
+      }
+    }
+    for (const rel of bestMatches) matched.add(rel);
   }
   return matched;
 }
@@ -1737,19 +1809,85 @@ export function inferEffectiveSymbolEndLine(entry, syms, symStart, rawSymEnd, fa
     const firstLine = chunkLines[0] || '';
 
     if (entry?.ext === '.py') {
-      let sawColon = /:\s*(?:#.*)?$/.test(firstLine);
-      const hasInlinePyBody = /:\s*\S/.test(firstLine.replace(/#.*$/, ''));
+      const scanPyHeaderLine = (ln, st) => {
+        const s = String(ln || '');
+        let idx = 0;
+        while (idx < s.length) {
+          const ch = s[idx];
+          if (st.quote) {
+            if (ch === '\\' && idx + 1 < s.length) {
+              idx += 2;
+              continue;
+            }
+            if (st.quote.length === 3) {
+              if (s.startsWith(st.quote, idx)) {
+                st.quote = '';
+                idx += 3;
+                continue;
+              }
+              idx++;
+              continue;
+            }
+            if (ch === st.quote) st.quote = '';
+            idx++;
+            continue;
+          }
+          if (ch === '#') break;
+          if (ch === "'" || ch === '"') {
+            if (s[idx + 1] === ch && s[idx + 2] === ch) {
+              st.quote = ch + ch + ch;
+              idx += 3;
+            } else {
+              st.quote = ch;
+              idx++;
+            }
+            continue;
+          }
+          if (ch === '(') st.parenDepth++;
+          else if (ch === ')') st.parenDepth = Math.max(0, st.parenDepth - 1);
+          else if (ch === '[') st.bracketDepth++;
+          else if (ch === ']') st.bracketDepth = Math.max(0, st.bracketDepth - 1);
+          else if (ch === '{') st.braceDepth++;
+          else if (ch === '}') st.braceDepth = Math.max(0, st.braceDepth - 1);
+          else if (ch === ':' && st.parenDepth === 0 && st.bracketDepth === 0 && st.braceDepth === 0) {
+            st.sawColon = true;
+            let tailIdx = idx + 1;
+            while (tailIdx < s.length && (s[tailIdx] === ' ' || s[tailIdx] === '\t')) tailIdx++;
+            if (tailIdx < s.length && s[tailIdx] !== '#') {
+              st.hasInlineBody = true;
+            }
+            break;
+          }
+          idx++;
+        }
+        if (st.quote.length === 1 && !s.endsWith('\\')) {
+          st.quote = '';
+        }
+      };
+
+      const pyHeader = {
+        parenDepth: 0,
+        bracketDepth: 0,
+        braceDepth: 0,
+        quote: '',
+        sawColon: false,
+        hasInlineBody: false,
+      };
+      scanPyHeaderLine(firstLine, pyHeader);
       let lastBodyIdx = 0;
       for (let i = 1; i < chunkLines.length; i++) {
         const ln = chunkLines[i];
         const trimmed = ln.trim();
-        if (!trimmed || trimmed.startsWith('#')) continue;
-        const lineIndent = ln.match(/^[ \t]*/)?.[0].length || 0;
-        if (!sawColon && !hasInlinePyBody) {
-          if (/:\s*(?:#.*)?$/.test(ln)) sawColon = true;
-          lastBodyIdx = i;
+        if (!pyHeader.sawColon) {
+          const wasInString = Boolean(pyHeader.quote);
+          scanPyHeaderLine(ln, pyHeader);
+          if (wasInString || (trimmed && !trimmed.startsWith('#'))) {
+            lastBodyIdx = i;
+          }
           continue;
         }
+        if (!trimmed || trimmed.startsWith('#')) continue;
+        const lineIndent = ln.match(/^[ \t]*/)?.[0].length || 0;
         if (lineIndent <= declIndent) {
           break;
         }
@@ -1758,7 +1896,7 @@ export function inferEffectiveSymbolEndLine(entry, syms, symStart, rawSymEnd, fa
       if (lastBodyIdx > 0) {
         return Math.min(totalLines, symStart + lastBodyIdx);
       }
-      if (hasInlinePyBody && lastBodyIdx === 0) {
+      if (pyHeader.hasInlineBody && lastBodyIdx === 0) {
         return symStart;
       }
     } else {

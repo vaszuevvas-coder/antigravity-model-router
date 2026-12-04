@@ -602,8 +602,17 @@ test('4. SEAM-021: background embedTexts/indexWorkspaceVectors/indexSkillVectors
 
   // Verify static wiring of P0 guard in scheduleBackgroundGpuWarm and priority:'background' in ram-search catch-up
   const mcpSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'ram-memory-mcp.mjs'), 'utf8');
-  assert.match(mcpSrc, /function scheduleBackgroundGpuWarm[\s\S]{0,1600}isForegroundGpuLeaseActive\(\) \|\| isLocalChatActive\(\) \|\| activeChatIpcCount > 0/);
-  assert.match(mcpSrc, /indexSingleFileVector\(wsAbsRoot,\s*relPath,\s*liveEntry\.buf,\s*\{\s*priority:\s*'background'\s*\}\)/);
+  const bgWarmStart = mcpSrc.indexOf('function scheduleBackgroundGpuWarm');
+  const debouncedStart = mcpSrc.indexOf('function scheduleDebouncedFileReindex');
+  const scheduleWarmStart = mcpSrc.indexOf('function scheduleWarm(');
+  assert.ok(bgWarmStart >= 0 && debouncedStart > bgWarmStart && scheduleWarmStart > debouncedStart);
+  const bgWarmSrc = mcpSrc.slice(bgWarmStart, debouncedStart);
+  const debouncedSrc = mcpSrc.slice(debouncedStart, scheduleWarmStart);
+  assert.match(bgWarmSrc, /isForegroundGpuLeaseActive\(\) \|\| isLocalChatActive\(\) \|\| activeChatIpcCount > 0/);
+  assert.match(
+    debouncedSrc,
+    /(?:const\s+indexSingleFileFn\s*=[^\n]*\bindexSingleFileVector\b[\s\S]*indexSingleFileFn|indexSingleFileVector)\(wsAbsRoot,\s*relPath,\s*liveEntry\.buf,\s*\{\s*priority:\s*'background'\s*\}\)/
+  );
   const ramSearchSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'ram', 'ram-search.mjs'), 'utf8');
   assert.match(ramSearchSrc, /indexWorkspaceVectors\(ws\.absRoot,\s*new Map\(ws\.files\),\s*\{\s*maxNewFiles:\s*220,\s*priority:\s*'background'\s*\}\)/);
 });
