@@ -118,7 +118,45 @@ export function computeBipartiteSymbolPPR(
   };
 
   // Call graph edges (forward 1.0, backward 0.68 to trace 2..3-hop caller/callee bridges)
-  if (graph.callersOf) {
+  const hasCalleesOf =
+    graph.calleesOf &&
+    typeof graph.calleesOf.entries === 'function' &&
+    (graph.calleesOf.size > 0 || !graph.callersOf || graph.callersOf.size === 0);
+
+  if (hasCalleesOf) {
+    for (const [callerName, calleesBucket] of graph.calleesOf.entries()) {
+      for (const calleeEdge of calleesBucket.values()) {
+        if (!calleeEdge?.name) continue;
+        const allCalleeIds = nameToIds.get(calleeEdge.name);
+        if (!allCalleeIds || allCalleeIds.length === 0) continue;
+
+        let calleeIds;
+        if (calleeEdge.file) {
+          const exactCalleeIds = allCalleeIds.filter((vid) => nodes[vid].file === calleeEdge.file);
+          calleeIds = exactCalleeIds.length > 0 ? exactCalleeIds : (fileToIds.get(calleeEdge.file) || []).slice(0, 1);
+        } else {
+          calleeIds = allCalleeIds;
+        }
+        if (!calleeIds || calleeIds.length === 0) continue;
+
+        const callerFile = calleeEdge.callerFile || '';
+        let targetIds;
+        if (callerFile) {
+          const callerCandidates = (nameToIds.get(callerName) || []).filter((cid) => nodes[cid].file === callerFile);
+          targetIds = callerCandidates.length > 0 ? callerCandidates : (fileToIds.get(callerFile) || []).slice(0, 1);
+        } else {
+          targetIds = nameToIds.get(callerName) || [];
+        }
+
+        for (const u of targetIds) {
+          for (const v of calleeIds) {
+            addWeightedEdge(u, v, 1.0);
+            addWeightedEdge(v, u, 0.68);
+          }
+        }
+      }
+    }
+  } else if (graph.callersOf) {
     for (const [calleeName, callersBucket] of graph.callersOf.entries()) {
       const calleeIds = nameToIds.get(calleeName);
       if (!calleeIds || calleeIds.length === 0) continue;
@@ -1064,11 +1102,13 @@ export function verifyExportArityAndKeyContracts(editedRelPath = '', editedText 
     return { valid: true, issues: [], formattedAlert: '' };
   }
 
-  const editedNorm = editedRelPath.replace(/\\/g, '/').replace(/^\.\//, '');
+  const isWin = process.platform === 'win32';
+  const normPathCmp = (p) => (isWin ? p.toLowerCase() : p);
+  const editedNorm = path.posix.normalize(editedRelPath.replace(/\\/g, '/')).replace(/^\/+/, '').replace(/^\.\//, '');
   const ext = path.posix.extname(editedNorm);
   const editedNoExt = ext ? editedNorm.slice(0, -ext.length) : editedNorm;
-  const baseNoExt = path.posix.basename(editedNorm, ext);
-  const baseWithExt = path.posix.basename(editedNorm);
+  const editedNormCmp = normPathCmp(editedNorm);
+  const editedNoExtCmp = normPathCmp(editedNoExt);
   const editedHasDir = editedNorm.includes('/');
   const issues = [];
   const importRe = /import\s+(?:(type\s+)|(?:[A-Za-z0-9_$]+\s*,\s*)?)\{([^}]+)\}\s*from\s*['"]([^'"]+)['"]/g;
@@ -1088,15 +1128,24 @@ export function verifyExportArityAndKeyContracts(editedRelPath = '', editedText 
       if (im[1]) continue; // skip `import type { ... }`
       const spec = im[3].replace(/\\/g, '/');
       if (spec.startsWith('.')) {
-        const resolvedSpec = path.posix.normalize(path.posix.join(depDir === '.' ? '' : depDir, spec));
+        const resolvedSpec = path.posix.normalize(path.posix.join(depDir === '.' ? '' : depDir, spec)).replace(/^\.\//, '');
         const specExt = path.posix.extname(resolvedSpec);
         const resolvedNoExt = specExt ? resolvedSpec.slice(0, -specExt.length) : resolvedSpec;
-        if (resolvedSpec !== editedNorm && resolvedNoExt !== editedNoExt) continue;
+        if (normPathCmp(resolvedSpec) !== editedNormCmp && normPathCmp(resolvedNoExt) !== editedNoExtCmp) continue;
+      } else if (spec.startsWith('/')) {
+        const specNorm = path.posix.normalize(spec).replace(/^\/+/, '');
+        const specExt = path.posix.extname(specNorm);
+        const specNormNoExt = specExt ? specNorm.slice(0, -specExt.length) : specNorm;
+        if (normPathCmp(specNorm) !== editedNormCmp && normPathCmp(specNormNoExt) !== editedNoExtCmp) continue;
       } else {
-        if (editedHasDir && !spec.startsWith('/')) continue;
-        const specBase = path.posix.basename(spec);
-        const specNoExt = path.posix.basename(spec, path.posix.extname(spec));
-        if (specBase !== baseWithExt && specNoExt !== baseNoExt) continue;
+        // Reject bare package/builtin specifiers (e.g. 'path', 'utils', '@org/path');
+        // only allow explicit nested workspace-path aliases matching editedNorm/editedNoExt directly.
+        if (!editedHasDir) continue;
+        const specNorm = path.posix.normalize(spec).replace(/^\.\//, '');
+        if (!specNorm.includes('/') || specNorm.startsWith('@')) continue;
+        const specExt = path.posix.extname(specNorm);
+        const specNormNoExt = specExt ? specNorm.slice(0, -specExt.length) : specNorm;
+        if (normPathCmp(specNorm) !== editedNormCmp && normPathCmp(specNormNoExt) !== editedNoExtCmp) continue;
       }
 
       for (const item of im[2].split(',')) {
@@ -1130,11 +1179,21 @@ export function verifyExportArityAndKeyContracts(editedRelPath = '', editedText 
         if (maskedCode[postIdx] === '{') continue;
         if (maskedCode[postIdx] === ':') {
           const lineStartIdx = maskedCode.lastIndexOf('\n', cm.index - 1) + 1;
-          const beforeOnLine = maskedCode.slice(lineStartIdx, cm.index).trim();
+          const rawBeforeOnLine = maskedCode.slice(lineStartIdx, cm.index);
+          const lastDelimIdx = Math.max(
+            rawBeforeOnLine.lastIndexOf('{'),
+            rawBeforeOnLine.lastIndexOf(';'),
+            rawBeforeOnLine.lastIndexOf(',')
+          );
+          const beforeOnLine = (lastDelimIdx >= 0 ? rawBeforeOnLine.slice(lastDelimIdx + 1) : rawBeforeOnLine).trim();
+          const hasExplicitDeclMod = /\b(?:abstract|public|private|protected|override|readonly|declare|static)\b/.test(beforeOnLine);
           const isDeclPosition =
             beforeOnLine === '' ||
-            /^(?:[{,;]\s*)?(?:(?:public|private|protected|readonly|override|abstract|static|async|get|set)\s+)*\*?$/.test(beforeOnLine);
+            /^(?:(?:public|private|protected|readonly|override|abstract|declare|static|async|get|set)(?:\s+(?=\S)|\s*$))*\*?$/.test(beforeOnLine);
           if (isDeclPosition) {
+            const beforeMatch = maskedCode.slice(Math.max(0, cm.index - 64), cm.index).trimEnd();
+            const prevNonWs = beforeMatch.length > 0 ? beforeMatch[beforeMatch.length - 1] : '';
+            const isAfterTernaryOrCase = prevNonWs === '?' || /(?:^|[^A-Za-z0-9_$])case$/.test(beforeMatch);
             let k = postIdx + 1;
             let tp = 0; let tb = 0; let tbr = 0; let ta = 0;
             let expectingTypeStart = true;
@@ -1160,11 +1219,28 @@ export function verifyExportArityAndKeyContracts(editedRelPath = '', editedText 
                 tb++; k++; continue;
               }
               if (tc === '}') {
+                if (tb === 0 && tp === 0 && tbr === 0 && ta === 0) {
+                  if (!expectingTypeStart && (hasExplicitDeclMod || !isAfterTernaryOrCase)) {
+                    isMethodBody = true;
+                  }
+                  break;
+                }
                 tb = Math.max(0, tb - 1);
                 if (tb === 0 && tp === 0 && tbr === 0 && ta === 0) expectingTypeStart = false;
                 k++; continue;
               }
-              if (tc === ';' && tb === 0 && tp === 0 && tbr === 0 && ta === 0) break;
+              if (tc === ';' && tb === 0 && tp === 0 && tbr === 0 && ta === 0) {
+                if (hasExplicitDeclMod || !isAfterTernaryOrCase) {
+                  isMethodBody = true;
+                }
+                break;
+              }
+              if (tc === ',' && tb === 0 && tp === 0 && tbr === 0 && ta === 0 && !expectingTypeStart) {
+                if (hasExplicitDeclMod || !isAfterTernaryOrCase) {
+                  isMethodBody = true;
+                }
+                break;
+              }
               if (tb === 0) {
                 if (tc === '|' || tc === '&' || tc === ',' || tc === '?' || tc === ':') expectingTypeStart = true;
                 else if (/[A-Za-z0-9_$]/.test(tc)) {

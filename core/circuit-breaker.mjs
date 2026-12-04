@@ -15,6 +15,7 @@ import { ensureTunnelCacheDir, pruneObjectMapByTimestamp, resolveTunnelCacheDir 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = join(__dirname, '..');
 const COOLDOWN_MS = 5 * 60 * 1000; // 5 минут авто-восстановления
+const OSCILLATION_WINDOW_MS = 10 * 60 * 1000; // 10 минут окна семантической осцилляции
 const BUCKET_TTL_MS = 30 * 60 * 1000; // 30 минут хранения неактивных бакетов
 const MAX_BUCKETS = 64;
 
@@ -102,20 +103,46 @@ function normalizeStore(raw, protectedKeys = null) {
       if (!k || UNSAFE_CONVO_KEYS.has(k)) continue;
       sanitizedMap[k] = sanitizeState(b);
     }
-    const protectedSet = new Set(Array.isArray(protectedKeys) ? protectedKeys : []);
-    const cleaned = pruneObjectMapByTimestamp(sanitizedMap, {
-      maxEntries: MAX_BUCKETS,
-      maxAgeMs: BUCKET_TTL_MS,
-      now,
-      getTs: (b) => {
-        if (b?.updatedAt) {
-          const parsed = Date.parse(b.updatedAt);
-          if (Number.isFinite(parsed) && parsed > 0) return parsed;
-        }
-        return 0;
-      },
-      keepPredicate: (k, b) => Boolean((b?.status && b.status !== 'CLOSED') || protectedSet.has(k)),
-    });
+    const getBucketTs = (b) => {
+      if (b?.updatedAt) {
+        const parsed = Date.parse(b.updatedAt);
+        if (Number.isFinite(parsed) && parsed > 0) return parsed;
+      }
+      return 0;
+    };
+    const protectedSet = new Set(
+      (Array.isArray(protectedKeys) ? protectedKeys : []).filter((k) => typeof k === 'string' && k && !UNSAFE_CONVO_KEYS.has(k))
+    );
+    const protectedEntries = [];
+    const remainingMap = Object.create(null);
+    for (const [k, b] of Object.entries(sanitizedMap)) {
+      if (protectedSet.has(k)) {
+        protectedEntries.push({ k, b, ts: getBucketTs(b) });
+      } else {
+        remainingMap[k] = b;
+      }
+    }
+    if (protectedEntries.length > MAX_BUCKETS) {
+      protectedEntries.sort((a, c) => c.ts - a.ts);
+    }
+    const keptProtected = protectedEntries.slice(0, MAX_BUCKETS);
+    const remainingLimit = Math.max(0, MAX_BUCKETS - keptProtected.length);
+    const cleaned = {};
+    for (const entry of keptProtected) {
+      cleaned[entry.k] = entry.b;
+    }
+    if (remainingLimit > 0) {
+      const prunedOthers = pruneObjectMapByTimestamp(remainingMap, {
+        maxEntries: remainingLimit,
+        maxAgeMs: BUCKET_TTL_MS,
+        now,
+        getTs: getBucketTs,
+        keepPredicate: (_k, b) => Boolean(b?.status && b.status !== 'CLOSED'),
+      });
+      for (const [k, b] of Object.entries(prunedOthers)) {
+        if (!Object.hasOwn(cleaned, k)) cleaned[k] = b;
+      }
+    }
     return { version: 2, buckets: cleaned };
   }
   // Legacy single-bucket migration
@@ -190,8 +217,9 @@ function computeStoreNextExpiryAt(store) {
  * @param {any} raw
  * @returns {typeof DEFAULT_STATE}
  */
-function sanitizeState(raw) {
+function sanitizeState(raw, { maxHistoryAgeMs = OSCILLATION_WINDOW_MS, applyAutoCooldown = true } = {}) {
   const now = Date.now();
+  const retentionMs = Number.isFinite(maxHistoryAgeMs) && maxHistoryAgeMs > 0 ? maxHistoryAgeMs : OSCILLATION_WINDOW_MS;
   const state = {
     ...DEFAULT_STATE,
     ...(raw && typeof raw === 'object' ? raw : {}),
@@ -203,19 +231,19 @@ function sanitizeState(raw) {
     ? resolveBucketCooldownAnchorMs(state)
     : 0;
 
-  // Age-prune stale editHashes and errorFingerprints past COOLDOWN_MS
+  // Age-prune stale editHashes and errorFingerprints past retention window (10m for semantic oscillation)
   state.editHashes = state.editHashes.filter((h) => {
     const t = parseTsMs(h?.ts);
-    return t === 0 || now - t <= COOLDOWN_MS;
+    return t === 0 || now - t <= retentionMs;
   });
   state.errorFingerprints = state.errorFingerprints.filter((ef) => {
     const t = parseTsMs(ef?.ts);
-    return t === 0 || now - t <= COOLDOWN_MS;
+    return t === 0 || now - t <= retentionMs;
   });
 
   // Авто-восстановление (Auto-Cooldown & Self-Heal):
   // Если status === 'TRIPPED' или 'WARNING' и прошло более 5 минут — сбрасываем статус в 'CLOSED'
-  if (state.status === 'TRIPPED' || state.status === 'WARNING') {
+  if (applyAutoCooldown && (state.status === 'TRIPPED' || state.status === 'WARNING')) {
     const anchorTs = prePruneAnchorTs || resolveBucketCooldownAnchorMs(state);
     if (anchorTs > 0 && now - anchorTs > COOLDOWN_MS) {
       const prevTargetNorm = normTargetCompare(state.targetFile || '');
@@ -382,9 +410,10 @@ export function recordEditStateHash(opts = {}) {
   let count = 0;
   let bucketSnapshot = createInitialState();
   updateJsonAtomicSync(getCircuitFile(), createInitialStore, (rawStore) => {
-    const store = normalizeStore(rawStore);
-    const state = sanitizeState(store.buckets[bucketKey]);
-    const now = new Date().toISOString();
+    const store = normalizeStore(rawStore, [bucketKey]);
+    const state = sanitizeState(Object.hasOwn(store.buckets, bucketKey) ? store.buckets[bucketKey] : undefined);
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
     state.updatedAt = now;
 
     state.editHashes.push({
@@ -400,6 +429,8 @@ export function recordEditStateHash(opts = {}) {
     const fileEdits = state.editHashes
       .filter((e) => {
         if (!e || typeof e.filePath !== 'string' || !e.filePath.trim()) return false;
+        const t = parseTsMs(e.ts);
+        if (t > 0 && nowMs - t > COOLDOWN_MS) return false;
         const ep = resolveScopedFilePath(e.filePath, workspaceRoot);
         return (process.platform === 'win32' ? ep.toLowerCase() : ep) === normTarget;
       })
@@ -423,9 +454,13 @@ export function recordEditStateHash(opts = {}) {
       const warnTargetNorm = resolvedWarnTarget
         ? (process.platform === 'win32' ? resolvedWarnTarget.toLowerCase() : resolvedWarnTarget)
         : '';
+      const hasRecentErrors = state.errorFingerprints.some((ef) => {
+        const t = parseTsMs(ef?.ts);
+        return t === 0 || nowMs - t <= COOLDOWN_MS;
+      });
       const isEditLoopWarning =
         /^Warning:\s*repeated file state\b/i.test(String(state.reason || '')) ||
-        (!/^Warning:\s*repeated error\b/i.test(String(state.reason || '')) && state.errorFingerprints.length === 0);
+        (!/^Warning:\s*repeated error\b/i.test(String(state.reason || '')) && !hasRecentErrors);
       if (warnTargetNorm && warnTargetNorm === normTarget && isEditLoopWarning) {
         state.status = 'CLOSED';
         state.repeatCount = 0;
@@ -491,9 +526,10 @@ export function recordErrorFingerprint(opts = {}) {
 
   let bucketSnapshot = createInitialState();
   updateJsonAtomicSync(getCircuitFile(), createInitialStore, (rawStore) => {
-    const store = normalizeStore(rawStore);
-    const state = sanitizeState(store.buckets[bucketKey]);
-    const now = new Date().toISOString();
+    const store = normalizeStore(rawStore, [bucketKey]);
+    const state = sanitizeState(Object.hasOwn(store.buckets, bucketKey) ? store.buckets[bucketKey] : undefined);
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
     state.updatedAt = now;
 
     state.errorFingerprints.push({
@@ -508,13 +544,18 @@ export function recordErrorFingerprint(opts = {}) {
       state.errorFingerprints = state.errorFingerprints.slice(-10);
     }
 
-    const recent5 = state.errorFingerprints.slice(-5);
+    const activeErrors = state.errorFingerprints.filter((ef) => {
+      const t = parseTsMs(ef?.ts);
+      return t === 0 || nowMs - t <= COOLDOWN_MS;
+    });
+
+    const recent5 = activeErrors.slice(-5);
     const countInLast5 = recent5.filter((e) => e.fingerprint === fingerprint).length;
 
-    const last3 = state.errorFingerprints.slice(-3);
+    const last3 = activeErrors.slice(-3);
     const consecutive3 = last3.length === 3 && last3.every((e) => e.fingerprint === fingerprint);
 
-    const last2 = state.errorFingerprints.slice(-2);
+    const last2 = activeErrors.slice(-2);
     const consecutive2 = last2.length === 2 && last2.every((e) => e.fingerprint === fingerprint);
 
     if (consecutive3 || countInLast5 >= 3) {
@@ -582,8 +623,8 @@ export function recordCleanSuccess(filePathOrOpts = '') {
 
   let bucketSnapshot = createInitialState();
   updateJsonAtomicSync(getCircuitFile(), createInitialStore, (rawStore) => {
-    const store = normalizeStore(rawStore);
-    const state = sanitizeState(store.buckets[bucketKey]);
+    const store = normalizeStore(rawStore, [bucketKey]);
+    const state = sanitizeState(Object.hasOwn(store.buckets, bucketKey) ? store.buckets[bucketKey] : undefined);
     state.updatedAt = new Date().toISOString();
 
     // Очищаем старые отпечатки ошибок и хеши повторов по данному файлу (или командные при общем успехе)
@@ -705,9 +746,11 @@ export function detectSemanticOscillation(bucketOrOpts = {}) {
       ruledOutHashes: [],
     };
   }
-  const state = isBucket ? sanitizeState(bucketOrOpts) : loadState(bucketOrOpts);
+  const state = isBucket
+    ? sanitizeState(bucketOrOpts, { maxHistoryAgeMs: OSCILLATION_WINDOW_MS, applyAutoCooldown: false })
+    : loadState(bucketOrOpts);
   const now = Date.now();
-  const windowMs = 10 * 60 * 1000;
+  const windowMs = OSCILLATION_WINDOW_MS;
 
   const recentEdits = (state.editHashes || []).filter((e) => {
     const ts = e?.ts ? new Date(e.ts).getTime() : 0;
@@ -810,6 +853,10 @@ const UNSAFE_CONVO_KEYS = new Set([
   'isPrototypeOf',
   'propertyIsEnumerable',
   'toLocaleString',
+  '__defineGetter__',
+  '__defineSetter__',
+  '__lookupGetter__',
+  '__lookupSetter__',
 ]);
 
 function sanitizeConvoKey(conversationId = 'default') {
@@ -827,8 +874,10 @@ export function resetToolRoundHistory(opts = {}) {
       delete convos[convoKey];
       return { convos };
     }, { spaces: 0 });
-  } catch {}
-  return { ok: true };
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Failed to reset tool round history' };
+  }
 }
 
 /**
@@ -879,16 +928,16 @@ export function recordAndCheckStalledToolRound(opts = {}) {
       const last = history.length > 0 ? history[history.length - 1] : null;
       const current = { tool: cleanTool, callSig, resHash, isError: Boolean(isError), ts: nowMs };
 
-      if (last && last.callSig === current.callSig && last.resHash === current.resHash) {
-        stalled = true;
-        repeatRounds = Number(last.streak || 1) + 1;
-        current.streak = repeatRounds;
-        reason = 'identical_tool_evidence_consecutive_rounds';
-      } else if (last && last.isError && current.isError && last.tool === current.tool && last.callSig === current.callSig) {
+      if (last && last.isError && current.isError && last.tool === current.tool && last.callSig === current.callSig) {
         stalled = true;
         repeatRounds = Number(last.streak || 1) + 1;
         current.streak = repeatRounds;
         reason = 'consecutive_identical_tool_failures';
+      } else if (last && !last.isError && !current.isError && last.callSig === current.callSig && last.resHash === current.resHash) {
+        stalled = true;
+        repeatRounds = Number(last.streak || 1) + 1;
+        current.streak = repeatRounds;
+        reason = 'identical_tool_evidence_consecutive_rounds';
       } else {
         current.streak = 1;
       }
