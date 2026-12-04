@@ -65,13 +65,15 @@ function stripUtf8Bom(raw) {
   return raw.charCodeAt(0) === 0xFEFF ? raw.slice(1) : raw;
 }
 
-export function removePathWithRetry(targetPath, { recursive = false } = {}) {
+export function removePathWithRetry(targetPath, { recursive = false, _fs = null } = {}) {
+  const rmFn = _fs?.rmSync || rmSync;
+  const unlinkFn = _fs?.unlinkSync || unlinkSync;
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       if (recursive) {
-        rmSync(targetPath, { recursive: true, force: true });
+        rmFn(targetPath, { recursive: true, force: true });
       } else {
-        unlinkSync(targetPath);
+        unlinkFn(targetPath);
       }
       return true;
     } catch (err) {
@@ -158,6 +160,13 @@ export function withFileLockSync(targetPath, fn, options = {}) {
     throw new TypeError('Invalid targetPath');
   }
   const opts = options && typeof options === 'object' ? options : {};
+  const fsOps = opts._fs && typeof opts._fs === 'object' ? opts._fs : null;
+  const statSyncFn = fsOps?.statSync || statSync;
+  const readdirSyncFn = fsOps?.readdirSync || readdirSync;
+  const readFileSyncFn = fsOps?.readFileSync || readFileSync;
+  const renameSyncFn = fsOps?.renameSync || renameSync;
+  const unlinkSyncFn = fsOps?.unlinkSync || unlinkSync;
+  const rmdirSyncFn = fsOps?.rmdirSync || rmdirSync;
   const maxWaitMs = Number.isFinite(Number(opts.maxWaitMs)) && Number(opts.maxWaitMs) > 0
     ? Number(opts.maxWaitMs)
     : 5000;
@@ -236,16 +245,16 @@ export function withFileLockSync(targetPath, fn, options = {}) {
           zombieProbeCount++;
         }
         try {
-          const st = statSync(activeLockDir);
+          const st = statSyncFn(activeLockDir);
           if (!st.isDirectory()) {
             const corruptPath = `${activeLockDir}.stale.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
             let removedCorrupt = false;
             try {
-              renameSync(activeLockDir, corruptPath);
+              renameSyncFn(activeLockDir, corruptPath);
               removedCorrupt = true;
-              removePathWithRetry(corruptPath, { recursive: false });
+              removePathWithRetry(corruptPath, { recursive: false, _fs: fsOps });
             } catch {
-              removedCorrupt = removePathWithRetry(activeLockDir, { recursive: false });
+              removedCorrupt = removePathWithRetry(activeLockDir, { recursive: false, _fs: fsOps });
             }
             if (removedCorrupt) {
               continue;
@@ -255,7 +264,7 @@ export function withFileLockSync(targetPath, fn, options = {}) {
           } else {
             let effectiveStaleMs = staleLockMs;
             try {
-              const ownerRaw = readFileSync(activeOwnerFile, 'utf-8');
+              const ownerRaw = readFileSyncFn(activeOwnerFile, 'utf-8');
               const parts = String(ownerRaw || '').split(':');
               const ownerPid = Number(parts[0]);
               const ownerTs = Number(parts[1]) || st.mtimeMs;
@@ -285,8 +294,8 @@ export function withFileLockSync(targetPath, fn, options = {}) {
               // Atomically claim stale lock before removal to prevent TOCTOU double-eviction
               const stalePath = `${activeLockDir}.stale.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
               try {
-                renameSync(activeLockDir, stalePath);
-                removePathWithRetry(stalePath, { recursive: true });
+                renameSyncFn(activeLockDir, stalePath);
+                removePathWithRetry(stalePath, { recursive: true, _fs: fsOps });
                 sweepOrphanArtifacts(targetPath, Math.max(staleLockMs, 30000));
                 continue;
               } catch (evictErr) {
@@ -297,14 +306,19 @@ export function withFileLockSync(targetPath, fn, options = {}) {
               }
             }
           }
-        } catch {}
+        } catch (statErr) {
+          if (statErr?.code === 'EPERM' || statErr?.code === 'EACCES' || statErr?.code === 'EBUSY') {
+            if (!firstZombieProbeAt) firstZombieProbeAt = Date.now();
+            zombieProbeCount++;
+          }
+        }
         if (!usingFallback && firstZombieProbeAt > 0 && Date.now() - firstZombieProbeAt >= 60) {
           let isDirUnreadableEperm = false;
           if (zombieProbeCount >= 4) {
             try {
-              readdirSync(activeLockDir);
+              readdirSyncFn(activeLockDir);
             } catch (rdErr) {
-              isDirUnreadableEperm = rdErr?.code === 'EPERM' || rdErr?.code === 'EACCES';
+              isDirUnreadableEperm = rdErr?.code === 'EPERM' || rdErr?.code === 'EACCES' || rdErr?.code === 'EBUSY';
             }
           }
           if ((zombieProbeCount >= 4 && isDirUnreadableEperm) || staleEvictFailCount >= 4) {
@@ -358,29 +372,37 @@ export function withFileLockSync(targetPath, fn, options = {}) {
   } finally {
     activeProcessLocks.delete(primaryLockKey);
     // Only release activeLockDir if this process still owns it (prevents deleting a stolen lock)
-    let stillOwned = false;
-    try {
-      stillOwned = readFileSync(activeOwnerFile, 'utf-8') === ownerToken;
-    } catch {
-      stillOwned = false;
-    }
-    if (stillOwned) {
+    const isStillOwned = () => {
+      try {
+        return readFileSyncFn(activeOwnerFile, 'utf-8') === ownerToken;
+      } catch {
+        return false;
+      }
+    };
+    if (isStillOwned()) {
       const releasedPath = `${activeLockDir}.stale.${process.pid}.${Date.now()}.${randomBytes(2).toString('hex')}`;
       let releasedViaRename = false;
+      let alreadyEvicted = false;
       try {
-        renameSync(activeLockDir, releasedPath);
+        renameSyncFn(activeLockDir, releasedPath);
         releasedViaRename = true;
-        if (!removePathWithRetry(releasedPath, { recursive: true })) {
+      } catch (renameErr) {
+        releasedViaRename = false;
+        if (renameErr?.code === 'ENOENT') {
+          alreadyEvicted = true;
+        }
+      }
+      if (releasedViaRename) {
+        if (!removePathWithRetry(releasedPath, { recursive: true, _fs: fsOps })) {
           sweepOrphanArtifacts(targetPath, 30000);
         }
-      } catch {
-        releasedViaRename = false;
-      }
-      if (!releasedViaRename && !removePathWithRetry(activeLockDir, { recursive: true })) {
-        try {
-          unlinkSync(activeOwnerFile);
-          rmdirSync(activeLockDir);
-        } catch {}
+      } else if (!alreadyEvicted && isStillOwned()) {
+        if (!removePathWithRetry(activeLockDir, { recursive: true, _fs: fsOps }) && isStillOwned()) {
+          try {
+            unlinkSyncFn(activeOwnerFile);
+            rmdirSyncFn(activeLockDir);
+          } catch {}
+        }
       }
     }
   }
@@ -589,6 +611,10 @@ export function atomicWriteJsonSync(filePath, data, options = {}) {
     throw new TypeError('Invalid filePath');
   }
   const opts = options && typeof options === 'object' ? options : {};
+  const fsOps = opts._fs && typeof opts._fs === 'object' ? opts._fs : null;
+  const writeFileSyncFn = fsOps?.writeFileSync || writeFileSync;
+  const renameSyncFn = fsOps?.renameSync || renameSync;
+  const statSyncFn = fsOps?.statSync || statSync;
   const spaces = opts.spaces !== undefined ? opts.spaces : 2;
   const rawMode = opts.raw !== false;
   const dir = dirname(filePath);
@@ -605,17 +631,27 @@ export function atomicWriteJsonSync(filePath, data, options = {}) {
 
   let renamed = false;
   try {
-    writeFileSync(tmpPath, jsonStr, 'utf-8');
+    writeFileSyncFn(tmpPath, jsonStr, 'utf-8');
 
     const maxAttempts = 16;
     let lastRenameErr = null;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
-        renameSync(tmpPath, filePath);
+        renameSyncFn(tmpPath, filePath);
         renamed = true;
         break;
       } catch (err) {
         lastRenameErr = err;
+        if (!TRANSIENT_FS_CODES.has(err?.code)) {
+          break;
+        }
+        if (attempt === 1 && (err.code === 'EPERM' || err.code === 'EACCES')) {
+          try {
+            if (statSyncFn(filePath).isDirectory()) {
+              break;
+            }
+          } catch {}
+        }
         if (attempt < maxAttempts) {
           sleepSync(Math.min(60, 6 * attempt));
         }
@@ -626,8 +662,8 @@ export function atomicWriteJsonSync(filePath, data, options = {}) {
       throw lastRenameErr || new Error(`Atomic rename failed for ${filePath}`);
     }
   } finally {
-    if (!renamed && existsSync(tmpPath)) {
-      const cleaned = removePathWithRetry(tmpPath, { recursive: false });
+    if (!renamed) {
+      const cleaned = removePathWithRetry(tmpPath, { recursive: false, _fs: fsOps });
       if (!cleaned) {
         sweepOrphanArtifacts(filePath, 30000);
       }

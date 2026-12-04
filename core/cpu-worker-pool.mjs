@@ -153,7 +153,7 @@ export function readCpuTelemetry() {
   return safeReadJsonSync(getCpuTelemetryFile(), defaultCpuTelemetry, { selfHeal: false }) || defaultCpuTelemetry();
 }
 
-const CPU_SAVING_KIND_MAP = {
+const CPU_SAVING_KIND_MAP = Object.assign(Object.create(null), {
   drain: 'drainCompressedLogs',
   drain_logs: 'drainCompressedLogs',
   draincompressedlogs: 'drainCompressedLogs',
@@ -188,7 +188,7 @@ const CPU_SAVING_KIND_MAP = {
   simhash: 'simhashClonesCaught',
   simhash_clone: 'simhashClonesCaught',
   zero_copy: 'zeroCopyTasks',
-};
+});
 
 /**
  * Records a CPU-level context compression saving into .cache/cpu-telemetry.json.
@@ -198,7 +198,7 @@ export function recordCpuCompressionSaving({ kind = '', savedChars = 0, latencyM
   const cleanChars = Math.max(0, Number(savedChars) || 0);
   const savedTokens = Math.max(0, Math.round(cleanChars / 3.8));
   const normKind = String(kind || '').trim().toLowerCase();
-  const counterField = CPU_SAVING_KIND_MAP[normKind] || '';
+  const counterField = Object.hasOwn(CPU_SAVING_KIND_MAP, normKind) ? CPU_SAVING_KIND_MAP[normKind] : '';
   const cleanLatency = Math.max(0, Number(latencyMs) || 0);
 
   return recordCpuTelemetryPatch((cur) => {
@@ -1005,6 +1005,7 @@ export function samplePerCoreCpuUsage({
   const cpus = (typeof cpusProvider === 'function' ? cpusProvider() : null) || [];
   if (!Array.isArray(cpus) || cpus.length === 0) return [];
   const safeMinWin = Math.max(0, Number(minWindowMs) || 0);
+  const safeNow = Number.isFinite(Number(now)) ? Number(now) : Date.now();
   const extractTimes = (c) => {
     const t = c?.times || {};
     return {
@@ -1019,14 +1020,25 @@ export function samplePerCoreCpuUsage({
 
   if (!_perCoreCpuPrev.times || _perCoreCpuPrev.times.length !== currentTimes.length) {
     _perCoreCpuPrev = {
-      ts: now,
+      ts: safeNow,
       times: currentTimes,
       perCorePct: currentTimes.map(() => 0),
     };
     return _perCoreCpuPrev.perCorePct.slice();
   }
 
-  if (safeMinWin > 0 && (now - _perCoreCpuPrev.ts) < safeMinWin) {
+  const deltaMs = safeNow - _perCoreCpuPrev.ts;
+  if (deltaMs < 0) {
+    // Re-baseline after backward wall-clock steps (NTP/VM resume) so sampling never freezes on stale values
+    _perCoreCpuPrev = {
+      ts: safeNow,
+      times: currentTimes,
+      perCorePct: currentTimes.map(() => 0),
+    };
+    return _perCoreCpuPrev.perCorePct.slice();
+  }
+
+  if (safeMinWin > 0 && deltaMs < safeMinWin) {
     return _perCoreCpuPrev.perCorePct.slice();
   }
 
@@ -1044,7 +1056,7 @@ export function samplePerCoreCpuUsage({
   });
 
   _perCoreCpuPrev = {
-    ts: now,
+    ts: safeNow,
     times: currentTimes,
     perCorePct: nextPct,
   };
@@ -1328,6 +1340,7 @@ export function getCpuLiveActivity({
         opSeq: 0,
         currentOp: '',
         currentDetail: '',
+        currentDetailEn: '',
         currentItems: 0,
         lastCompletedAt: null,
         msSinceLast: null,
@@ -1343,10 +1356,12 @@ export function getCpuLiveActivity({
     const lastCompletedAt = Number(raw.lastCompletedAt || 0);
     const msSinceLast = lastCompletedAt > 0 ? Math.max(0, now - lastCompletedAt) : null;
     const isWorking = activeJobs.length > 0 || localBusy > 0;
-    const isAfterglow = !isWorking && msSinceLast !== null && msSinceLast <= afterglowMs;
+    const parsedAfterglowMs = Number(afterglowMs);
+    const safeAfterglowMs = Number.isFinite(parsedAfterglowMs) && parsedAfterglowMs > 0 ? parsedAfterglowMs : 0;
+    const isAfterglow = !isWorking && safeAfterglowMs > 0 && msSinceLast !== null && msSinceLast <= safeAfterglowMs;
     const afterglowRatio = isWorking
       ? 1
-      : (isAfterglow ? Number(Math.max(0, 1 - msSinceLast / afterglowMs).toFixed(3)) : 0);
+      : (isAfterglow ? Number(Math.max(0, 1 - msSinceLast / safeAfterglowMs).toFixed(3)) : 0);
     const headJob = activeJobs[activeJobs.length - 1] || null;
     const recentThreads = isWorking
       ? Math.max(1, activeThreads)

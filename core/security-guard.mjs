@@ -2868,7 +2868,7 @@ function checkCommandSecurityImpl(opts = {}, positionalWorkspaceRoot = '') {
     };
   }
 
-  const hasPipeOrFilterBounding = /(?:-Depth\b|Select-Object\b|Measure-Object\b|Where-Object\b|ForEach-Object\b|\|\s*%\b|obs-masker)/i.test(unquoted);
+  const hasPipeOrFilterBounding = /(?:-Depth\b|Select-Object\b|Measure-Object\b|Where-Object\b|ForEach-Object\b|\|\s*%(?=\s|\{|$)|obs-masker)/i.test(unquoted);
   if (!hasPipeOrFilterBounding) {
     const gciSegments = unquoted.split(/[|;&\r\n]+/);
     for (const seg of gciSegments) {
