@@ -361,7 +361,7 @@ export function createShadowCheckpoint(params = {}) {
           if (preSizeBytes <= 256 * 1024) {
             try {
               const text = readFileSync(absPath, 'utf8');
-              preBeforePreview = redactSecretsInText(text.slice(0, 400));
+              preBeforePreview = redactSecretsInText(text).slice(0, 400);
               preBeforeLines = text ? text.split(/\r?\n/).length : 0;
             } catch {}
           }
@@ -428,26 +428,81 @@ export function createShadowCheckpoint(params = {}) {
 
     const list = [checkpoint, ...currentList];
 
-    const countsByWs = new Map();
-    const kept = [];
-    for (const item of list) {
+    const activeWsKey = effectiveWs ? normalizeRootForMatch(effectiveWs) : 'global';
+    const activeGroupKey = turnId ? `${activeWsKey}::${turnId}` : '';
+
+    const annotated = [];
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
       if (!item || typeof item !== 'object') continue;
       const itemWs = item.filePath
         ? resolveEffectiveProjectRoot(item.filePath, item.workspaceRoot || '')
         : (item.workspaceRoot || '');
       const wsKey = itemWs ? normalizeRootForMatch(itemWs) : 'global';
-      const cnt = (countsByWs.get(wsKey) || 0) + 1;
-      if (cnt <= MAX_CHECKPOINTS_PER_WORKSPACE || (turnId && item.turnId === turnId)) {
-        countsByWs.set(wsKey, cnt);
-        kept.push(item);
+      const itemTurnId = safeStr(item.turnId, 128).trim();
+      const groupKey = itemTurnId
+        ? `${wsKey}::${itemTurnId}`
+        : `${wsKey}::single_${safeStr(item.id, 128) || i}`;
+      annotated.push({ item, wsKey, groupKey });
+    }
+
+    // Turn-atomic per-workspace eviction: never split an older multi-edit turn across the cap
+    const countsByWs = new Map();
+    const wsEvictedGroups = new Set();
+    for (const entry of annotated) {
+      if (wsEvictedGroups.has(entry.groupKey)) continue;
+      const cnt = (countsByWs.get(entry.wsKey) || 0) + 1;
+      if (cnt <= MAX_CHECKPOINTS_PER_WORKSPACE || (activeGroupKey && entry.groupKey === activeGroupKey)) {
+        countsByWs.set(entry.wsKey, cnt);
       } else {
-        evicted.push(item);
+        wsEvictedGroups.add(entry.groupKey);
       }
     }
-    if (kept.length > MAX_TOTAL_CHECKPOINTS) {
-      evicted.push(...kept.splice(MAX_TOTAL_CHECKPOINTS));
+    const wsKept = [];
+    for (const entry of annotated) {
+      if (wsEvictedGroups.has(entry.groupKey)) {
+        evicted.push(entry.item);
+      } else {
+        wsKept.push(entry);
+      }
     }
-    atomicWriteJsonSync(indexFile, kept);
+
+    // Turn-atomic global cap eviction
+    let kept;
+    if (wsKept.length > MAX_TOTAL_CHECKPOINTS) {
+      let totalKeptCount = 0;
+      const globalEvictedGroups = new Set();
+      for (const entry of wsKept) {
+        if (globalEvictedGroups.has(entry.groupKey)) continue;
+        const nextTotal = totalKeptCount + 1;
+        if (nextTotal <= MAX_TOTAL_CHECKPOINTS || (activeGroupKey && entry.groupKey === activeGroupKey)) {
+          totalKeptCount = nextTotal;
+        } else {
+          globalEvictedGroups.add(entry.groupKey);
+        }
+      }
+      kept = [];
+      for (const entry of wsKept) {
+        if (globalEvictedGroups.has(entry.groupKey)) {
+          evicted.push(entry.item);
+        } else {
+          kept.push(entry.item);
+        }
+      }
+    } else {
+      kept = wsKept.map((entry) => entry.item);
+    }
+
+    try {
+      atomicWriteJsonSync(indexFile, kept);
+    } catch (writeErr) {
+      if (backedUp) {
+        try {
+          unlinkWithRetrySync(bakPath);
+        } catch {}
+      }
+      throw writeErr;
+    }
   }, { maxWaitMs: 12000 });
 
   for (const old of evicted) {
@@ -618,7 +673,8 @@ function computeLineDiffStats(beforeText = '', afterText = '') {
  * @param {string} [workspaceRoot=''] Опциональный фильтр по воркспейсу для 'latest'.
  * @returns {{ ok: boolean, checkpoint?: object, error?: string }} Результат отката.
  */
-export function rollbackCheckpoint(checkpointId = 'latest', workspaceRoot = '', { lang = 'ru', maxWaitMs = 12000, modelTier = '', grade = '' } = {}) {
+export function rollbackCheckpoint(checkpointId = 'latest', workspaceRoot = '', opts = {}) {
+  const { lang = 'ru', maxWaitMs = 12000, modelTier = '', grade = '' } = opts && typeof opts === 'object' ? opts : {};
   const isEn = String(lang || '').trim().toLowerCase() === 'en';
   const cleanId = safeStr(checkpointId, 128).trim();
   const rawWs = safeStr(workspaceRoot, 1024).trim();
@@ -626,11 +682,11 @@ export function rollbackCheckpoint(checkpointId = 'latest', workspaceRoot = '', 
   if (!cleanId || BLOCKED_KEYS.has(cleanId)) {
     return { ok: false, error: isEn ? 'Invalid checkpointId' : 'Некорректный checkpointId' };
   }
-  ensureStorage();
   const checkpointsDir = getCheckpointsDir();
   const indexFile = getIndexFile();
   let lockOutcome;
   try {
+    ensureStorage();
     lockOutcome = withFileLockSync(indexFile, () => {
       const list = loadIndex({ throwOnIoError: true });
       if (list.length === 0) {
@@ -764,31 +820,47 @@ export function listTurnCheckpoints(limit = 12, workspaceRoot = '') {
     const grpKey = (isAllMode && effectiveWs)
       ? `${baseTurnKey}::${normalizeRootForMatch(effectiveWs)}`
       : baseTurnKey;
+    const explicitLabel = safeStr(cp.turnLabel, 120).trim();
+    const explicitLabelEn = safeStr(cp.turnLabelEn || cp.turnLabel, 120).trim();
     let grp = grouped.get(grpKey);
     if (!grp) {
       grp = {
         turnId: baseTurnKey,
         workspaceRoot: effectiveWs,
         projectName: effectiveWs ? basename(effectiveWs) : '',
-        turnLabel: safeStr(cp.turnLabel, 120) || (cp.fileName ? `Правка ${cp.fileName}` : 'Правка файлов'),
-        turnLabelEn: safeStr(cp.turnLabelEn || cp.turnLabel, 120) || (cp.fileName ? `Edit ${cp.fileName}` : 'File edits'),
+        turnLabel: explicitLabel || (cp.fileName ? `Правка ${cp.fileName}` : 'Правка файлов'),
+        turnLabelEn: explicitLabelEn || (cp.fileName ? `Edit ${cp.fileName}` : 'File edits'),
+        hasExplicitLabel: Boolean(explicitLabel),
+        hasExplicitLabelEn: Boolean(explicitLabelEn),
         timestamp: cp.timestamp || new Date().toISOString(),
         conversationId: safeStr(cp.conversationId, 128),
-        filesSet: new Set(),
+        filesByKey: new Map(),
         checkpointIds: [],
         restoredCount: 0,
         earliestByFile: new Map(),
       };
       grouped.set(grpKey, grp);
     }
-    if (cp.fileName) grp.filesSet.add(cp.fileName);
+    const fileKey = cp.filePath
+      ? normPathKey(cp.filePath)
+      : (cp.fileName ? `name:${cp.fileName}` : '');
+    if (fileKey && !grp.filesByKey.has(fileKey)) {
+      grp.filesByKey.set(fileKey, cp.fileName || basename(cp.filePath));
+    }
     grp.checkpointIds.push(cp.id);
     if (cp.restored) grp.restoredCount += 1;
     // filtered is newest -> oldest, so overwriting keeps the earliest pre-turn baseline per file
     if (cp.filePath) {
       grp.earliestByFile.set(normPathKey(cp.filePath), cp);
     }
-    if (!grp.turnLabel && cp.turnLabel) grp.turnLabel = safeStr(cp.turnLabel, 120);
+    if (!grp.hasExplicitLabel && explicitLabel) {
+      grp.turnLabel = explicitLabel;
+      grp.hasExplicitLabel = true;
+    }
+    if (!grp.hasExplicitLabelEn && explicitLabelEn) {
+      grp.turnLabelEn = explicitLabelEn;
+      grp.hasExplicitLabelEn = true;
+    }
   }
 
   const out = [];
@@ -805,9 +877,9 @@ export function listTurnCheckpoints(limit = 12, workspaceRoot = '') {
       turnLabelEn: grp.turnLabelEn,
       timestamp: grp.timestamp,
       conversationId: grp.conversationId,
-      filesCount: grp.filesSet.size,
+      filesCount: grp.filesByKey.size,
       editsCount: grp.checkpointIds.length,
-      files: Array.from(grp.filesSet),
+      files: Array.from(grp.filesByKey.values()),
       checkpointIds: grp.checkpointIds,
       allRestored,
     });
@@ -953,7 +1025,7 @@ export function getTurnDiffSummary(turnId = 'latest', workspaceRoot = '', opts =
     let status = 'modified';
     if (!cp.existed && existsNow) status = 'created';
     else if (cp.existed && !existsNow) status = 'deleted';
-    else if (cp.existed && existsNow && beforeText === afterText) status = 'unchanged';
+    else if ((!cp.existed && !existsNow) || (cp.existed && existsNow && beforeText === afterText)) status = 'unchanged';
 
     const stats = computeLineDiffStats(beforeText, afterText);
     totalAdded += stats.addedLines;
@@ -995,11 +1067,11 @@ export function rollbackTurn(turnId = 'latest', workspaceRoot = '', opts = {}) {
     return { ok: false, error: isEn ? 'Invalid turnId' : 'Некорректный turnId' };
   }
 
-  ensureStorage();
   const checkpointsDir = getCheckpointsDir();
   const indexFile = getIndexFile();
   let lockOutcome;
   try {
+    ensureStorage();
     lockOutcome = withFileLockSync(indexFile, () => {
       const list = loadIndex({ throwOnIoError: true });
       if (list.length === 0) {
