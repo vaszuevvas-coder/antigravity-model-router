@@ -1703,11 +1703,12 @@
     let _uiLangReqSeq = 0;
     let _lastConfirmedUiLangSeq = 0;
     let _uiLangInFlightCount = 0;
+    let _suppressUiLangBaselineSyncDepth = 0;
     let _lastConfirmedUiLanguage = '';
     let _uiLangConfirmedBaseline = '';
 
     function syncConfirmedUiLanguageBaseline(lang) {
-      if (_uiLangInFlightCount > 0) return;
+      if (_uiLangInFlightCount > 0 || _suppressUiLangBaselineSyncDepth > 0) return;
       const valid = normalizeUiLanguage(lang);
       _lastConfirmedUiLanguage = valid;
       _uiLangConfirmedBaseline = valid;
@@ -1759,6 +1760,42 @@
       'metricSavedGpuOps'
     ]);
 
+    function translateDynamicNodeTextSafe(container, lang) {
+      const dynKids = container && container.childNodes;
+      if (!dynKids || !dynKids.length) return;
+      for (let i = 0; i < dynKids.length; i++) {
+        const child = dynKids[i];
+        if (!child) continue;
+        if (child.nodeType === 3) {
+          if (typeof child.nodeValue !== 'string') continue;
+          const curVal = child.nodeValue;
+          if (!curVal.trim()) continue;
+          let orig = I18N_ORIG_TEXT.get(child);
+          if (orig !== undefined) {
+            const enVal = translateUiString(orig, UI_RU_TO_EN_TEXT);
+            if (curVal !== orig && curVal !== enVal) {
+              I18N_ORIG_TEXT.delete(child);
+              orig = undefined;
+            } else {
+              child.nodeValue = lang === 'ru' ? orig : enVal;
+            }
+          }
+          if (orig === undefined && /[А-Яа-яЁё]/.test(curVal)) {
+            const enCandidate = translateUiString(curVal, UI_RU_TO_EN_TEXT);
+            if (enCandidate !== curVal) {
+              I18N_ORIG_TEXT.set(child, curVal);
+              if (lang !== 'ru') child.nodeValue = enCandidate;
+            }
+          }
+        } else if (child.nodeType === 1) {
+          const childTag = (child.tagName || '').toUpperCase();
+          if (childTag === 'SCRIPT' || childTag === 'STYLE' || childTag === 'SVG') continue;
+          if (typeof child.getAttribute === 'function' && child.getAttribute('data-i18n-dynamic') === '1') continue;
+          translateDynamicNodeTextSafe(child, lang);
+        }
+      }
+    }
+
     function walkAndTranslateDom(node, lang) {
       if (!node) return;
       if (node.nodeType === 3) {
@@ -1797,7 +1834,6 @@
             if (val !== origAttr && (lastApplied === undefined || val !== lastApplied)) {
               delete attrBag[attrName];
               if (lastBag) delete lastBag[attrName];
-              continue;
             }
           }
           if (!attrBag || !Object.prototype.hasOwnProperty.call(attrBag, attrName)) {
@@ -1830,30 +1866,7 @@
       }
 
       if (node.id && I18N_DYNAMIC_NODE_IDS.has(node.id)) {
-        const dynKids = node.childNodes;
-        if (dynKids && dynKids.length) {
-          for (let i = 0; i < dynKids.length; i++) {
-            const child = dynKids[i];
-            if (!child || child.nodeType !== 3 || typeof child.nodeValue !== 'string') continue;
-            const curVal = child.nodeValue;
-            if (!curVal.trim()) continue;
-            const orig = I18N_ORIG_TEXT.get(child);
-            if (orig !== undefined) {
-              const enVal = translateUiString(orig, UI_RU_TO_EN_TEXT);
-              if (curVal !== orig && curVal !== enVal) {
-                I18N_ORIG_TEXT.delete(child);
-                continue;
-              }
-              child.nodeValue = lang === 'ru' ? orig : enVal;
-            } else if (/[А-Яа-яЁё]/.test(curVal)) {
-              const enCandidate = translateUiString(curVal, UI_RU_TO_EN_TEXT);
-              if (enCandidate !== curVal) {
-                I18N_ORIG_TEXT.set(child, curVal);
-                if (lang !== 'ru') child.nodeValue = enCandidate;
-              }
-            }
-          }
-        }
+        translateDynamicNodeTextSafe(node, lang);
         return;
       }
 
@@ -1868,13 +1881,13 @@
     function applyUiLanguageDom(lang, force, opts) {
       const valid = normalizeUiLanguage(lang);
       const skipChangelog = Boolean(opts && opts.skipChangelogInvalidate);
-      if (valid !== currentUiLanguage && typeof hideCustomTooltip === 'function') {
-        hideCustomTooltip();
-      }
       const alreadyApplied = !force &&
         _lastAppliedUiLang === valid &&
         document.body &&
         document.body.getAttribute('data-ui-language') === valid;
+      if ((!alreadyApplied || valid !== currentUiLanguage) && typeof hideCustomTooltip === 'function') {
+        hideCustomTooltip();
+      }
       currentUiLanguage = valid;
       try {
         if (document.documentElement) {
@@ -1921,7 +1934,8 @@
     function applyUiLanguageToRenderedPanel(validLang) {
       const valid = normalizeUiLanguage(validLang);
       applyUiLanguageDom(valid, true, { skipChangelogInvalidate: true });
-      if (currentState && typeof currentState === 'object') {
+      const hasCurrentStateObj = typeof currentState !== 'undefined' && currentState && typeof currentState === 'object';
+      if (hasCurrentStateObj) {
         currentState.uiLanguage = valid;
       }
       if (typeof _lastSkillsDomSig !== 'undefined') {
@@ -1930,15 +1944,27 @@
       if (typeof telemetryLastSig !== 'undefined') {
         telemetryLastSig = '';
       }
-      if (typeof renderPayload === 'function' && ((typeof lastPayloadCache !== 'undefined' && lastPayloadCache) || (currentState && Object.keys(currentState).length > 0))) {
-        const nextPayload = (typeof lastPayloadCache !== 'undefined' && lastPayloadCache)
-          ? Object.assign({}, lastPayloadCache, { state: Object.assign({}, lastPayloadCache.state || currentState, { uiLanguage: valid }) })
-          : { state: currentState };
+      const hasPayloadCache = typeof lastPayloadCache !== 'undefined' && Boolean(lastPayloadCache);
+      if (typeof renderPayload === 'function' && (hasPayloadCache || (hasCurrentStateObj && Object.keys(currentState).length > 0))) {
+        const mergedState = Object.assign(
+          {},
+          hasPayloadCache && lastPayloadCache.state && typeof lastPayloadCache.state === 'object' ? lastPayloadCache.state : {},
+          hasCurrentStateObj ? currentState : {},
+          { uiLanguage: valid }
+        );
+        const nextPayload = hasPayloadCache
+          ? Object.assign({}, lastPayloadCache, { state: mergedState })
+          : { state: mergedState };
         delete nextPayload._uiLayoutOnly;
-        renderPayload(nextPayload);
+        _suppressUiLangBaselineSyncDepth += 1;
+        try {
+          renderPayload(nextPayload);
+        } finally {
+          _suppressUiLangBaselineSyncDepth = Math.max(0, _suppressUiLangBaselineSyncDepth - 1);
+        }
       }
       if (typeof renderWorkspaceSwitcher === 'function') {
-        renderWorkspaceSwitcher(lastPayloadCache);
+        renderWorkspaceSwitcher(typeof lastPayloadCache !== 'undefined' ? lastPayloadCache : null);
       } else if (typeof syncWorkspaceSwitcherBadge === 'function') {
         syncWorkspaceSwitcherBadge();
       }
@@ -1947,7 +1973,7 @@
       }
       applyUiLanguageDom(valid, true, { skipChangelogInvalidate: true });
       if (typeof applyPanelUiScaleDom === 'function') {
-        applyPanelUiScaleDom((currentState && currentState.panelUiScale) || 'auto', false);
+        applyPanelUiScaleDom((typeof currentState !== 'undefined' && currentState && currentState.panelUiScale) || 'auto', false);
       }
       if (typeof syncComposerGrillToggleUi === 'function') {
         syncComposerGrillToggleUi();
@@ -2014,18 +2040,26 @@
         _uiLangConfirmedBaseline = _lastConfirmedUiLanguage;
       }
       _uiLangInFlightCount += 1;
-      const savePromise = typeof updateState === 'function'
-        ? updateState({ uiLanguage: valid }, { skipOptimistic: true })
-        : Promise.resolve(true);
-      applyUiLanguageToRenderedPanel(valid);
-      if (typeof flashStatus === 'function') {
-        flashStatus(valid === 'ru' ? 'Язык интерфейса: Русский' : 'Interface language: English');
-      }
       let saved = false;
+      let syncErr = null;
       try {
-        saved = await savePromise;
-      } catch {
-        saved = false;
+        const savePromise = typeof updateState === 'function'
+          ? updateState({ uiLanguage: valid }, { skipOptimistic: true })
+          : Promise.resolve(true);
+        try {
+          applyUiLanguageToRenderedPanel(valid);
+          if (typeof flashStatus === 'function') {
+            flashStatus(valid === 'ru' ? 'Язык интерфейса: Русский' : 'Interface language: English');
+          }
+        } catch (err) {
+          syncErr = err;
+        }
+        try {
+          saved = await savePromise;
+        } catch {
+          saved = false;
+        }
+        if (syncErr) throw syncErr;
       } finally {
         _uiLangInFlightCount = Math.max(0, _uiLangInFlightCount - 1);
       }

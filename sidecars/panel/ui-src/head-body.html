@@ -720,35 +720,35 @@
           <!-- Ракурс 1: Экономия и слои -->
           <div class="stats-u3-pane" id="statsU3EconomyPane">
             <div class="saved-breakdown-grid stats-u3-layers" id="metricSavedBreakdownGrid">
-              <button type="button" class="stats-u3-layer-btn is-ram" data-layer="ram" data-action="toggleRoiLayerFilter" data-arg="ram">
-                <div class="stats-u3-layer-top">
+              <button type="button" class="stats-u3-layer-btn is-ram" data-layer="ram" data-action="toggleRoiLayerFilter" data-arg="ram" aria-pressed="false">
+                <span class="stats-u3-layer-top">
                   <span class="stats-u3-layer-name">RAM <span class="stats-u3-layer-ops" id="metricSavedRamOps">0 опер.</span></span>
                   <span class="stats-u3-layer-pct" id="metricSavedRamPct">0%</span>
-                </div>
-                <div class="stats-u3-layer-bottom">
+                </span>
+                <span class="stats-u3-layer-bottom">
                   <span class="saved-breakdown-num" id="metricSavedRamVal">0</span>
                   <span class="stats-u3-layer-bar"><span id="metricSavedRamBar" style="width: 0%;"></span></span>
-                </div>
+                </span>
               </button>
-              <button type="button" class="stats-u3-layer-btn is-cpu" data-layer="cpu" data-action="toggleRoiLayerFilter" data-arg="cpu">
-                <div class="stats-u3-layer-top">
+              <button type="button" class="stats-u3-layer-btn is-cpu" data-layer="cpu" data-action="toggleRoiLayerFilter" data-arg="cpu" aria-pressed="false">
+                <span class="stats-u3-layer-top">
                   <span class="stats-u3-layer-name">CPU <span class="stats-u3-layer-ops" id="metricSavedCpuOps">0 сжатий</span></span>
                   <span class="stats-u3-layer-pct" id="metricSavedCpuPct">0%</span>
-                </div>
-                <div class="stats-u3-layer-bottom">
+                </span>
+                <span class="stats-u3-layer-bottom">
                   <span class="saved-breakdown-num" id="metricSavedCpuVal">0</span>
                   <span class="stats-u3-layer-bar"><span id="metricSavedCpuBar" style="width: 0%;"></span></span>
-                </div>
+                </span>
               </button>
-              <button type="button" class="stats-u3-layer-btn is-gpu" data-layer="gpu" data-action="toggleRoiLayerFilter" data-arg="gpu">
-                <div class="stats-u3-layer-top">
+              <button type="button" class="stats-u3-layer-btn is-gpu" data-layer="gpu" data-action="toggleRoiLayerFilter" data-arg="gpu" aria-pressed="false">
+                <span class="stats-u3-layer-top">
                   <span class="stats-u3-layer-name">GPU <span class="stats-u3-layer-ops" id="metricSavedGpuOps">0 выз.</span></span>
                   <span class="stats-u3-layer-pct" id="metricSavedGpuPct">0%</span>
-                </div>
-                <div class="stats-u3-layer-bottom">
+                </span>
+                <span class="stats-u3-layer-bottom">
                   <span class="saved-breakdown-num" id="metricSavedGpuVal">0</span>
                   <span class="stats-u3-layer-bar"><span id="metricSavedGpuBar" style="width: 0%;"></span></span>
-                </div>
+                </span>
               </button>
             </div>
 
@@ -1205,33 +1205,35 @@
       <!-- 5. БАГИ: ПАНЕЛЬ КОНТУРОВ ЗАЩИТЫ И БЫСТРОЙ ПОЧИНКИ (внутри вкладки, 0px сдвига шапки) -->
       <div class="gd-full-wrap" id="fullGuardRailWrap" data-tab-panel="bugs">
         <div class="gd-full-rail" role="toolbar" aria-label="Пульс защиты и инстинктов">
-          <div class="gd-rail-icons" id="fullGuardButtons" role="tablist" aria-label="Контуры защиты">
+          <div class="gd-rail-icons" id="fullGuardButtons">
             <div class="gd-rail-active-pill" id="fullGuardActivePill" aria-hidden="true"></div>
-            <button type="button" class="gd-rail-btn" id="gdFullBtn-bugs" data-action="toggleGuardTab" data-arg="full:bugs" role="tab" aria-selected="false" aria-label="Баги и Фоновый Дозор" title="Баги и Дозор: сломанные контракты, находки BugBot, клоны и сбои Wiretap. Нажмите для списка и починки в 1 клик.">
-              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3.5v9M4.5 6.5h7M4.5 10h7M5.5 4.5a2.5 2.5 0 0 1 5 0v5a2.5 2.5 0 0 1-5 0v-5z" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>
-              <span class="gd-rail-label">Баги</span>
-              <span class="gd-rail-badge is-ok" id="gdFullBadge-bugs"></span>
-            </button>
-            <button type="button" class="gd-rail-btn" id="gdFullBtn-shield" data-action="toggleGuardTab" data-arg="full:shield" role="tab" aria-selected="false" aria-label="Безопасность AgentShield" title="Щит (AgentShield): проверка MCP, хуков и SKILL.md на утечки секретов и prompt-injection.">
-              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.2l5 2v4c0 3-2.1 5-5 5.8-2.9-.8-5-2.8-5-5.8v-4l5-2z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/></svg>
-              <span class="gd-rail-label">Щит</span>
-              <span class="gd-rail-badge is-ok" id="gdFullBadge-shield"></span>
-            </button>
-            <button type="button" class="gd-rail-btn" id="gdFullBtn-instincts" data-action="toggleGuardTab" data-arg="full:instincts" role="tab" aria-selected="false" aria-label="Инстинкты проекта" title="Инстинкты проекта: накопленные паттерны, готовые к превращению в постоянный навык SKILL.md.">
-              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M9 2L4.2 8.8H8L7 14l4.8-6.8H8L9 2z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/></svg>
-              <span class="gd-rail-label">Инстинкты</span>
-              <span class="gd-rail-badge is-ok" id="gdFullBadge-instincts"></span>
-            </button>
-            <button type="button" class="gd-rail-btn" id="gdFullBtn-risks" data-action="toggleGuardTab" data-arg="full:risks" role="tab" aria-selected="false" aria-label="Риски: грабли, хрупкость и Circuit Breaker" title="Риски: Реестр грабель, хрупкие файлы Bayesian v2 и автомат Circuit Breaker.">
-              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.5L13.8 12.8H2.2L8 2.5zM8 6.5v3" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              <span class="gd-rail-label">Риски</span>
-              <span class="gd-rail-badge is-ok" id="gdFullBadge-risks"></span>
-            </button>
-            <button type="button" class="gd-rail-btn" id="gdFullBtn-env" data-action="toggleGuardTab" data-arg="full:env" role="tab" aria-selected="false" aria-label="Среда, GATES.md и техдолг" title="Среда и контроль: Health-Doctor, чеклист GATES.md и техдолг shortcut:.">
-              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.35"/><path d="M5.6 8.2l1.6 1.6 3.3-3.4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              <span class="gd-rail-label">Среда</span>
-              <span class="gd-rail-badge is-ok" id="gdFullBadge-env"></span>
-            </button>
+            <div class="gd-rail-tablist" role="tablist" aria-label="Контуры защиты" style="display: inline-flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 4px; min-width: 0; max-width: 100%;">
+              <button type="button" class="gd-rail-btn" id="gdFullBtn-bugs" data-action="toggleGuardTab" data-arg="full:bugs" role="tab" aria-selected="false" aria-label="Баги и Фоновый Дозор" title="Баги и Дозор: сломанные контракты, находки BugBot, клоны и сбои Wiretap. Нажмите для списка и починки в 1 клик.">
+                <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3.5v9M4.5 6.5h7M4.5 10h7M5.5 4.5a2.5 2.5 0 0 1 5 0v5a2.5 2.5 0 0 1-5 0v-5z" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>
+                <span class="gd-rail-label">Баги</span>
+                <span class="gd-rail-badge is-ok" id="gdFullBadge-bugs"></span>
+              </button>
+              <button type="button" class="gd-rail-btn" id="gdFullBtn-shield" data-action="toggleGuardTab" data-arg="full:shield" role="tab" aria-selected="false" aria-label="Безопасность AgentShield" title="Щит (AgentShield): проверка MCP, хуков и SKILL.md на утечки секретов и prompt-injection.">
+                <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.2l5 2v4c0 3-2.1 5-5 5.8-2.9-.8-5-2.8-5-5.8v-4l5-2z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/></svg>
+                <span class="gd-rail-label">Щит</span>
+                <span class="gd-rail-badge is-ok" id="gdFullBadge-shield"></span>
+              </button>
+              <button type="button" class="gd-rail-btn" id="gdFullBtn-instincts" data-action="toggleGuardTab" data-arg="full:instincts" role="tab" aria-selected="false" aria-label="Инстинкты проекта" title="Инстинкты проекта: накопленные паттерны, готовые к превращению в постоянный навык SKILL.md.">
+                <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M9 2L4.2 8.8H8L7 14l4.8-6.8H8L9 2z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/></svg>
+                <span class="gd-rail-label">Инстинкты</span>
+                <span class="gd-rail-badge is-ok" id="gdFullBadge-instincts"></span>
+              </button>
+              <button type="button" class="gd-rail-btn" id="gdFullBtn-risks" data-action="toggleGuardTab" data-arg="full:risks" role="tab" aria-selected="false" aria-label="Риски: грабли, хрупкость и Circuit Breaker" title="Риски: Реестр грабель, хрупкие файлы Bayesian v2 и автомат Circuit Breaker.">
+                <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.5L13.8 12.8H2.2L8 2.5zM8 6.5v3" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                <span class="gd-rail-label">Риски</span>
+                <span class="gd-rail-badge is-ok" id="gdFullBadge-risks"></span>
+              </button>
+              <button type="button" class="gd-rail-btn" id="gdFullBtn-env" data-action="toggleGuardTab" data-arg="full:env" role="tab" aria-selected="false" aria-label="Среда, GATES.md и техдолг" title="Среда и контроль: Health-Doctor, чеклист GATES.md и техдолг shortcut:.">
+                <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.35"/><path d="M5.6 8.2l1.6 1.6 3.3-3.4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                <span class="gd-rail-label">Среда</span>
+                <span class="gd-rail-badge is-ok" id="gdFullBadge-env"></span>
+              </button>
+            </div>
             <button type="button" class="gd-rail-btn" id="smartBannerDoctorBtn" data-action="toggleSetupDoctor" aria-expanded="false" aria-label="Стек проекта и диагностика" title="Что делает: проверяет стек проекта, .agentignore, DESIGN.md, GATES.md и здоровье локальных служб с починкой в 1 клик.
 Зачем: быстро находит проблемы окружения и настраивает профильные навыки под язык и фреймворк.">
               <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2 5.5l6-3 6 3-6 3-6-3zM2 8.5l6 3 6-3M2 11.5l6 3 6-3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -1264,7 +1266,6 @@
         <button type="button" class="win-btn" role="tab" aria-selected="false" data-bugs-view-tab="barriers" data-action="setBugsTopView" data-arg="barriers" title="Стоп-кран, Надёжность ИИ, приёмка GATES, снимки отката, хрупкие файлы и уроки проекта">
           <svg class="top-view-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.2 8a4.8 4.8 0 1 0 1.4-3.4L2.8 6.3" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.8 3.2v3.1h3.1M8 5.4V8l2 1.2" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span data-i18n-ru="Барьеры, откаты и уроки" data-i18n-en="Barriers, Rollback &amp; Pitfalls">Барьеры, откаты и уроки</span>
-          <span class="bento-tab-count" id="bugsTopCountBarriers"></span>
         </button>
       </div>
 
