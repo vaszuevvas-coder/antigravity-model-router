@@ -16,15 +16,32 @@ const __dirname = path.dirname(__filename);
 const SANDBOX_ROOT = path.resolve(__dirname, '..');
 const LIVE_STATE_PATH = path.join(os.homedir(), '.gemini', 'config', 'plugins', 'antigravity-model-router', 'router-state.json');
 const SANDBOX_STATE_PATH = path.join(SANDBOX_ROOT, '.sandbox-router-state.json');
-const DEFAULT_PORT = Number(process.env.SANDBOX_PORT || 4319);
-const RESERVED_QUERY_KEYS = new Set(['token', '__proto__', 'constructor', 'prototype']);
+const FALLBACK_PORT = 4319;
+const UNSAFE_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function parseValidPort(value, fallback = FALLBACK_PORT) {
+  if (typeof value === 'number') {
+    if (!Number.isInteger(value) || value < 0 || value > 65535) return fallback;
+    return value === 0 ? 0 : value;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!/^\d+$/.test(trimmed)) return fallback;
+    const n = Number(trimmed);
+    return Number.isInteger(n) && n >= 0 && n <= 65535 ? n : fallback;
+  }
+  return fallback;
+}
+
+const DEFAULT_PORT = parseValidPort(process.env.SANDBOX_PORT, FALLBACK_PORT);
 
 export class SandboxSidecarApp {
   constructor(port = DEFAULT_PORT) {
     this._pages = new Map();
     this._apis = new Map();
     this._server = null;
-    this._listenPort = Number.isInteger(Number(port)) && Number(port) >= 0 ? Number(port) : DEFAULT_PORT;
+    this._closePromise = null;
+    this._listenPort = parseValidPort(port, DEFAULT_PORT);
   }
 
   page(routePath, handler) {
@@ -64,25 +81,49 @@ export class SandboxSidecarApp {
           return;
         }
         const methodMap = this._apis.get(u.pathname);
-        const handler = methodMap ? methodMap.get(String(req.method || 'GET').toUpperCase()) : null;
-        if (handler) {
+        if (methodMap) {
+          const handler = methodMap.get(String(req.method || 'GET').toUpperCase());
+          if (!handler) {
+            if (res.headersSent || res.writableEnded) return;
+            const allow = Array.from(methodMap.keys()).join(', ');
+            res.writeHead(405, {
+              'Content-Type': 'application/json; charset=utf-8',
+              ...(allow ? { Allow: allow } : {}),
+            });
+            res.end(JSON.stringify({ ok: false, error: 'Method Not Allowed' }));
+            return;
+          }
           const chunks = [];
           for await (const ch of req) chunks.push(ch);
           if (res.headersSent || res.writableEnded) return;
           const rawBody = Buffer.concat(chunks).toString('utf8');
           let parsedBody = {};
           if (rawBody.trim()) {
-            try { parsedBody = JSON.parse(rawBody); } catch { parsedBody = {}; }
+            try {
+              parsedBody = JSON.parse(rawBody);
+            } catch {
+              if (!res.headersSent && !res.writableEnded) {
+                res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ ok: false, error: 'Invalid JSON payload' }));
+              }
+              return;
+            }
+            if (!parsedBody || typeof parsedBody !== 'object' || Array.isArray(parsedBody)) {
+              if (!res.headersSent && !res.writableEnded) {
+                res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ ok: false, error: 'Invalid JSON payload' }));
+              }
+              return;
+            }
           }
-          // Merge query params first (excluding token & prototype keys), then JSON body fields
+          // Merge query params first (excluding case-insensitive token & prototype keys), then JSON body fields
           const data = Object.create(null);
           for (const [k, v] of u.searchParams.entries()) {
-            if (!RESERVED_QUERY_KEYS.has(k)) data[k] = v;
+            if (k.toLowerCase() === 'token' || UNSAFE_PROTO_KEYS.has(k)) continue;
+            data[k] = v;
           }
-          if (parsedBody && typeof parsedBody === 'object' && !Array.isArray(parsedBody)) {
-            for (const [k, v] of Object.entries(parsedBody)) {
-              if (!RESERVED_QUERY_KEYS.has(k)) data[k] = v;
-            }
+          for (const [k, v] of Object.entries(parsedBody)) {
+            if (!UNSAFE_PROTO_KEYS.has(k)) data[k] = v;
           }
           const payloadArg = Object.assign({}, data);
           req.body = payloadArg;
@@ -139,6 +180,32 @@ export class SandboxSidecarApp {
       });
     });
   }
+
+  close() {
+    if (this._closePromise) return this._closePromise;
+    const srv = this._server;
+    if (!srv) return Promise.resolve();
+    this._closePromise = new Promise((resolve) => {
+      const finish = () => {
+        if (this._server === srv) this._server = null;
+        this._closePromise = null;
+        resolve();
+      };
+      try {
+        srv.closeIdleConnections?.();
+      } catch {}
+      if (!srv.listening) {
+        finish();
+        return;
+      }
+      try {
+        srv.close(() => finish());
+      } catch {
+        finish();
+      }
+    });
+    return this._closePromise;
+  }
 }
 
 const isMain = (() => {
@@ -160,6 +227,15 @@ if (isMain) {
     expectedToken: '',
     pluginRoot: SANDBOX_ROOT,
   });
+
+  let closing = false;
+  const shutdown = () => {
+    if (closing) return;
+    closing = true;
+    Promise.resolve(app?.close?.()).finally(() => process.exit(0));
+  };
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
 
   console.log(`[UI Sandbox] Live preview ready: http://127.0.0.1:${app.port}`);
   console.log(`[UI Sandbox] Isolated state file: ${SANDBOX_STATE_PATH}`);
