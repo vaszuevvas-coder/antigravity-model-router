@@ -2260,43 +2260,60 @@ export async function safeGetRamCacheStatus(state = {}) {
 function extractExtraRamSotaTokens(ramStats) {
   if (!ramStats || typeof ramStats !== 'object') return 0;
   if (ramStats.sotaNonSliceSavedTokens !== undefined) {
-    return Math.max(0, Number(ramStats.sotaNonSliceSavedTokens) || 0);
+    return toFiniteNonNeg(ramStats.sotaNonSliceSavedTokens, 0);
   }
   if (ramStats.sota?.nonSliceSavedTokens !== undefined) {
-    return Math.max(0, Number(ramStats.sota.nonSliceSavedTokens) || 0);
+    return toFiniteNonNeg(ramStats.sota.nonSliceSavedTokens, 0);
   }
-  return Math.max(
-    0,
-    Number(
-      ramStats.sotaSavedTokens !== undefined
-        ? ramStats.sotaSavedTokens
-        : (ramStats.savedTokensEstimate || ramStats.sota?.savedTokensEstimate || 0)
-    )
+  if (ramStats.sotaSavedTokens !== undefined) {
+    return toFiniteNonNeg(ramStats.sotaSavedTokens, 0);
+  }
+  return (
+    toFiniteNonNeg(ramStats.savedTokensEstimate, 0) ||
+    toFiniteNonNeg(ramStats.sota?.savedTokensEstimate, 0)
   );
 }
 
 export function mergeRamSavingsIntoTelemetry(stats, ramStats) {
   if (!stats || typeof stats !== 'object' || !ramStats || typeof ramStats !== 'object') return stats;
   const extra = extractExtraRamSotaTokens(ramStats);
-  if (extra <= 0) return stats;
-  const nextRamSaved = Number(stats.ramSavedTokens || 0) + extra;
-  const nextTotalSaved =
-    nextRamSaved +
-    Number(stats.cpuSavedTokens || 0) +
-    Number(stats.gpuSavedTokens || 0);
-  const nextRamOps = stats.layerOps && typeof stats.layerOps === 'object' && stats.layerOps.ram
+  const curRamOps =
+    stats.layerOps && typeof stats.layerOps === 'object' && stats.layerOps.ram && typeof stats.layerOps.ram === 'object'
+      ? stats.layerOps.ram
+      : null;
+  const curSlices = curRamOps ? toFiniteNonNeg(curRamOps.slices, 0) : 0;
+  const curSearches = curRamOps ? toFiniteNonNeg(curRamOps.searches, 0) : 0;
+  const liveSlices = toFiniteNonNeg(ramStats.slices, 0);
+  const liveSearches = toFiniteNonNeg(ramStats.searches, 0);
+  const hasLiveOpsDelta = Boolean(curRamOps && (liveSlices > curSlices || liveSearches > curSearches));
+  if (extra <= 0 && !hasLiveOpsDelta) return stats;
+  const nextRamOps = curRamOps
     ? {
-        ...stats.layerOps.ram,
-        slices: Math.max(Number(stats.layerOps.ram.slices || 0), Number(ramStats.slices || 0)),
-        searches: Math.max(Number(stats.layerOps.ram.searches || 0), Number(ramStats.searches || 0)),
+        ...curRamOps,
+        slices: Math.max(curSlices, liveSlices),
+        searches: Math.max(curSearches, liveSearches),
       }
     : null;
   if (nextRamOps) {
     nextRamOps.total = Math.max(
-      Number(nextRamOps.total || 0),
-      Number(nextRamOps.slices || 0) + Number(nextRamOps.searches || 0) + Number(nextRamOps.contextPacks || 0)
+      toFiniteNonNeg(nextRamOps.total, 0),
+      nextRamOps.slices + nextRamOps.searches + toFiniteNonNeg(nextRamOps.contextPacks, 0)
     );
   }
+  if (extra <= 0) {
+    return {
+      ...stats,
+      layerOps: {
+        ...stats.layerOps,
+        ram: nextRamOps,
+      },
+    };
+  }
+  const nextRamSaved = toFiniteNonNeg(stats.ramSavedTokens, 0) + extra;
+  const nextTotalSaved =
+    nextRamSaved +
+    toFiniteNonNeg(stats.cpuSavedTokens, 0) +
+    toFiniteNonNeg(stats.gpuSavedTokens, 0);
   return {
     ...stats,
     ramSavedTokens: nextRamSaved,
@@ -2305,8 +2322,8 @@ export function mergeRamSavingsIntoTelemetry(stats, ramStats) {
       ? {
           savingsBreakdown: {
             ram: nextRamSaved,
-            cpu: Number(stats.savingsBreakdown.cpu ?? stats.cpuSavedTokens ?? 0),
-            gpu: Number(stats.savingsBreakdown.gpu ?? stats.gpuSavedTokens ?? 0),
+            cpu: toFiniteNonNeg(stats.savingsBreakdown.cpu ?? stats.cpuSavedTokens, 0),
+            gpu: toFiniteNonNeg(stats.savingsBreakdown.gpu ?? stats.gpuSavedTokens, 0),
           },
         }
       : {}),
@@ -2535,12 +2552,16 @@ function pad2Num(n) {
 function getBucketLabelRuEn(startDate, endDate, kind) {
   if (kind === 'day') {
     const hhStart = pad2Num(startDate.getHours());
+    const mmStart = pad2Num(startDate.getMinutes());
     const hhEnd = pad2Num(endDate.getHours());
+    const mmEnd = pad2Num(endDate.getMinutes());
+    const shortStart = mmStart === '00' ? hhStart : `${hhStart}:${mmStart}`;
+    const period = `${hhStart}:${mmStart}–${hhEnd}:${mmEnd}`;
     return {
-      ru: hhStart,
-      en: hhStart,
-      periodRu: `${hhStart}:00–${hhEnd}:00`,
-      periodEn: `${hhStart}:00–${hhEnd}:00`,
+      ru: shortStart,
+      en: shortStart,
+      periodRu: period,
+      periodEn: period,
     };
   }
   if (kind === 'week') {
@@ -2625,9 +2646,20 @@ export function collectRoiTimeline(options = {}) {
     });
   }
 
+  const curTotal = curRam + curCpu + curGpu;
+  let hasNonZeroSlot = false;
+  for (const s of slotMap.values()) {
+    if ((s.ram + s.cpu + s.gpu) > 0) {
+      hasNonZeroSlot = true;
+      break;
+    }
+  }
+  const isPendingFreshZero = isFreshBaseline && !hasNonZeroSlot && curTotal === 0;
+  const isFirstActiveBaseline = isFreshBaseline && !hasNonZeroSlot && curTotal > 0;
+
   // Seed historical slots strictly from transcripts where extension tools actually ran (never plain pre-install chats)
   let seededFromTranscripts = false;
-  if (slotMap.size === 0 && isFreshBaseline && safeOpts.seedFromTranscripts !== false) {
+  if (!hasNonZeroSlot && isFreshBaseline && curTotal > 0 && safeOpts.seedFromTranscripts !== false) {
     const geminiRoot = join(homedir(), '.gemini');
     const isolateHostBrains = process.env.TUNNEL_TEST_ISOLATE_INSTALLED === '1';
     const brainDirs = Array.isArray(safeOpts.brainDirs)
@@ -2705,25 +2737,31 @@ export function collectRoiTimeline(options = {}) {
     gpu: Math.max(prevGpu, curGpu),
   };
 
-  const curHourKey = formatHourBucketKey(nowMs);
-  const activeSlot = slotMap.get(curHourKey) || { hourKey: curHourKey, ts: nowMs, ram: 0, cpu: 0, gpu: 0 };
-  if (!seededFromTranscripts) {
-    if (slotMap.size === 0 && isFreshBaseline && (curRam + curCpu + curGpu) > 0) {
-      activeSlot.ram += curRam;
-      activeSlot.cpu += curCpu;
-      activeSlot.gpu += curGpu;
-    } else if (dRam + dCpu + dGpu > 0) {
-      activeSlot.ram += dRam;
-      activeSlot.cpu += dCpu;
-      activeSlot.gpu += dGpu;
+  if (!isPendingFreshZero) {
+    const curHourKey = formatHourBucketKey(nowMs);
+    const activeSlot = slotMap.get(curHourKey) || { hourKey: curHourKey, ts: nowMs, ram: 0, cpu: 0, gpu: 0 };
+    if (!seededFromTranscripts) {
+      if (!hasNonZeroSlot && isFreshBaseline && curTotal > 0) {
+        activeSlot.ram += curRam;
+        activeSlot.cpu += curCpu;
+        activeSlot.gpu += curGpu;
+      } else if (dRam + dCpu + dGpu > 0) {
+        activeSlot.ram += dRam;
+        activeSlot.cpu += dCpu;
+        activeSlot.gpu += dGpu;
+      }
     }
+    activeSlot.ts = nowMs;
+    slotMap.set(curHourKey, activeSlot);
   }
-  activeSlot.ts = nowMs;
-  slotMap.set(curHourKey, activeSlot);
 
   const sortedSlots = Array.from(slotMap.values()).sort((a, b) => a.ts - b.ts).slice(-720);
   const prevSaveTs = roiTimelineSaveTsByFile.get(timelineFile) ?? -Infinity;
-  if (safeOpts.persist !== false && (needsMigration || !existsSync(timelineFile) || Math.abs(nowMs - prevSaveTs) >= 60_000)) {
+  if (
+    safeOpts.persist !== false &&
+    !isPendingFreshZero &&
+    (needsMigration || isFirstActiveBaseline || !existsSync(timelineFile) || Math.abs(nowMs - prevSaveTs) >= 60_000)
+  ) {
     try {
       if (!existsSync(cacheDir)) mkdirSync(cacheDir, { recursive: true });
       updateJsonAtomicSync(
@@ -2804,38 +2842,42 @@ export function collectRoiTimeline(options = {}) {
     }
   }
 
-  // Build 8 x 3h buckets (24h rolling Day)
+  const nowDate = new Date(nowMs);
+  const baseYear = nowDate.getFullYear();
+  const baseMonth = nowDate.getMonth();
+  const baseDay = nowDate.getDate();
+
+  // Build 8 x 3h buckets (24h rolling Day aligned to local 3-hour boundaries)
   const dayBuckets = [];
-  const threeHoursMs = 3 * 60 * 60 * 1000;
-  const alignedEnd = Math.floor(nowMs / threeHoursMs) * threeHoursMs + threeHoursMs;
+  const alignedEndHour = Math.floor(nowDate.getHours() / 3) * 3 + 3;
   for (let i = 7; i >= 0; i--) {
-    const start = alignedEnd - (i + 1) * threeHoursMs;
-    const end = alignedEnd - i * threeHoursMs;
-    const lbl = getBucketLabelRuEn(new Date(start), new Date(end), 'day');
+    const startDate = new Date(baseYear, baseMonth, baseDay, alignedEndHour - (i + 1) * 3, 0, 0, 0);
+    const endDate = new Date(baseYear, baseMonth, baseDay, alignedEndHour - i * 3, 0, 0, 0);
+    const start = startDate.getTime();
+    const end = endDate.getTime();
+    const lbl = getBucketLabelRuEn(startDate, endDate, 'day');
     dayBuckets.push({ labelRu: lbl.ru, labelEn: lbl.en, periodLabelRu: lbl.periodRu, periodLabelEn: lbl.periodEn, start, end, ram: 0, cpu: 0, gpu: 0 });
   }
 
-  // Build 7 daily buckets (Week)
+  // Build 7 daily buckets (Week using calendar local midnights, DST-safe)
   const weekBuckets = [];
-  const oneDayMs = 24 * 60 * 60 * 1000;
-  const todayStart = new Date(nowMs);
-  todayStart.setHours(0, 0, 0, 0);
-  const todayMs = todayStart.getTime();
   for (let i = 6; i >= 0; i--) {
-    const start = todayMs - i * oneDayMs;
-    const end = start + oneDayMs;
-    const lbl = getBucketLabelRuEn(new Date(start), new Date(end), 'week');
+    const startDate = new Date(baseYear, baseMonth, baseDay - i, 0, 0, 0, 0);
+    const endDate = new Date(baseYear, baseMonth, baseDay - i + 1, 0, 0, 0, 0);
+    const start = startDate.getTime();
+    const end = endDate.getTime();
+    const lbl = getBucketLabelRuEn(startDate, endDate, 'week');
     weekBuckets.push({ labelRu: lbl.ru, labelEn: lbl.en, periodLabelRu: lbl.periodRu, periodLabelEn: lbl.periodEn, start, end, ram: 0, cpu: 0, gpu: 0 });
   }
 
-  // Build 4 weekly buckets (28d rolling with calendar date ranges)
+  // Build 4 weekly buckets (28d rolling with calendar date ranges, DST-safe)
   const monthBuckets = [];
-  const oneWeekMs = 7 * oneDayMs;
-  const weekEnd = todayMs + oneDayMs;
   for (let i = 3; i >= 0; i--) {
-    const start = weekEnd - (i + 1) * oneWeekMs;
-    const end = weekEnd - i * oneWeekMs;
-    const lbl = getBucketLabelRuEn(new Date(start), new Date(end), 'month');
+    const startDate = new Date(baseYear, baseMonth, baseDay + 1 - (i + 1) * 7, 0, 0, 0, 0);
+    const endDate = new Date(baseYear, baseMonth, baseDay + 1 - i * 7, 0, 0, 0, 0);
+    const start = startDate.getTime();
+    const end = endDate.getTime();
+    const lbl = getBucketLabelRuEn(startDate, endDate, 'month');
     monthBuckets.push({ labelRu: lbl.ru, labelEn: lbl.en, periodLabelRu: lbl.periodRu, periodLabelEn: lbl.periodEn, start, end, ram: 0, cpu: 0, gpu: 0 });
   }
 
