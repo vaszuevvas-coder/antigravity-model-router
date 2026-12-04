@@ -14,10 +14,12 @@ const __dirname = path.dirname(__filename);
 const DEFAULT_REPO_ROOT = path.resolve(__dirname, '..');
 
 const SEMVER_CORE_RE = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?$/;
-const SEMVER_PRERELEASE_PART_RE = /^[0-9A-Za-z-]+$/;
+const SEMVER_PRERELEASE_PART_RE = /^[0-9A-Za-z]+(?:-[0-9A-Za-z]+)*$/;
 const SEMVER_VERSION_RE_SRC = '\\d+\\.\\d+(?:\\.\\d+)?(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?';
+const SEMVER_EXACT_VERSION_RE_SRC = '(?!0\\.0\\.0(?![0-9A-Za-z.-]))\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?';
 const SEMVER_SETUP_VERSION_RE_SRC = '\\d+\\.\\d+(?:\\.\\d+)?(?:-(?!Setup\\.exe\\b)[0-9A-Za-z]+(?:[.-](?!Setup\\.exe\\b)[0-9A-Za-z]+)*)?';
 const reVer = (prefix, suffix = '', flags = '') => new RegExp(`${prefix}${SEMVER_VERSION_RE_SRC}${suffix}`, flags);
+const reExactVer = (prefix, suffix = '', flags = '') => new RegExp(`${prefix}${SEMVER_EXACT_VERSION_RE_SRC}${suffix}`, flags);
 
 /**
  * Parses and validates a SemVer string (with optional leading `v`).
@@ -217,7 +219,12 @@ const COMPANION_VERSION_RULES = [
   },
   {
     rel: 'scripts/benchmark-token-roi.mjs',
-    patterns: [[reVer("(\\breturn\\s+')", "(';)"), (v) => `$1${v}$2`]],
+    patterns: [
+      [
+        reExactVer("(function\\s+readPackageVersion\\(\\)(?:(?!\\r?\\n(?:export\\s+)?function\\b)[\\s\\S])*?\\breturn\\s+')", "(';)"),
+        (v) => `$1${v}$2`,
+      ],
+    ],
   },
   {
     rel: 'core/skill-registry-bridge.mjs',
@@ -225,11 +232,21 @@ const COMPANION_VERSION_RULES = [
   },
   {
     rel: 'core/plugin-updater.mjs',
-    patterns: [[reVer("(\\|\\|\\s*')", "(')", 'g'), (v) => `$1${v}$2`]],
+    patterns: [
+      [
+        reExactVer("((?:(?:pluginManifest|pkgManifest|pkg|meta|parseSemver\\(rawVer\\))\\??\\.version(?:\\.trim\\(\\)\\))?)\\s*\\|\\|\\s*')", "(')", 'g'),
+        (v) => `$1${v}$2`,
+      ],
+    ],
   },
   {
     rel: 'core/debug-logger.mjs',
-    patterns: [[reVer("(\\|\\|\\s*')", "(')", 'g'), (v) => `$1${v}$2`]],
+    patterns: [
+      [
+        reExactVer("((?:(?:pluginManifest|pkgManifest|pkg|meta|parseSemver\\(rawVer\\))\\??\\.version(?:\\.trim\\(\\)\\))?)\\s*\\|\\|\\s*')", "(')", 'g'),
+        (v) => `$1${v}$2`,
+      ],
+    ],
   },
   {
     rel: '.github/ISSUE_TEMPLATE/bug_report.md',
@@ -292,11 +309,51 @@ function renameWithRetrySync(srcPath, destPath, {
   throw lastErr;
 }
 
+function unlinkWithRetrySync(targetPath, {
+  maxAttempts = 6,
+  baseDelayMs = 40,
+  unlinkSync = fs.unlinkSync,
+} = {}) {
+  if (!targetPath) return true;
+  const attempts = Math.max(1, Number(maxAttempts) || 1);
+  let lastErr = null;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      unlinkSync(targetPath);
+      return true;
+    } catch (err) {
+      if (err?.code === 'ENOENT') return true;
+      lastErr = err;
+      if (!RETRYABLE_FS_CODES.has(err?.code) || attempt >= attempts) {
+        throw err;
+      }
+      sleepSync(baseDelayMs * attempt);
+    }
+  }
+  throw lastErr;
+}
+
+function readExistingFileMode(absPath, statSync) {
+  if (typeof statSync !== 'function') return null;
+  try {
+    const st = statSync(absPath);
+    return st && Number.isInteger(st.mode) ? (st.mode & 0o777) : null;
+  } catch (err) {
+    if (err?.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
 export function writeStagedFilesWithRollback(stagedEntries, fsOps = fs) {
   const writeFileSync = fsOps?.writeFileSync || fs.writeFileSync;
   const renameSync = fsOps?.renameSync || fs.renameSync;
   const unlinkSync = fsOps?.unlinkSync || fs.unlinkSync;
+  const usesRealWrite = fsOps === fs || !fsOps?.writeFileSync || fsOps.writeFileSync === fs.writeFileSync;
+  const statSync = fsOps?.statSync ?? (usesRealWrite ? fs.statSync : null);
+  const chmodSync = fsOps?.chmodSync ?? (usesRealWrite ? fs.chmodSync : null);
+  const shouldExplicitChmod = typeof chmodSync === 'function' && (process.platform !== 'win32' || typeof fsOps?.chmodSync === 'function');
   const maxAttempts = fsOps?.maxRenameAttempts ?? 6;
+  const maxUnlinkAttempts = fsOps?.maxUnlinkAttempts ?? maxAttempts;
   const baseDelayMs = fsOps?.baseRetryDelayMs ?? 40;
 
   const written = [];
@@ -304,33 +361,69 @@ export function writeStagedFilesWithRollback(stagedEntries, fsOps = fs) {
   try {
     for (let i = 0; i < stagedEntries.length; i++) {
       const entry = stagedEntries[i];
+      const origMode = readExistingFileMode(entry.absPath, statSync);
       activeTmpPath = `${entry.absPath}.bump-tmp-${process.pid}-${i}`;
-      writeFileSync(activeTmpPath, entry.next, 'utf8');
+      const writeOpts = origMode !== null ? { encoding: 'utf8', mode: origMode } : 'utf8';
+      writeFileSync(activeTmpPath, entry.next, writeOpts);
+      if (origMode !== null && shouldExplicitChmod) {
+        chmodSync(activeTmpPath, origMode);
+      }
       renameWithRetrySync(activeTmpPath, entry.absPath, {
         maxAttempts,
         baseDelayMs,
         renameSync,
       });
       activeTmpPath = '';
-      written.push(entry);
+      written.push({ entry, mode: origMode });
     }
   } catch (err) {
+    const cleanupErrors = [];
     if (activeTmpPath) {
-      try { unlinkSync(activeTmpPath); } catch {}
+      try {
+        unlinkWithRetrySync(activeTmpPath, {
+          maxAttempts: maxUnlinkAttempts,
+          baseDelayMs,
+          unlinkSync,
+        });
+      } catch (cleanupErr) {
+        const normalizedCleanupErr = cleanupErr instanceof Error ? cleanupErr : new Error(String(cleanupErr));
+        console.error(`[bump-version] Temp file cleanup failed for "${activeTmpPath}": ${normalizedCleanupErr.message}`);
+        cleanupErrors.push({
+          file: activeTmpPath,
+          error: normalizedCleanupErr,
+        });
+      }
     }
     const rollbackErrors = [];
     for (let i = written.length - 1; i >= 0; i--) {
-      const entry = written[i];
+      const { entry, mode } = written[i];
       const rollbackTmp = `${entry.absPath}.bump-rollback-${process.pid}-${i}`;
       try {
-        writeFileSync(rollbackTmp, entry.orig, 'utf8');
+        const rbWriteOpts = mode !== null ? { encoding: 'utf8', mode } : 'utf8';
+        writeFileSync(rollbackTmp, entry.orig, rbWriteOpts);
+        if (mode !== null && shouldExplicitChmod) {
+          chmodSync(rollbackTmp, mode);
+        }
         renameWithRetrySync(rollbackTmp, entry.absPath, {
           maxAttempts,
           baseDelayMs,
           renameSync,
         });
       } catch (rbErr) {
-        try { unlinkSync(rollbackTmp); } catch {}
+        try {
+          unlinkWithRetrySync(rollbackTmp, {
+            maxAttempts: maxUnlinkAttempts,
+            baseDelayMs,
+            unlinkSync,
+          });
+        } catch (cleanupErr) {
+          const normalizedCleanupErr = cleanupErr instanceof Error ? cleanupErr : new Error(String(cleanupErr));
+          console.error(`[bump-version] Rollback temp cleanup failed for "${rollbackTmp}": ${normalizedCleanupErr.message}`);
+          cleanupErrors.push({
+            file: rollbackTmp,
+            error: normalizedCleanupErr,
+          });
+        }
         rollbackErrors.push({
           file: entry.rel || entry.absPath,
           error: rbErr instanceof Error ? rbErr : new Error(String(rbErr)),
@@ -341,13 +434,22 @@ export function writeStagedFilesWithRollback(stagedEntries, fsOps = fs) {
       const details = rollbackErrors
         .map((r) => `${r.file}: ${r.error.message}`)
         .join('; ');
-      console.error(`[bump-version] Rollback failed after "${err?.message || err}": ${details}`);
+      const cleanupSuffix = cleanupErrors.length > 0
+        ? `; temp cleanup also failed for ${cleanupErrors.length} file(s): ${cleanupErrors.map((c) => `${c.file}: ${c.error.message}`).join('; ')}`
+        : '';
+      console.error(`[bump-version] Rollback failed after "${err?.message || err}": ${details}${cleanupSuffix}`);
       const combined = new Error(
-        `Version bump failed (${err?.message || err}) and rollback also failed for ${rollbackErrors.length} file(s): ${details}`,
+        `Version bump failed (${err?.message || err}) and rollback also failed for ${rollbackErrors.length} file(s): ${details}${cleanupSuffix}`,
         { cause: err }
       );
       combined.rollbackErrors = rollbackErrors;
+      if (cleanupErrors.length > 0) {
+        combined.cleanupErrors = cleanupErrors;
+      }
       throw combined;
+    }
+    if (cleanupErrors.length > 0 && err && typeof err === 'object') {
+      err.cleanupErrors = cleanupErrors;
     }
     throw err;
   }
@@ -377,7 +479,11 @@ export function syncVersionFiles(options = {}) {
 
   const pkgVersion = parseSemver(pkgJson.version).version;
   const pluginVersion = parseSemver(pluginJson.version).version;
-  const inSync = pkgVersion === pluginVersion;
+  const rawPkgVersion = typeof pkgJson.version === 'string' ? pkgJson.version : String(pkgJson.version ?? '');
+  const rawPluginVersion = typeof pluginJson.version === 'string' ? pluginJson.version : String(pluginJson.version ?? '');
+  const pkgCanonical = rawPkgVersion === pkgVersion;
+  const pluginCanonical = rawPluginVersion === pluginVersion;
+  const inSync = pkgVersion === pluginVersion && pkgCanonical && pluginCanonical;
 
   const normalizedTarget = String(target || 'check').trim();
   if (normalizedTarget === 'check') {
@@ -385,8 +491,8 @@ export function syncVersionFiles(options = {}) {
       ok: inSync,
       action: 'check',
       inSync,
-      packageVersion: pkgVersion,
-      pluginVersion,
+      packageVersion: rawPkgVersion,
+      pluginVersion: rawPluginVersion,
       version: inSync ? pkgVersion : '',
     };
   }
@@ -394,7 +500,7 @@ export function syncVersionFiles(options = {}) {
   const isRelativeBump = normalizedTarget === 'patch' || normalizedTarget === 'minor' || normalizedTarget === 'major';
   if (isRelativeBump && !inSync) {
     throw new Error(
-      `Рассинхрон версий (package.json=${pkgVersion}, plugin.json=${pluginVersion}). Укажите явную версию X.Y.Z для синхронизации.`
+      `Рассинхрон версий (package.json=${rawPkgVersion}, plugin.json=${rawPluginVersion}). Укажите явную версию X.Y.Z для синхронизации.`
     );
   }
 
