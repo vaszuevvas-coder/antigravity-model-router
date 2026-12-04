@@ -161,33 +161,80 @@ export function auditUiContent(content = '', filePath = 'ui.html') {
     add('antiSlop', 'low', 'motion-scale-zero', findLineNumber(text, scaleZeroHit.index), 'Animating from scale(0) pops unnaturally; start from scale(0.95) with opacity: 0.', 1);
   }
 
+function scanOpeningTagEnd(s, startIdx) {
+  let i = startIdx;
+  let inQuote = null;
+  let esc = false;
+  let braceDepth = 0;
+  while (i < s.length) {
+    const ch = s[i];
+    if (inQuote) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === inQuote) inQuote = null;
+    } else if (ch === '\'' || ch === '"' || ch === '`') {
+      inQuote = ch;
+    } else if (ch === '{') {
+      braceDepth++;
+    } else if (ch === '}') {
+      braceDepth = Math.max(0, braceDepth - 1);
+    } else if (ch === '>' && braceDepth === 0) {
+      break;
+    }
+    i++;
+  }
+  return i;
+}
+
+function maskOpeningTagAttributeValues(tag) {
+  let out = '';
+  let inQuote = null;
+  let esc = false;
+  let braceDepth = 0;
+  for (let i = 0; i < tag.length; i++) {
+    const ch = tag[i];
+    if (inQuote) {
+      if (esc) {
+        esc = false;
+      } else if (ch === '\\') {
+        esc = true;
+      } else if (ch === inQuote) {
+        inQuote = null;
+        if (braceDepth === 0) out += ch;
+      }
+      continue;
+    }
+    if (braceDepth > 0) {
+      if (ch === '\'' || ch === '"' || ch === '`') {
+        inQuote = ch;
+      } else if (ch === '{') {
+        braceDepth++;
+      } else if (ch === '}') {
+        braceDepth--;
+        if (braceDepth === 0) out += '}';
+      }
+      continue;
+    }
+    if (ch === '\'' || ch === '"' || ch === '`') {
+      inQuote = ch;
+      out += ch;
+    } else if (ch === '{') {
+      braceDepth = 1;
+      out += '{';
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
 function findClickableNonSemanticTag(text) {
   const s = String(text || '');
   const openTagRe = /<(div|span)\b/gi;
   let m;
   while ((m = openTagRe.exec(s)) !== null) {
-    let i = m.index + m[0].length;
-    let inQuote = null;
-    let esc = false;
-    let braceDepth = 0;
-    while (i < s.length) {
-      const ch = s[i];
-      if (inQuote) {
-        if (esc) esc = false;
-        else if (ch === '\\') esc = true;
-        else if (ch === inQuote) inQuote = null;
-      } else if (ch === '\'' || ch === '"' || ch === '`') {
-        inQuote = ch;
-      } else if (ch === '{') {
-        braceDepth++;
-      } else if (ch === '}') {
-        braceDepth = Math.max(0, braceDepth - 1);
-      } else if (ch === '>' && braceDepth === 0) {
-        break;
-      }
-      i++;
-    }
-    const tag = s.slice(m.index, Math.min(s.length, i + 1));
+    const endIdx = scanOpeningTagEnd(s, m.index + m[0].length);
+    const tag = s.slice(m.index, Math.min(s.length, endIdx + 1));
     if (/(?:\bon[cC]lick\s*=|@click\s*=)/.test(tag)) {
       const hasRoleButton = /\brole\s*=\s*(?:['"]button['"]|\{\s*['"]button['"]\s*\})/i.test(tag);
       const hasTabIndex = /\btabindex\s*=/i.test(tag);
@@ -195,6 +242,22 @@ function findClickableNonSemanticTag(text) {
         return { index: m.index, tag };
       }
     }
+  }
+  return null;
+}
+
+function findImgMissingAltTag(text) {
+  const s = String(text || '');
+  const openImgRe = /<img(?=[\s/>])/gi;
+  let m;
+  while ((m = openImgRe.exec(s)) !== null) {
+    const endIdx = scanOpeningTagEnd(s, m.index + m[0].length);
+    const tag = s.slice(m.index, Math.min(s.length, endIdx + 1));
+    const maskedTag = maskOpeningTagAttributeValues(tag);
+    if (!/(?<![-\w])alt\s*=/i.test(maskedTag)) {
+      return { index: m.index, tag };
+    }
+    openImgRe.lastIndex = Math.min(s.length, endIdx + 1);
   }
   return null;
 }
@@ -210,7 +273,7 @@ function findClickableNonSemanticTag(text) {
   if (clickableDiv) {
     add('accessibility', 'high', 'clickable-non-semantic', findLineNumber(text, clickableDiv.index), 'Clickable <div>/<span> lacks semantic <button> or role="button" + tabindex.', 2);
   }
-  const imgNoAlt = text.match(/<img\b(?![^>]*\balt\s*=)[^>]*>/i);
+  const imgNoAlt = findImgMissingAltTag(text);
   if (imgNoAlt) {
     add('accessibility', 'medium', 'img-missing-alt', findLineNumber(text, imgNoAlt.index), '<img> element missing alt attribute.', 1);
   }
@@ -336,19 +399,37 @@ function findClickableNonSemanticTag(text) {
   };
 }
 
-export function auditUiPath(targetPath = process.cwd()) {
+export function auditUiPath(targetPath = process.cwd(), options = {}) {
   const abs = path.resolve(targetPath);
   if (!fs.existsSync(abs)) {
     return { ok: false, error: 'path_not_found', target: abs, filesScanned: 0, averageScore: 0, results: [], findings: [] };
   }
+  const readFile = typeof options?.readFileSync === 'function' ? options.readFileSync : fs.readFileSync;
   const files = collectFilesByExt(abs, UI_EXT_RE, IGNORE_DIRS);
-  const results = files.map((f) => auditUiContent(fs.readFileSync(f, 'utf8'), path.relative(abs, f) || path.basename(f)));
+  const results = [];
+  const unreadableFiles = [];
+  for (const f of files) {
+    const relName = path.relative(abs, f) || path.basename(f);
+    let content;
+    try {
+      content = readFile(f, 'utf8');
+    } catch (err) {
+      unreadableFiles.push({
+        file: relName,
+        code: String(err?.code || 'READ_ERROR'),
+        message: String(err?.message || 'unreadable_file'),
+      });
+      continue;
+    }
+    results.push(auditUiContent(content, relName));
+  }
   const allFindings = results.flatMap((r) => r.findings);
+  const allUnreadable = files.length > 0 && results.length === 0 && unreadableFiles.length > 0;
   const avg = results.length > 0
     ? Number((results.reduce((s, r) => s + r.score, 0) / results.length).toFixed(1))
-    : 20;
-  return {
-    ok: allFindings.every((f) => f.severity !== 'high'),
+    : (allUnreadable ? 0 : 20);
+  const report = {
+    ok: !allUnreadable && allFindings.every((f) => f.severity !== 'high'),
     target: abs,
     filesScanned: results.length,
     averageScore: avg,
@@ -356,6 +437,11 @@ export function auditUiPath(targetPath = process.cwd()) {
     results,
     findings: allFindings,
   };
+  if (unreadableFiles.length > 0) {
+    report.unreadableFiles = unreadableFiles;
+    report.unreadableCount = unreadableFiles.length;
+  }
+  return report;
 }
 
 export function formatUiAuditReport(report = {}) {
@@ -367,13 +453,22 @@ export function formatUiAuditReport(report = {}) {
   for (const f of (safeRep.findings || []).slice(0, 18)) {
     lines.push(`  - [${String(f.severity).toUpperCase()} · ${f.dimension}/${f.ruleId}] ${f.file}:L${f.line} — ${f.message}`);
   }
-  if ((safeRep.findings || []).length === 0 && (!safeRep.viewports || safeRep.viewports.skipped || safeRep.viewports.ok)) {
+  if (Array.isArray(safeRep.unreadableFiles) && safeRep.unreadableFiles.length > 0) {
+    const sample = safeRep.unreadableFiles.slice(0, 3).map((u) => `${u.file} (${u.code || 'READ_ERROR'})`).join(', ');
+    lines.push(`  ⚠️ Unreadable files skipped: ${safeRep.unreadableFiles.length} (${sample})`);
+  }
+  if ((safeRep.findings || []).length === 0 && (!safeRep.viewports || safeRep.viewports.skipped || (safeRep.viewports.ok && !safeRep.viewports.error))) {
     lines.push('  ✅ Zero anti-slop, a11y, performance, responsive, or token issues found.');
   }
   if (safeRep.viewports && !safeRep.viewports.skipped) {
     const vpResults = Array.isArray(safeRep.viewports.results) ? safeRep.viewports.results : [];
     const failedVp = vpResults.filter((r) => !r.ok);
-    lines.push(`  📐 Viewports: ${vpResults.length} checked, ${failedVp.length} failed`);
+    const vpError = safeRep.viewports.error ? String(safeRep.viewports.error) : '';
+    if (vpError && vpResults.length === 0) {
+      lines.push(`  📐 Viewports: ERROR (${vpError})`);
+    } else {
+      lines.push(`  📐 Viewports: ${vpResults.length} checked, ${failedVp.length} failed${vpError ? ` | ERROR (${vpError})` : ''}`);
+    }
     for (const r of failedVp.slice(0, 6)) {
       const overflowPx = Number(r.overflowPx ?? 0);
       const hasOverflow = Boolean(r.hasHorizontalOverflow) || overflowPx > 2;
@@ -543,6 +638,62 @@ function isBlockedMetadataHost(rawHostname = '') {
   return false;
 }
 
+export function extractDevToolsWsUrl(stderrBuf = '') {
+  const m = /DevTools listening on (ws:\/\/[^\s]+)[ \t]*\r?\n/i.exec(String(stderrBuf || ''));
+  return m ? m[1] : null;
+}
+
+export async function terminateBrowserProcess(
+  proc,
+  {
+    platform = process.platform,
+    termTimeoutMs = 400,
+    killTimeoutMs = 400,
+    execFileSyncFn = execFileSync,
+  } = {}
+) {
+  if (!proc || !proc.pid) return;
+  const isAlive = () => proc.exitCode === null && proc.signalCode === null;
+  const waitForExit = (timeoutMs) => new Promise((res) => {
+    if (!isAlive()) {
+      res(true);
+      return;
+    }
+    let settled = false;
+    const onExit = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      res(true);
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      if (typeof proc.off === 'function') proc.off('exit', onExit);
+      else if (typeof proc.removeListener === 'function') proc.removeListener('exit', onExit);
+      res(false);
+    }, timeoutMs);
+    proc.once('exit', onExit);
+  });
+
+  if (platform === 'win32' && isAlive()) {
+    try {
+      execFileSyncFn('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+        timeout: 2000,
+      });
+    } catch {}
+  }
+  if (!isAlive()) return;
+  try { proc.kill('SIGTERM'); } catch {}
+  const exitedAfterTerm = await waitForExit(termTimeoutMs);
+  if (!exitedAfterTerm && platform !== 'win32' && isAlive()) {
+    try { proc.kill('SIGKILL'); } catch {}
+    await waitForExit(killTimeoutMs);
+  }
+}
+
 /**
  * Multi-viewport headless browser gate (1440/1024/768/390) verifying overflow and broken hero/image slots.
  * @param {string} targetUrlOrHtmlPath
@@ -679,11 +830,11 @@ export async function auditUiViewports(targetUrlOrHtmlPath = '', rawOpts = {}) {
         if (settled) return;
         buf += chunk.toString('utf8');
         if (buf.length > 65536) buf = buf.slice(-16384);
-        const m = /DevTools listening on (ws:\/\/[^\s]+)/i.exec(buf);
-        if (m) {
+        const wsUrl = extractDevToolsWsUrl(buf);
+        if (wsUrl) {
           settled = true;
           cleanupProc();
-          resolveUrl(m[1]);
+          resolveUrl(wsUrl);
         }
       };
       const onExit = (code) => {
@@ -885,31 +1036,7 @@ export async function auditUiViewports(targetUrlOrHtmlPath = '', rawOpts = {}) {
       }
     }
     try { ws?.close(); } catch {}
-    if (proc) {
-      if (process.platform === 'win32' && proc.pid && proc.exitCode === null && proc.signalCode === null) {
-        try {
-          execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
-            stdio: 'ignore',
-            windowsHide: true,
-            timeout: 2000,
-          });
-        } catch {}
-      }
-      if (proc.exitCode === null && proc.signalCode === null) {
-        try { proc.kill(); } catch {}
-        await new Promise((res) => {
-          if (proc.exitCode !== null || proc.signalCode !== null) {
-            res();
-            return;
-          }
-          const timer = setTimeout(res, 400);
-          proc.once('exit', () => {
-            clearTimeout(timer);
-            res();
-          });
-        });
-      }
-    }
+    await terminateBrowserProcess(proc);
     try { fs.rmSync(tmpProfile, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 }); } catch {}
   }
 }
@@ -942,11 +1069,14 @@ if (isMain) {
   const report = checkViewports && isHttpTarget
     ? { ok: true, target, filesScanned: 0, averageScore: 20, maxScore: 20, results: [], findings: [] }
     : auditUiPath(staticAuditTarget);
-  if (checkViewports) {
+  if (checkViewports && (isHttpTarget || !report.error)) {
     report.viewports = await auditUiViewports(target);
     if (report.viewports && !report.viewports.skipped && !report.viewports.ok) {
       report.ok = false;
     }
   }
   console.log(asJson ? JSON.stringify(report, null, 2) : formatUiAuditReport(report));
+  if (!report.ok) {
+    process.exitCode = 1;
+  }
 }
