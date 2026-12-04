@@ -90,6 +90,7 @@ const SWARM_WORKER_TAG_RE = /<swarm_worker\b|You are this swarm's (?:narrator|st
 const VERIFIER_NAME_RE = /^(?:verifier|review|auditor|qa|tester|check)(?:-\d+)?$/i;
 const SUPPORT_NAME_RE = /^(?:narrator|monitor)(?:-\d+)?$/i;
 const VERIFIER_ROLE_ASSIGN_RE = /(?:you are(?:\s+the|\s+this\s+swarm's)?\s+(?:@?verifier|read-only\s+(?:verifier|auditor|reviewer))|role\s*[:=]\s*verifier\b|\b(?:only job is to check|verify diffs|read-only audit|do not edit files)\b|(?<!@)\bverifier\s+(?:worker|role|agent)\b)/i;
+const VERIFIER_BOARD_ASSIGN_RE = /Your assignment\s*\(recorded on the board as #\d+\s+for\s+@(?:verifier|review(?:er)?|auditor|qa|tester|check)(?:-\d+)?\)/i;
 
 /**
  * Создаёт изолированный ключ состояния для параллельных воркеров в разных workspace:"share" / "branch".
@@ -146,20 +147,23 @@ function peekSwarmSignalsFromTranscript(transcriptPath = '') {
     if (!st.isFile() || st.size <= 0) return empty;
 
     fd = openSync(transcriptPath, 'r');
-    const headLen = Math.min(49_152, st.size);
-    const headBuf = Buffer.allocUnsafe(headLen);
-    const headRead = readSync(fd, headBuf, 0, headLen, 0);
-    let headStr = headRead > 0 ? headBuf.subarray(0, headRead).toString('utf-8') : '';
-    if (st.size > headLen) {
+    const HALF_BUDGET = 49_152;
+    const FULL_BUDGET = HALF_BUDGET * 2;
+    let sample = '';
+    if (st.size <= FULL_BUDGET) {
+      const fullBuf = Buffer.allocUnsafe(st.size);
+      const fullRead = readSync(fd, fullBuf, 0, st.size, 0);
+      sample = fullRead > 0 ? fullBuf.subarray(0, fullRead).toString('utf-8') : '';
+    } else {
+      const headBuf = Buffer.allocUnsafe(HALF_BUDGET);
+      const headRead = readSync(fd, headBuf, 0, HALF_BUDGET, 0);
+      let headStr = headRead > 0 ? headBuf.subarray(0, headRead).toString('utf-8') : '';
       const lastNl = headStr.lastIndexOf('\n');
       if (lastNl > 0) headStr = headStr.slice(0, lastNl);
-    }
-    let sample = headStr;
+      sample = headStr;
 
-    if (st.size > headLen) {
-      const tailLen = Math.min(49_152, st.size - headLen);
-      const tailBuf = Buffer.allocUnsafe(tailLen);
-      const tailRead = readSync(fd, tailBuf, 0, tailLen, st.size - tailLen);
+      const tailBuf = Buffer.allocUnsafe(HALF_BUDGET);
+      const tailRead = readSync(fd, tailBuf, 0, HALF_BUDGET, st.size - HALF_BUDGET);
       let tailStr = tailRead > 0 ? tailBuf.subarray(0, tailRead).toString('utf-8') : '';
       const firstNl = tailStr.indexOf('\n');
       if (firstNl >= 0) tailStr = tailStr.slice(firstNl + 1);
@@ -201,7 +205,7 @@ function peekSwarmSignalsFromTranscript(transcriptPath = '') {
               hasNarratorRole = true;
             } else if (/^You are this swarm's stall monitor/m.test(obj.content)) {
               hasMonitorRole = true;
-            } else if (VERIFIER_ROLE_ASSIGN_RE.test(obj.content) || /\bfor\s+@verifier\b/i.test(obj.content)) {
+            } else if (VERIFIER_ROLE_ASSIGN_RE.test(obj.content) || VERIFIER_BOARD_ASSIGN_RE.test(obj.content)) {
               hasVerifierRole = true;
             }
             if (
@@ -363,11 +367,20 @@ export function detectSwarmExecutionRole(rawPayload = {}) {
       workerKind = 'narrator';
     } else if (/swarm_monitor|You are this swarm's stall monitor/i.test(systemText)) {
       workerKind = 'monitor';
-    } else if (workerKind === 'author' && (VERIFIER_ROLE_ASSIGN_RE.test(systemText) || VERIFIER_ROLE_ASSIGN_RE.test(userInput))) {
+    } else if (
+      workerKind === 'author' &&
+      (VERIFIER_ROLE_ASSIGN_RE.test(systemText) ||
+        VERIFIER_ROLE_ASSIGN_RE.test(userInput) ||
+        VERIFIER_BOARD_ASSIGN_RE.test(systemText) ||
+        VERIFIER_BOARD_ASSIGN_RE.test(userInput))
+    ) {
       workerKind = 'verifier';
     }
 
-    if (isDirectWorkerTag && pinnedRole?.role !== 'swarm_worker') {
+    if (
+      isDirectWorkerTag &&
+      (pinnedRole?.role !== 'swarm_worker' || (workerKind !== 'author' && pinnedRole?.workerKind !== workerKind))
+    ) {
       pinSwarmRole(isolationKey, 'swarm_worker', workerKind);
     }
 
@@ -556,7 +569,7 @@ export function evaluateSwarmRoutingDirective(rawOpts = {}) {
   }
 
   // 3. Автоматическое спасение Роя при исчерпании квоты (только в активном Рое / координаторе)
-  if (swarmCtx?.hasQuotaSignal && quotaFailover && (isActiveCoordinator || shouldActivateSwarm)) {
+  if (swarmCtx?.hasQuotaSignal && quotaFailover && isActiveCoordinator) {
     const stalledModel = swarmCtx.failedModel || primaryWorkerModelByTier[workerTier] || 'gemini-4-hydrogen-medium';
     try {
       recordComboProviderCooldown({ modelOrTier: stalledModel, reason: 'quota_429', cacheDir });
@@ -651,7 +664,7 @@ export function parseSwarmStatsFromTranscriptLines(lines = []) {
     let role = 'author';
     if (SUPPORT_NAME_RE.test(cleanName)) {
       role = 'support';
-    } else if (VERIFIER_NAME_RE.test(cleanName) || /\b(?:verifier|only job is to check|verify diffs)\b/i.test(brief)) {
+    } else if (VERIFIER_NAME_RE.test(cleanName) || VERIFIER_ROLE_ASSIGN_RE.test(brief)) {
       role = 'verifier';
     }
     memberMap.set(cleanName, {
