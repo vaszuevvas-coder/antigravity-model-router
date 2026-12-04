@@ -211,31 +211,48 @@ function computeBetaStd(alpha, beta) {
 }
 
 function sampleStandardNormal(rng = Math.random) {
+  const nextRng = typeof rng === 'function' ? rng : Math.random;
   let u1 = 0;
-  let u2 = 0;
-  while (u1 <= 1e-12) u1 = rng();
-  u2 = rng();
+  for (let attempt = 0; attempt < 32; attempt++) {
+    const candidate = Number(nextRng());
+    if (Number.isFinite(candidate) && candidate > 1e-12 && candidate <= 1) {
+      u1 = candidate;
+      break;
+    }
+  }
+  if (!(Number.isFinite(u1) && u1 > 1e-12 && u1 <= 1)) {
+    u1 = 0.5;
+  }
+  const rawU2 = Number(nextRng());
+  const u2 = Number.isFinite(rawU2) ? rawU2 : 0.25;
   return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
 }
 
 function sampleGamma(shape, rng = Math.random) {
+  const nextRng = typeof rng === 'function' ? rng : Math.random;
   const k = Number(shape);
   if (!Number.isFinite(k) || k <= 0) return 1;
   if (k < 1) {
-    const u = Math.max(1e-12, rng());
-    return sampleGamma(k + 1, rng) * Math.pow(u, 1 / k);
+    const rawU = Number(nextRng());
+    const u = Number.isFinite(rawU) && rawU > 1e-12 && rawU <= 1 ? rawU : 0.5;
+    return sampleGamma(k + 1, nextRng) * Math.pow(u, 1 / k);
   }
   const d = k - 1 / 3;
   const c = 1 / Math.sqrt(9 * d);
   for (let iter = 0; iter < 64; iter++) {
-    let x = sampleStandardNormal(rng);
+    let x = sampleStandardNormal(nextRng);
     let v = 1 + c * x;
-    while (v <= 0) {
-      x = sampleStandardNormal(rng);
+    for (let attempt = 0; attempt < 32 && (!Number.isFinite(v) || v <= 0); attempt++) {
+      x = sampleStandardNormal(nextRng);
       v = 1 + c * x;
     }
+    if (!Number.isFinite(v) || v <= 0) {
+      x = 0;
+      v = 1;
+    }
     v = v * v * v;
-    const u = rng();
+    const u = Number(nextRng());
+    if (!Number.isFinite(u) || u < 0 || u > 1) continue;
     if (u < 1 - 0.0331 * x * x * x * x) return d * v;
     if (Math.log(Math.max(1e-12, u)) < 0.5 * x * x + d * (1 - v + Math.log(v))) return d * v;
   }
@@ -316,18 +333,27 @@ const UNSAFE_PROTO_KEYS = new Set([
   '__proto__',
   'constructor',
   'prototype',
-  'toString',
-  'valueOf',
-  'hasOwnProperty',
-  'isPrototypeOf',
-  'propertyIsEnumerable',
-  'toLocaleString',
+  'tostring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  'tolocalestring',
+  '__definegetter__',
+  '__definesetter__',
+  '__lookupgetter__',
+  '__lookupsetter__',
 ]);
+
+function isUnsafeProtoKey(key) {
+  if (typeof key !== 'string' || !key) return false;
+  return UNSAFE_PROTO_KEYS.has(key.toLowerCase());
+}
 
 function sanitizeKey(key, fallback = 'general') {
   if (!key || typeof key !== 'string') return fallback;
   const trimmed = key.trim();
-  if (!trimmed || UNSAFE_PROTO_KEYS.has(trimmed) || UNSAFE_PROTO_KEYS.has(trimmed.replace(/^dir:/i, ''))) {
+  if (!trimmed || isUnsafeProtoKey(trimmed) || isUnsafeProtoKey(trimmed.replace(/^dir:/i, ''))) {
     return fallback;
   }
   return trimmed;
@@ -366,7 +392,7 @@ export function extractDirKey(filePath = '', workspaceRoot = '') {
       single &&
       single !== '..' &&
       !/^[a-zA-Z]:$/.test(single) &&
-      !UNSAFE_PROTO_KEYS.has(single)
+      !isUnsafeProtoKey(single)
     ) {
       return `dir:${single.toLowerCase()}`;
     }
@@ -380,7 +406,7 @@ export function extractDirKey(filePath = '', workspaceRoot = '') {
   if (!folder || folder === '.' || folder === '..' || /^[a-zA-Z]:$/.test(folder)) {
     return 'dir:root';
   }
-  if (UNSAFE_PROTO_KEYS.has(folder)) {
+  if (isUnsafeProtoKey(folder)) {
     return 'dir:root';
   }
   if (['core', 'sidecars', 'skills'].includes(folder.toLowerCase())) {
@@ -705,7 +731,11 @@ export function recordModelOutcome(opts = {}) {
     return state;
   });
 
-  const targetPrior = (updatedState?.priors && Object.hasOwn(updatedState.priors, domainKey))
+  const targetPrior = (
+    isPlainObject(updatedState?.priors) &&
+    Object.hasOwn(updatedState.priors, domainKey) &&
+    isValidPrior(updatedState.priors[domainKey])
+  )
     ? updatedState.priors[domainKey]
     : createDefaultPrior();
   const confidence = targetPrior.alpha / (targetPrior.alpha + targetPrior.beta);
@@ -756,11 +786,26 @@ export function evaluateBayesianRoute(opts = {}) {
   const state = _state || loadPriorsState();
   const domainKey = sanitizeKey(domain, 'general');
   const tierBucket = normalizeModelTierBucket(modelTier);
-  const gradeBucket = normalizeGradeBucket(grade);
+  const normGrade = String(grade || 'M').trim().toUpperCase();
+  const gradeBucket = normalizeGradeBucket(normGrade);
   const domainPrior = (isPlainObject(state.priors) && Object.hasOwn(state.priors, domainKey) && isValidPrior(state.priors[domainKey]))
     ? state.priors[domainKey]
     : createDefaultPrior();
-  const isCleanGeneral = domainKey === 'general' && Number(domainPrior.failures || 0) === 0 && grade !== 'XL';
+  const tierKey = `${domainKey}::${tierBucket}`;
+  const gradeKey = `${domainKey}::${tierBucket}::${gradeBucket}`;
+  const validTierPrior = (isPlainObject(state.tierPriors) && Object.hasOwn(state.tierPriors, tierKey) && isValidPrior(state.tierPriors[tierKey]))
+    ? state.tierPriors[tierKey]
+    : null;
+  const validGradePrior = (isPlainObject(state.gradePriors) && Object.hasOwn(state.gradePriors, gradeKey) && isValidPrior(state.gradePriors[gradeKey]))
+    ? state.gradePriors[gradeKey]
+    : null;
+  const tierPriorRef = validTierPrior || domainPrior;
+  const activePriorRef = (tierBucket !== 'light' && validTierPrior) ? validTierPrior : domainPrior;
+  const isCleanGeneral =
+    domainKey === 'general' &&
+    Number(activePriorRef.failures || 0) === 0 &&
+    Number(validGradePrior?.failures || 0) === 0 &&
+    normGrade !== 'XL';
 
   const poolComponents = [];
   const pushPoolComponent = (prior, scale = 1.0, requireRuns = false) => {
@@ -781,13 +826,11 @@ export function evaluateBayesianRoute(opts = {}) {
     const dirScale = dirKey === 'dir:tests' && domainKey !== 'security' ? 0.18 : 0.65;
     pushPoolComponent(state.priors[dirKey], dirScale, true);
   }
-  const tierKey = `${domainKey}::${tierBucket}`;
-  if (state.tierPriors && Object.hasOwn(state.tierPriors, tierKey)) {
-    pushPoolComponent(state.tierPriors[tierKey], 0.85, true);
+  if (validTierPrior) {
+    pushPoolComponent(validTierPrior, 0.85, true);
   }
-  const gradeKey = `${domainKey}::${tierBucket}::${gradeBucket}`;
-  if (state.gradePriors && Object.hasOwn(state.gradePriors, gradeKey)) {
-    pushPoolComponent(state.gradePriors[gradeKey], 0.75, true);
+  if (validGradePrior) {
+    pushPoolComponent(validGradePrior, 0.75, true);
   }
   if (poolComponents.length === 0) {
     pushPoolComponent(createDefaultPrior(), 1.0, false);
@@ -809,7 +852,7 @@ export function evaluateBayesianRoute(opts = {}) {
   const depNum = Math.max(0, Number(dependentsCount) || 0);
   const ctxFeatures = buildContextualFeatures({
     domainKey,
-    grade,
+    grade: normGrade,
     dependentsCount: depNum,
     fragilityScore,
     retries,
@@ -827,18 +870,13 @@ export function evaluateBayesianRoute(opts = {}) {
     : Math.max(minNegCtxDelta, rawCtxDelta * ctxScale);
   const confidence = Math.max(0, Math.min(1, pooledMean + cappedCtxDelta));
 
-  const lcbZ = grade === 'XL'
-    ? 0.55
-    : grade === 'L'
-      ? 0.35
-      : (depNum >= 3 || domainKey === 'security')
-        ? 0.45
-        : 0.12;
+  const baseLcbZ = normGrade === 'XL' ? 0.55 : normGrade === 'L' ? 0.35 : 0.12;
+  const lcbZ = (depNum >= 3 || domainKey === 'security') ? Math.max(baseLcbZ, 0.45) : baseLcbZ;
   const lcbConfidence = Math.max(0, confidence - lcbZ * posteriorStd);
 
   const riskPenalty = Math.min(
     0.08,
-    (grade === 'XL' ? 0.04 : grade === 'L' ? 0.02 : 0) +
+    (normGrade === 'XL' ? 0.04 : normGrade === 'L' ? 0.02 : 0) +
       Math.min(0.04, depNum * 0.01) +
       (domainKey === 'security' ? 0.03 : 0)
   );
@@ -852,13 +890,7 @@ export function evaluateBayesianRoute(opts = {}) {
   let escalated = false;
   let formattedHint = '';
 
-  const validTierPrior = (isPlainObject(state.tierPriors) && Object.hasOwn(state.tierPriors, tierKey) && isValidPrior(state.tierPriors[tierKey]))
-    ? state.tierPriors[tierKey]
-    : null;
-  const tierPriorRef = validTierPrior || domainPrior;
-  const activePriorRef = (tierBucket !== 'light' && validTierPrior) ? validTierPrior : domainPrior;
-
-  if ((isRoutineOrEditor || grade === 'S') && domainKey !== 'security') {
+  if ((isRoutineOrEditor || normGrade === 'S') && domainKey !== 'security') {
     recommendedTier = 'flash';
     recommendedGemini4 = 'Hydrogen · Средний';
     recommendedGemini4En = 'Hydrogen · Medium';
@@ -866,9 +898,9 @@ export function evaluateBayesianRoute(opts = {}) {
     escalated = false;
     formattedHint = '';
   } else if (isCleanGeneral && fragilityScore < 58) {
-    recommendedTier = grade === 'L' ? 'pro' : 'flash';
-    recommendedGemini4 = grade === 'L' ? 'Orchestrator (Neon · Высокий) или Hydrogen · Высокий' : 'Hydrogen · Средний/Высокий';
-    recommendedGemini4En = grade === 'L' ? 'Orchestrator (Neon · High) or Hydrogen · High' : 'Hydrogen · Medium/High';
+    recommendedTier = normGrade === 'L' ? 'pro' : 'flash';
+    recommendedGemini4 = normGrade === 'L' ? 'Orchestrator (Neon · Высокий) или Hydrogen · Высокий' : 'Hydrogen · Средний/Высокий';
+    recommendedGemini4En = normGrade === 'L' ? 'Orchestrator (Neon · High) or Hydrogen · High' : 'Hydrogen · Medium/High';
     depthBoost = 0;
     escalated = false;
     formattedHint = '';
@@ -894,7 +926,7 @@ export function evaluateBayesianRoute(opts = {}) {
     if (effectiveConfidence < 0.68 || Number(activePriorRef.runs || 0) >= 2) {
       formattedHint = `🎲 [Bayesian v4 | Gemini 4] Domain "${domainKey}" LCB reliability: ${confidencePercent}% -> Prefer ${isEn ? recommendedGemini4En : recommendedGemini4}.`;
     }
-  } else if (effectiveConfidence >= 0.84 && grade !== 'L' && grade !== 'XL') {
+  } else if (effectiveConfidence >= 0.84 && normGrade !== 'L' && normGrade !== 'XL') {
     recommendedTier = 'flash';
     recommendedGemini4 = 'Hydrogen · Средний';
     recommendedGemini4En = 'Hydrogen · Medium';
@@ -904,13 +936,13 @@ export function evaluateBayesianRoute(opts = {}) {
       ? `🎲 [Bayesian v4 | Gemini 4] Domain "${domainKey}" LCB reliability: ${confidencePercent}% -> Safe for fast Hydrogen · Medium execution.`
       : `🎲 [Bayesian v4 | Gemini 4] Домен "${domainKey}" LCB-надёжность: ${confidencePercent}% -> Безопасно для быстрого выполнения на Hydrogen · Средний.`;
   } else {
-    recommendedTier = (grade === 'L' || grade === 'XL') ? 'pro' : 'flash';
-    recommendedGemini4 = (grade === 'XL')
+    recommendedTier = (normGrade === 'L' || normGrade === 'XL') ? 'pro' : 'flash';
+    recommendedGemini4 = (normGrade === 'XL')
       ? (isProSub ? 'Orchestrator (Neon · Сверхвысокий) / Neon · Сверхвысокий' : 'Orchestrator (Neon · Сверхвысокий) / Orchestrator (Carbon · Высокий)')
-      : (grade === 'L' ? 'Orchestrator (Neon · Высокий) или Hydrogen · Высокий' : 'Hydrogen · Средний/Высокий');
-    recommendedGemini4En = (grade === 'XL')
+      : (normGrade === 'L' ? 'Orchestrator (Neon · Высокий) или Hydrogen · Высокий' : 'Hydrogen · Средний/Высокий');
+    recommendedGemini4En = (normGrade === 'XL')
       ? (isProSub ? 'Orchestrator (Neon · XHigh) / Neon · XHigh' : 'Orchestrator (Neon · XHigh) / Orchestrator (Carbon · High)')
-      : (grade === 'L' ? 'Orchestrator (Neon · High) or Hydrogen · High' : 'Hydrogen · Medium/High');
+      : (normGrade === 'L' ? 'Orchestrator (Neon · High) or Hydrogen · High' : 'Hydrogen · Medium/High');
     depthBoost = 0;
     escalated = false;
   }
@@ -1064,14 +1096,7 @@ export function getBayesianSummary(workspaceRoot = '', opts = {}) {
   const fragEntries = Object.entries(state.fileFragility || {}).filter(([rawKey]) => {
     if (!isScopedWs) return true;
     if (String(rawKey).startsWith(`${targetWsHash}:`)) return true;
-    if (!/^[0-9a-f]{8}:/i.test(String(rawKey))) {
-      try {
-        return existsSync(join(cleanWs, String(rawKey)));
-      } catch {
-        return false;
-      }
-    }
-    return false;
+    return isLegacyFragilityKeyInsideWorkspace(cleanWs, rawKey);
   });
   const fragileFiles = fragEntries
     .map(([rawKey, entry]) => {
@@ -1137,10 +1162,8 @@ export function resetBayesianPriors(options = {}) {
         for (const k of Object.keys(state.fileFragility || {})) {
           if (k.startsWith(prefix)) {
             delete state.fileFragility[k];
-          } else if (!/^[0-9a-f]{8}:/i.test(k)) {
-            try {
-              if (existsSync(join(cleanWs, k))) delete state.fileFragility[k];
-            } catch {}
+          } else if (isLegacyFragilityKeyInsideWorkspace(cleanWs, k)) {
+            delete state.fileFragility[k];
           }
         }
         state.updatedAt = new Date().toISOString();
@@ -1173,6 +1196,23 @@ export function resetBayesianPriors(options = {}) {
   };
 }
 
+function isLegacyFragilityKeyInsideWorkspace(cleanWs, rawKey) {
+  if (!cleanWs || !rawKey) return false;
+  const keyStr = String(rawKey);
+  if (/^[0-9a-f]{8}:/i.test(keyStr)) return false;
+  try {
+    const absWs = resolve(cleanWs);
+    const resolved = resolve(absWs, keyStr);
+    const rel = relative(absWs, resolved);
+    if (!rel || rel === '..' || rel.startsWith('..\\') || rel.startsWith('../') || isAbsolute(rel)) {
+      return false;
+    }
+    return existsSync(resolved);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Normalizes file path to relative POSIX path.
  * @param {string} filePath
@@ -1196,7 +1236,7 @@ function normalizeFilePath(filePath = '', workspaceRoot = '') {
   rel = posixPath.normalize(rel).replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
   if (!rel || rel === '.' || rel === '..') return '';
   const base = basename(rel);
-  if (UNSAFE_PROTO_KEYS.has(base) || UNSAFE_PROTO_KEYS.has(rel)) {
+  if (isUnsafeProtoKey(base) || isUnsafeProtoKey(rel)) {
     return '';
   }
   return rel;
@@ -1245,6 +1285,9 @@ function buildFragilityStorageKey(filePath = '', workspaceRoot = '') {
   const normRelFile = normalizeFilePath(filePath, workspaceRoot);
   if (!normRelFile) return { normRelFile: '', storageKey: '', legacyKey: '' };
   const keyRel = process.platform === 'win32' ? normRelFile.toLowerCase() : normRelFile;
+  if (isUnsafeProtoKey(keyRel) || isUnsafeProtoKey(basename(keyRel))) {
+    return { normRelFile: '', storageKey: '', legacyKey: '' };
+  }
   if (workspaceRoot && typeof workspaceRoot === 'string') {
     const abs = resolve(workspaceRoot);
     const norm = process.platform === 'win32' ? abs.toLowerCase() : abs;
@@ -1263,8 +1306,8 @@ export function recordFileFragility(opts = {}) {
     dependentsCount = 0,
     linesCount = 0,
   } = (opts && typeof opts === 'object') ? opts : {};
-  const { normRelFile, storageKey } = buildFragilityStorageKey(filePath, workspaceRoot);
-  if (!normRelFile || !storageKey) return null;
+  const { normRelFile, storageKey, legacyKey } = buildFragilityStorageKey(filePath, workspaceRoot);
+  if (!normRelFile || !storageKey || isUnsafeProtoKey(storageKey)) return null;
 
   ensureCacheDir();
 
@@ -1280,7 +1323,15 @@ export function recordFileFragility(opts = {}) {
       state.fileFragility = {};
     }
 
-    if (!Object.hasOwn(state.fileFragility, storageKey) || typeof state.fileFragility[storageKey]?.alpha !== 'number') {
+    const hasValidStorage = Object.hasOwn(state.fileFragility, storageKey) && isValidPrior(state.fileFragility[storageKey]);
+    if (!hasValidStorage && legacyKey && legacyKey !== storageKey && Object.hasOwn(state.fileFragility, legacyKey)) {
+      if (isValidPrior(state.fileFragility[legacyKey])) {
+        state.fileFragility[storageKey] = state.fileFragility[legacyKey];
+      }
+      delete state.fileFragility[legacyKey];
+    }
+
+    if (!Object.hasOwn(state.fileFragility, storageKey) || !isValidPrior(state.fileFragility[storageKey])) {
       state.fileFragility[storageKey] = createDefaultFileFragility(linesCount, dependentsCount);
     }
 
@@ -1288,12 +1339,14 @@ export function recordFileFragility(opts = {}) {
     if (!item.file && normRelFile) {
       item.file = normRelFile;
     }
-    item.runs = (item.runs || 0) + 1;
+    const prevRuns = Number(item.runs);
+    item.runs = (Number.isFinite(prevRuns) && prevRuns >= 0 ? prevRuns : 0) + 1;
     if (success) {
       item.alpha = Number((item.alpha + 1).toFixed(3));
     } else {
       item.beta = Number((item.beta + 1.5).toFixed(3));
-      item.failures = (item.failures || 0) + 1;
+      const prevFailures = Number(item.failures);
+      item.failures = (Number.isFinite(prevFailures) && prevFailures >= 0 ? prevFailures : 0) + 1;
     }
 
     if (item.alpha + item.beta > 50) {
@@ -1385,12 +1438,13 @@ export function evaluateFileFragility(opts = {}) {
   const beta = typeof item.beta === 'number' ? item.beta : 1;
   const total = alpha + beta;
   const failuresCount = Number(item.failures) || 0;
-  const failureRate = total > 0 ? (beta / total) : 0.2;
+  const excessBeta = Math.max(0, beta - 1);
+  const excessFailureRate = excessBeta / Math.max(0.05, alpha + excessBeta);
   const reliability = total > 0 ? (alpha / total) : 0.8;
   const reliabilityPercent = Math.round(reliability * 100);
 
-  // Zero-failure guard: prior beta=1 alone must never flag a clean hub file as fragile
-  const failurePart = failuresCount === 0 ? 0 : failureRate * 60;
+  // Use excess failure weight above prior beta=1 so clean or time-decayed hub files converge to 0 failure penalty
+  const failurePart = failuresCount === 0 ? 0 : excessFailureRate * 60;
   // Dependents contribution (0..25 pts, 5 pts per dependent, max 25)
   const depPart = Math.min(25, effectiveDeps * 5);
   // Lines count contribution (0..15 pts, 1 pt per 30 lines, max 15)
@@ -1431,6 +1485,7 @@ export function evaluateTargetsFragility(opts = {}) {
     isRoutineOrEditor = false,
     subscriptionTier = '',
   } = (opts && typeof opts === 'object') ? opts : {};
+  const normGrade = String(grade || 'M').trim().toUpperCase();
   const safeFiles = Array.isArray(matchedFiles) ? matchedFiles : [];
   const firstFile = typeof safeFiles[0] === 'string' ? safeFiles[0] : (safeFiles[0]?.file || '');
   const sharedState = loadPriorsState();
@@ -1459,7 +1514,7 @@ export function evaluateTargetsFragility(opts = {}) {
 
   const route = evaluateBayesianRoute({
     domain,
-    grade,
+    grade: normGrade,
     filePath: firstFile,
     workspaceRoot,
     modelTier,
@@ -1477,7 +1532,7 @@ export function evaluateTargetsFragility(opts = {}) {
     : route.recommendedGemini4;
   const recGemini4En = route.recommendedGemini4En || route.recommendedGemini4;
 
-  if ((isRoutineOrEditor || grade === 'S') && route.domain !== 'security') {
+  if ((isRoutineOrEditor || normGrade === 'S') && route.domain !== 'security') {
     return {
       domain: route.domain,
       domainConfidence: route.confidence,
