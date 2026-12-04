@@ -1946,6 +1946,9 @@
       const nodes = pgState.nodes;
       const edges = pgState.edges;
       if (!nodes.length) {
+        pgState.layerHeaderRects = [];
+        pgState.edgeBadgeRects = [];
+        pgState.minimapRect = null;
         pgState.webglActive = false;
         if (typeof pgHideWebglCanvas === 'function') pgHideWebglCanvas();
         ctx.restore();
@@ -1987,7 +1990,7 @@
         pgState.activeCycleNodeSet.size > 0
       );
       const hasPathLens = lens === 'path' && Boolean(
-        (pgState.pathNodeSet && pgState.pathNodeSet.size > 0) || pgState.pathFrom
+        (pgState.pathNodeSet && pgState.pathNodeSet.size > 0) || pgState.pathFrom || pgState.pathTo
       );
       const hasPathHighlight = Boolean(lens === 'path' && pgState.pathEdgeSet && pgState.pathEdgeSet.size > 0);
       const hasHotspotsLens = lens === 'hotspots' && pgState.hotspotScoreMap && pgState.hotspotScoreMap.size > 0;
@@ -3070,14 +3073,6 @@
               ctx.fill();
             }
 
-            if (aiRank > 0) {
-              ctx.beginPath();
-              ctx.arc(n._sx, n._sy, n._sr + 4.8, 0, Math.PI * 2);
-              ctx.strokeStyle = '#f04848';
-              ctx.lineWidth = 2.1;
-              ctx.stroke();
-            }
-
           if (n.isSymbol && n.isExternal) {
             ctx.save();
             ctx.setLineDash([2.2, 2.2]);
@@ -3088,6 +3083,14 @@
           } else if (n.isGod) {
             ctx.strokeStyle = isLightTheme ? 'rgba(9, 9, 11, 0.65)' : 'rgba(255,255,255,0.78)';
             ctx.lineWidth = 1.1;
+            ctx.stroke();
+          }
+
+          if (aiRank > 0) {
+            ctx.beginPath();
+            ctx.arc(n._sx, n._sy, n._sr + 4.8, 0, Math.PI * 2);
+            ctx.strokeStyle = '#f04848';
+            ctx.lineWidth = 2.1;
             ctx.stroke();
           }
 
@@ -4552,6 +4555,15 @@
                   pgRenderInspector();
                   pgStartLoop();
                 }
+              } else if (pgState.lens === 'path' && !pgState.pathFrom && pgState.pathTo && typeof pgQueryGraphPath === 'function') {
+                const startCand = typeof pgResolveFileTargetFromNode === 'function' ? pgResolveFileTargetFromNode(clickedNode.id) : clickedNode.id;
+                if (startCand && startCand !== pgState.pathTo) {
+                  void pgQueryGraphPath(clickedNode.id, pgState.pathTo);
+                } else {
+                  pgState.selectedNodeId = clickedNode.id;
+                  pgRenderInspector();
+                  pgStartLoop();
+                }
               } else {
                 pgState.selectedNodeId = clickedNode.id;
                 if (pgState.lens === 'blast') pgState.blastUseGitDiff = false;
@@ -4955,6 +4967,8 @@
       pgState.activeLayerTier = null;
       pgState.hoveredLayerTier = null;
       pgState.layerHeaderRects = [];
+      pgState.edgeBadgeRects = [];
+      pgState.minimapRect = null;
       if (pgState.dragNode) {
         pgState.dragNode.fx = null;
         pgState.dragNode.fy = null;
@@ -5733,9 +5747,11 @@
     async function pgCopySelectedPath() {
       const node = pgState.selectedNodeId ? pgState.nodeById.get(pgState.selectedNodeId) : null;
       if (!node) return;
-      const copyText = node.isSymbol
-        ? ((node.file || '') + (node.startLine ? (':' + node.startLine) : ''))
-        : node.id;
+      const copyText = node.isFolder
+        ? (node.folderKey || node.dir || node.label || (typeof node.id === 'string' && node.id.indexOf('folder:') === 0 ? node.id.slice(7) : node.id))
+        : (node.isSymbol
+            ? ((node.file || '') + (node.startLine ? (':' + node.startLine) : ''))
+            : node.id);
       if (!copyText) return;
       try {
         if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
@@ -5762,7 +5778,7 @@
       if (pgIsStandaloneView()) {
         try {
           if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-            void navigator.clipboard.writeText(token + ' ');
+            Promise.resolve(navigator.clipboard.writeText(token + ' ')).catch(function () {});
           }
         } catch {}
         flashStatus(L('Скопировано для вставки в чат: ', 'Copied to paste in chat: ') + token);
@@ -5905,7 +5921,12 @@
       const icon = node.isSymbol ? 'ƒ ' : '';
       const title = node.label || node.id;
       const targetCartId = node.isSymbol && node.file ? node.file : node.id;
-      const inCart = Boolean(pgState.contextCart && pgState.contextCart.has(targetCartId));
+      const inCart = Boolean(
+        pgState.contextCart && (
+          pgState.contextCart.has(targetCartId) ||
+          (node.isFolder && Array.isArray(node.fileIds) && node.fileIds.some(function (fid) { return pgState.contextCart.has(fid); }))
+        )
+      );
 
       const nodeItems = [];
       if (node.isFolder) {
@@ -6026,7 +6047,11 @@
         return;
       }
       if (key === 'focus') {
-        pgFocusSelectedNode();
+        if (node.isFolder) {
+          pgSetGraphMode('local');
+        } else {
+          pgFocusSelectedNode();
+        }
         return;
       }
       if (key === 'symbols') {
@@ -7292,7 +7317,7 @@
       if (pgIsStandaloneView()) {
         try {
           if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-            void navigator.clipboard.writeText(fullText);
+            Promise.resolve(navigator.clipboard.writeText(fullText)).catch(function () {});
           }
         } catch {}
         const fallbackLabel = safe.standaloneFallbackLabel ||

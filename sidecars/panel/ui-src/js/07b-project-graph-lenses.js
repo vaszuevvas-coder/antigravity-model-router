@@ -54,10 +54,23 @@
       if (id.indexOf('folder:') === 0) {
         const subKey = id.slice(7);
         const rawNodes = Array.isArray(pgState.rawGraphData?.nodes) ? pgState.rawGraphData.nodes : [];
+        if (typeof pgBuildSubsystemMap === 'function') {
+          const subMap = pgBuildSubsystemMap(rawNodes);
+          for (let i = 0; i < rawNodes.length; i++) {
+            const rid = String(rawNodes[i].id || '');
+            if (rid && subMap.get(rid) === subKey) return rid;
+          }
+          return '';
+        }
         for (let i = 0; i < rawNodes.length; i++) {
-          if (String(rawNodes[i].id || '').indexOf(subKey + '/') === 0) return rawNodes[i].id;
+          const rid = String(rawNodes[i].id || '');
+          if (!rid) continue;
+          if (subKey === 'root' ? rid.indexOf('/') === -1 : rid.indexOf(subKey + '/') === 0) return rid;
         }
         return '';
+      }
+      if (id.indexOf('sym:') === 0) {
+        return id.slice(4).split('#')[0] || '';
       }
       return id;
     }
@@ -400,6 +413,7 @@
           rendered = true;
           pgStartLoop();
         } else {
+          pgState.churnLoaded = false;
           pgState.churnAvailable = false;
           pgState.churnByFile = {};
           pgState.churnMax = 0;
@@ -409,6 +423,7 @@
         }
       } catch (err) {
         if (seq === pgState.churnSeq) {
+          pgState.churnLoaded = false;
           pgState.churnAvailable = false;
           pgState.churnByFile = {};
           pgState.churnMax = 0;
@@ -419,7 +434,14 @@
       } finally {
         if (seq === pgState.churnSeq) {
           pgState.churnLoading = false;
-          if (!rendered) pgRenderInspector();
+          if (!rendered) {
+            pgRenderInspector();
+            if (typeof pgStartLoop === 'function') {
+              pgStartLoop();
+            } else if (typeof pgDrawGraph === 'function') {
+              pgDrawGraph();
+            }
+          }
         }
       }
     }
@@ -580,7 +602,9 @@
           pgState.gitDiffAvailable = Boolean(data.available);
           pgState.gitDiffFiles = Array.isArray(data.changedFiles) ? data.changedFiles : [];
           pgState.gitDiffLoaded = true;
-          if (!pgState.selectedNodeId && pgState.gitDiffFiles.length > 0 && pgState.lens === 'blast') {
+          if (!pgState.gitDiffAvailable || pgState.gitDiffFiles.length === 0) {
+            pgState.blastUseGitDiff = false;
+          } else if (!pgState.selectedNodeId && pgState.gitDiffFiles.length > 0 && pgState.lens === 'blast') {
             pgState.blastUseGitDiff = true;
           }
           pgRefreshLensState();
@@ -588,9 +612,8 @@
           pgStartLoop();
         } else {
           pgState.gitDiffAvailable = false;
-          if (!Array.isArray(pgState.gitDiffFiles) || pgState.gitDiffFiles.length === 0) {
-            pgState.blastUseGitDiff = false;
-          }
+          pgState.gitDiffFiles = [];
+          pgState.blastUseGitDiff = false;
           pgRefreshLensState();
           pgRenderInspector();
           pgStartLoop();
@@ -599,9 +622,8 @@
         if (seq !== pgState.gitDiffSeq) return;
         pgState.gitDiffLoading = false;
         pgState.gitDiffAvailable = false;
-        if (!Array.isArray(pgState.gitDiffFiles) || pgState.gitDiffFiles.length === 0) {
-          pgState.blastUseGitDiff = false;
-        }
+        pgState.gitDiffFiles = [];
+        pgState.blastUseGitDiff = false;
         pgRefreshLensState();
         pgRenderInspector();
         pgStartLoop();
@@ -716,7 +738,9 @@
     function pgToggleGitDiffWave() {
       if (!pgState.gitDiffLoaded) {
         pgState.blastUseGitDiff = true;
-        void pgLoadGitDiff(true);
+        const loadPromise = pgLoadGitDiff(true);
+        pgRenderInspector();
+        void loadPromise;
         return;
       }
       pgState.blastUseGitDiff = !pgState.blastUseGitDiff;
@@ -1082,6 +1106,10 @@
         void pgQueryGraphPath(pgState.pathFrom, sel);
         return;
       }
+      if (!pgState.pathFrom && pgState.pathTo && pgState.pathTo !== sel) {
+        void pgQueryGraphPath(sel, pgState.pathTo);
+        return;
+      }
       pgState.pathSeq = (pgState.pathSeq || 0) + 1;
       pgState.pathLoading = false;
       pgState.pathFrom = sel;
@@ -1108,6 +1136,7 @@
       } else {
         pgState.pathSeq = (pgState.pathSeq || 0) + 1;
         pgState.pathLoading = false;
+        pgState.pathResult = null;
         pgRefreshLensState();
         pgRenderInspector();
         pgStartLoop();

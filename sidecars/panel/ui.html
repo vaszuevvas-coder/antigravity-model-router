@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-h9sTislJN6PpcOc70aldxC5i00VofvIdV5PRHuAxzSU='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-/zrmXtxoZUSRdakDDH30SJi0yoGgzYx1UrIrthojNqw='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='5' fill='%230e1014' stroke='%232a2d35' stroke-width='1.8'/%3E%3Cpath d='M5.5 16h5M21.5 16h5' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M16 9l6.5 7-6.5 7-6.5-7z' fill='%23181215' stroke='%23f04848' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 12.8l2.8 3.2-2.8 3.2-2.8-3.2z' fill='%23f04848'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23f3f4f6'/%3E%3C/svg%3E" />
@@ -45061,6 +45061,9 @@
       const nodes = pgState.nodes;
       const edges = pgState.edges;
       if (!nodes.length) {
+        pgState.layerHeaderRects = [];
+        pgState.edgeBadgeRects = [];
+        pgState.minimapRect = null;
         pgState.webglActive = false;
         if (typeof pgHideWebglCanvas === 'function') pgHideWebglCanvas();
         ctx.restore();
@@ -45102,7 +45105,7 @@
         pgState.activeCycleNodeSet.size > 0
       );
       const hasPathLens = lens === 'path' && Boolean(
-        (pgState.pathNodeSet && pgState.pathNodeSet.size > 0) || pgState.pathFrom
+        (pgState.pathNodeSet && pgState.pathNodeSet.size > 0) || pgState.pathFrom || pgState.pathTo
       );
       const hasPathHighlight = Boolean(lens === 'path' && pgState.pathEdgeSet && pgState.pathEdgeSet.size > 0);
       const hasHotspotsLens = lens === 'hotspots' && pgState.hotspotScoreMap && pgState.hotspotScoreMap.size > 0;
@@ -46185,14 +46188,6 @@
               ctx.fill();
             }
 
-            if (aiRank > 0) {
-              ctx.beginPath();
-              ctx.arc(n._sx, n._sy, n._sr + 4.8, 0, Math.PI * 2);
-              ctx.strokeStyle = '#f04848';
-              ctx.lineWidth = 2.1;
-              ctx.stroke();
-            }
-
           if (n.isSymbol && n.isExternal) {
             ctx.save();
             ctx.setLineDash([2.2, 2.2]);
@@ -46203,6 +46198,14 @@
           } else if (n.isGod) {
             ctx.strokeStyle = isLightTheme ? 'rgba(9, 9, 11, 0.65)' : 'rgba(255,255,255,0.78)';
             ctx.lineWidth = 1.1;
+            ctx.stroke();
+          }
+
+          if (aiRank > 0) {
+            ctx.beginPath();
+            ctx.arc(n._sx, n._sy, n._sr + 4.8, 0, Math.PI * 2);
+            ctx.strokeStyle = '#f04848';
+            ctx.lineWidth = 2.1;
             ctx.stroke();
           }
 
@@ -47667,6 +47670,15 @@
                   pgRenderInspector();
                   pgStartLoop();
                 }
+              } else if (pgState.lens === 'path' && !pgState.pathFrom && pgState.pathTo && typeof pgQueryGraphPath === 'function') {
+                const startCand = typeof pgResolveFileTargetFromNode === 'function' ? pgResolveFileTargetFromNode(clickedNode.id) : clickedNode.id;
+                if (startCand && startCand !== pgState.pathTo) {
+                  void pgQueryGraphPath(clickedNode.id, pgState.pathTo);
+                } else {
+                  pgState.selectedNodeId = clickedNode.id;
+                  pgRenderInspector();
+                  pgStartLoop();
+                }
               } else {
                 pgState.selectedNodeId = clickedNode.id;
                 if (pgState.lens === 'blast') pgState.blastUseGitDiff = false;
@@ -48070,6 +48082,8 @@
       pgState.activeLayerTier = null;
       pgState.hoveredLayerTier = null;
       pgState.layerHeaderRects = [];
+      pgState.edgeBadgeRects = [];
+      pgState.minimapRect = null;
       if (pgState.dragNode) {
         pgState.dragNode.fx = null;
         pgState.dragNode.fy = null;
@@ -48848,9 +48862,11 @@
     async function pgCopySelectedPath() {
       const node = pgState.selectedNodeId ? pgState.nodeById.get(pgState.selectedNodeId) : null;
       if (!node) return;
-      const copyText = node.isSymbol
-        ? ((node.file || '') + (node.startLine ? (':' + node.startLine) : ''))
-        : node.id;
+      const copyText = node.isFolder
+        ? (node.folderKey || node.dir || node.label || (typeof node.id === 'string' && node.id.indexOf('folder:') === 0 ? node.id.slice(7) : node.id))
+        : (node.isSymbol
+            ? ((node.file || '') + (node.startLine ? (':' + node.startLine) : ''))
+            : node.id);
       if (!copyText) return;
       try {
         if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
@@ -48877,7 +48893,7 @@
       if (pgIsStandaloneView()) {
         try {
           if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-            void navigator.clipboard.writeText(token + ' ');
+            Promise.resolve(navigator.clipboard.writeText(token + ' ')).catch(function () {});
           }
         } catch {}
         flashStatus(L('Скопировано для вставки в чат: ', 'Copied to paste in chat: ') + token);
@@ -49020,7 +49036,12 @@
       const icon = node.isSymbol ? 'ƒ ' : '';
       const title = node.label || node.id;
       const targetCartId = node.isSymbol && node.file ? node.file : node.id;
-      const inCart = Boolean(pgState.contextCart && pgState.contextCart.has(targetCartId));
+      const inCart = Boolean(
+        pgState.contextCart && (
+          pgState.contextCart.has(targetCartId) ||
+          (node.isFolder && Array.isArray(node.fileIds) && node.fileIds.some(function (fid) { return pgState.contextCart.has(fid); }))
+        )
+      );
 
       const nodeItems = [];
       if (node.isFolder) {
@@ -49141,7 +49162,11 @@
         return;
       }
       if (key === 'focus') {
-        pgFocusSelectedNode();
+        if (node.isFolder) {
+          pgSetGraphMode('local');
+        } else {
+          pgFocusSelectedNode();
+        }
         return;
       }
       if (key === 'symbols') {
@@ -50407,7 +50432,7 @@
       if (pgIsStandaloneView()) {
         try {
           if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-            void navigator.clipboard.writeText(fullText);
+            Promise.resolve(navigator.clipboard.writeText(fullText)).catch(function () {});
           }
         } catch {}
         const fallbackLabel = safe.standaloneFallbackLabel ||
@@ -50521,10 +50546,23 @@
       if (id.indexOf('folder:') === 0) {
         const subKey = id.slice(7);
         const rawNodes = Array.isArray(pgState.rawGraphData?.nodes) ? pgState.rawGraphData.nodes : [];
+        if (typeof pgBuildSubsystemMap === 'function') {
+          const subMap = pgBuildSubsystemMap(rawNodes);
+          for (let i = 0; i < rawNodes.length; i++) {
+            const rid = String(rawNodes[i].id || '');
+            if (rid && subMap.get(rid) === subKey) return rid;
+          }
+          return '';
+        }
         for (let i = 0; i < rawNodes.length; i++) {
-          if (String(rawNodes[i].id || '').indexOf(subKey + '/') === 0) return rawNodes[i].id;
+          const rid = String(rawNodes[i].id || '');
+          if (!rid) continue;
+          if (subKey === 'root' ? rid.indexOf('/') === -1 : rid.indexOf(subKey + '/') === 0) return rid;
         }
         return '';
+      }
+      if (id.indexOf('sym:') === 0) {
+        return id.slice(4).split('#')[0] || '';
       }
       return id;
     }
@@ -50867,6 +50905,7 @@
           rendered = true;
           pgStartLoop();
         } else {
+          pgState.churnLoaded = false;
           pgState.churnAvailable = false;
           pgState.churnByFile = {};
           pgState.churnMax = 0;
@@ -50876,6 +50915,7 @@
         }
       } catch (err) {
         if (seq === pgState.churnSeq) {
+          pgState.churnLoaded = false;
           pgState.churnAvailable = false;
           pgState.churnByFile = {};
           pgState.churnMax = 0;
@@ -50886,7 +50926,14 @@
       } finally {
         if (seq === pgState.churnSeq) {
           pgState.churnLoading = false;
-          if (!rendered) pgRenderInspector();
+          if (!rendered) {
+            pgRenderInspector();
+            if (typeof pgStartLoop === 'function') {
+              pgStartLoop();
+            } else if (typeof pgDrawGraph === 'function') {
+              pgDrawGraph();
+            }
+          }
         }
       }
     }
@@ -51047,7 +51094,9 @@
           pgState.gitDiffAvailable = Boolean(data.available);
           pgState.gitDiffFiles = Array.isArray(data.changedFiles) ? data.changedFiles : [];
           pgState.gitDiffLoaded = true;
-          if (!pgState.selectedNodeId && pgState.gitDiffFiles.length > 0 && pgState.lens === 'blast') {
+          if (!pgState.gitDiffAvailable || pgState.gitDiffFiles.length === 0) {
+            pgState.blastUseGitDiff = false;
+          } else if (!pgState.selectedNodeId && pgState.gitDiffFiles.length > 0 && pgState.lens === 'blast') {
             pgState.blastUseGitDiff = true;
           }
           pgRefreshLensState();
@@ -51055,9 +51104,8 @@
           pgStartLoop();
         } else {
           pgState.gitDiffAvailable = false;
-          if (!Array.isArray(pgState.gitDiffFiles) || pgState.gitDiffFiles.length === 0) {
-            pgState.blastUseGitDiff = false;
-          }
+          pgState.gitDiffFiles = [];
+          pgState.blastUseGitDiff = false;
           pgRefreshLensState();
           pgRenderInspector();
           pgStartLoop();
@@ -51066,9 +51114,8 @@
         if (seq !== pgState.gitDiffSeq) return;
         pgState.gitDiffLoading = false;
         pgState.gitDiffAvailable = false;
-        if (!Array.isArray(pgState.gitDiffFiles) || pgState.gitDiffFiles.length === 0) {
-          pgState.blastUseGitDiff = false;
-        }
+        pgState.gitDiffFiles = [];
+        pgState.blastUseGitDiff = false;
         pgRefreshLensState();
         pgRenderInspector();
         pgStartLoop();
@@ -51183,7 +51230,9 @@
     function pgToggleGitDiffWave() {
       if (!pgState.gitDiffLoaded) {
         pgState.blastUseGitDiff = true;
-        void pgLoadGitDiff(true);
+        const loadPromise = pgLoadGitDiff(true);
+        pgRenderInspector();
+        void loadPromise;
         return;
       }
       pgState.blastUseGitDiff = !pgState.blastUseGitDiff;
@@ -51549,6 +51598,10 @@
         void pgQueryGraphPath(pgState.pathFrom, sel);
         return;
       }
+      if (!pgState.pathFrom && pgState.pathTo && pgState.pathTo !== sel) {
+        void pgQueryGraphPath(sel, pgState.pathTo);
+        return;
+      }
       pgState.pathSeq = (pgState.pathSeq || 0) + 1;
       pgState.pathLoading = false;
       pgState.pathFrom = sel;
@@ -51575,6 +51628,7 @@
       } else {
         pgState.pathSeq = (pgState.pathSeq || 0) + 1;
         pgState.pathLoading = false;
+        pgState.pathResult = null;
         pgRefreshLensState();
         pgRenderInspector();
         pgStartLoop();
