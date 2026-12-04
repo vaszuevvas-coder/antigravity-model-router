@@ -1112,16 +1112,48 @@ function isLoopbackOllamaHostname(hostname = '') {
   return LOOPBACK_OLLAMA_HOSTS.has(String(hostname || '').trim().toLowerCase());
 }
 
+const ensureOllamaPromises = new Map();
+
+function buildEnsureOllamaCoalesceKey(cfg = {}) {
+  const rawEndpoint = String(cfg?.gpuEndpoint || 'http://127.0.0.1:11434').trim() || 'http://127.0.0.1:11434';
+  let endpointKey = '';
+  try {
+    endpointKey = new URL(rawEndpoint).origin.toLowerCase();
+  } catch {
+    endpointKey = `invalid:${rawEndpoint}`;
+  }
+  const enabledKey = cfg?.gpuEnabled ? '1' : '0';
+  const autoStartKey = cfg?.gpuAutoStart ? '1' : '0';
+  if (!cfg?.gpuAutoStart) {
+    return `${endpointKey}|en:${enabledKey}|auto:${autoStartKey}`;
+  }
+  const normDir = (d) => {
+    const clean = String(d || '').trim();
+    return process.platform === 'win32' ? clean.toLowerCase() : clean;
+  };
+  return `${endpointKey}|en:${enabledKey}|auto:${autoStartKey}|bin:${normDir(cfg?.gpuOllamaDir)}|mod:${normDir(cfg?.gpuModelsDir)}`;
+}
+
 /**
  * Гарантирует, что локальный сервер Ollama запущен (при необходимости лениво поднимает процесс).
  * @param {object} [cfgInput]
  */
 export async function ensureOllamaRunning(cfgInput = null) {
-  if (gpuRuntime.ensureOllamaPromise) return gpuRuntime.ensureOllamaPromise;
-  gpuRuntime.ensureOllamaPromise = ensureOllamaRunningImpl(cfgInput).finally(() => {
-    gpuRuntime.ensureOllamaPromise = null;
+  const cfg = cfgInput || loadGpuConfig();
+  const key = buildEnsureOllamaCoalesceKey(cfg);
+  const existing = ensureOllamaPromises.get(key);
+  if (existing) return existing;
+  const pending = ensureOllamaRunningImpl(cfg).finally(() => {
+    if (ensureOllamaPromises.get(key) === pending) {
+      ensureOllamaPromises.delete(key);
+    }
+    if (gpuRuntime.ensureOllamaPromise === pending) {
+      gpuRuntime.ensureOllamaPromise = null;
+    }
   });
-  return gpuRuntime.ensureOllamaPromise;
+  ensureOllamaPromises.set(key, pending);
+  gpuRuntime.ensureOllamaPromise = pending;
+  return pending;
 }
 
 async function ensureOllamaRunningImpl(cfgInput = null) {
@@ -1508,6 +1540,7 @@ export async function unloadModelsOnAppExit({
   loadConfigFn = loadGpuConfig,
   unloadFn = unloadAllModels,
 } = {}) {
+  let timer = null;
   try {
     const cfg = loadConfigFn();
     if (!force && (!cfg?.gpuEnabled || cfg.gpuUnloadOnExit === false)) {
@@ -1519,19 +1552,24 @@ export async function unloadModelsOnAppExit({
       };
     }
     const waitMs = clampInt(timeoutMs, 200, 10000, 1800);
-    let timer = null;
+    const unloadPromise = Promise.resolve()
+      .then(() => unloadFn())
+      .catch((err) => ({ ok: false, error: err?.message || String(err), unloaded: [] }));
     const res = await Promise.race([
-      Promise.resolve().then(() => unloadFn()),
+      unloadPromise,
       new Promise((resolve) => {
         timer = setTimeout(() => resolve({ ok: false, timedOut: true, unloaded: [] }), waitMs);
         if (typeof timer.unref === 'function') timer.unref();
       }),
     ]);
-    if (timer) clearTimeout(timer);
     return res || { ok: true, unloaded: [] };
   } catch (err) {
     return { ok: false, error: err?.message || String(err), unloaded: [] };
   } finally {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
     if (closeAgents) {
       destroyOllamaKeepAliveAgents();
     }
@@ -1629,7 +1667,12 @@ export async function getGpuStatusSnapshot(opts = {}) {
 
 // --- Устойчивая каскадная загрузка моделей Ollama с автофоллбэком на Hugging Face ---
 
-const SAFE_OLLAMA_TAG_RE = /^[a-z0-9._:/-]{2,128}$/i;
+const SAFE_OLLAMA_TAG_RE = /^[a-z0-9][a-z0-9._:/-]{1,127}$/i;
+
+function isSafeOllamaTag(tag = '') {
+  const clean = String(tag || '').trim();
+  return Boolean(clean && SAFE_OLLAMA_TAG_RE.test(clean) && !clean.includes('..'));
+}
 const OLLAMA_INSTALLER_WIN_URL = 'https://ollama.com/download/OllamaSetup.exe';
 
 let activePullJob = {
@@ -1929,10 +1972,19 @@ async function execDefaultOllamaHttpStep(
           }
         });
         res.on('error', (err) => {
+          if (checkCancelled?.() || activePullJob.cancelRequested) {
+            finish({ ok: false, code: -1, cancelled: true, error: isEnStep ? 'Cancelled by user' : 'Отменено пользователем' });
+            return;
+          }
           finish({ ok: false, code: res.statusCode || 1, error: err?.message || 'Ollama pull stream error' });
         });
         res.on('close', () => {
-          if (!settled && !res.complete) {
+          if (settled) return;
+          if (checkCancelled?.() || activePullJob.cancelRequested) {
+            finish({ ok: false, code: -1, cancelled: true, error: isEnStep ? 'Cancelled by user' : 'Отменено пользователем' });
+            return;
+          }
+          if (!res.complete) {
             finish({ ok: false, code: res.statusCode || 1, error: lastErrorLine || 'Ollama pull stream closed prematurely' });
           }
         });
@@ -1944,6 +1996,10 @@ async function execDefaultOllamaHttpStep(
           if (res.complete && res.statusCode >= 200 && res.statusCode < 300 && sawSuccess && !lastErrorLine) {
             finish({ ok: true, code: 0 });
           } else {
+            if (checkCancelled?.() || activePullJob.cancelRequested) {
+              finish({ ok: false, code: -1, cancelled: true, error: isEnStep ? 'Cancelled by user' : 'Отменено пользователем' });
+              return;
+            }
             const non2xx = !(res.statusCode >= 200 && res.statusCode < 300);
             finish({
               ok: false,
@@ -2001,6 +2057,12 @@ async function execDefaultOllamaHttpStep(
       finish({ ok: false, code: -1, error: lastErrorLine || err?.message || (isEnStep ? 'HTTP model download error' : 'Ошибка HTTP-загрузки модели') });
     });
 
+    req.on('close', () => {
+      if (!settled && (checkCancelled?.() || activePullJob.cancelRequested)) {
+        finish({ ok: false, code: -1, cancelled: true, error: isEnStep ? 'Cancelled by user' : 'Отменено пользователем' });
+      }
+    });
+
     req.write(payloadStr);
     req.end();
   });
@@ -2008,10 +2070,34 @@ async function execDefaultOllamaHttpStep(
 
 function execDefaultOllamaCliStep(
   args = [],
-  { cfg = null, onLine = null, manifestTimeoutMs = 20000, totalTimeoutMs = 30 * 60 * 1000, checkCancelled = null, lang = '' } = {}
+  { cfg = null, onLine = null, manifestTimeoutMs = 20000, totalTimeoutMs = 30 * 60 * 1000, checkCancelled = null, lang = '', spawnFn = null } = {}
 ) {
   const isEnStep = normalizeLang(lang || cfg?.uiLanguage || readActiveUiLanguage(), 'en') === 'en';
   return new Promise((resolvePromise) => {
+    let ollamaHost = '';
+    const rawEndpoint = String(cfg?.gpuEndpoint || '').trim();
+    if (rawEndpoint) {
+      let parsedEndpoint;
+      try {
+        parsedEndpoint = new URL(rawEndpoint);
+      } catch {
+        resolvePromise({ ok: false, code: -1, sawDownloadProgress: false, error: 'Invalid gpuEndpoint URL' });
+        return;
+      }
+      if (
+        (parsedEndpoint.protocol !== 'http:' && parsedEndpoint.protocol !== 'https:') ||
+        !isLoopbackOllamaHostname(parsedEndpoint.hostname)
+      ) {
+        resolvePromise({
+          ok: false,
+          code: -1,
+          sawDownloadProgress: false,
+          error: 'Refused non-loopback gpuEndpoint (only 127.0.0.1, localhost, ::1 allowed)',
+        });
+        return;
+      }
+      ollamaHost = parsedEndpoint.host || '';
+    }
     const bin = findOllamaBinary(false, cfg);
     if (!bin) {
       resolvePromise({ ok: false, code: -1, error: isEnStep ? 'Ollama is not installed on this PC' : 'Ollama не установлена на этом ПК' });
@@ -2019,8 +2105,10 @@ function execDefaultOllamaCliStep(
     }
     const env = { ...process.env };
     if (cfg?.gpuModelsDir) env.OLLAMA_MODELS = cfg.gpuModelsDir;
+    if (ollamaHost) env.OLLAMA_HOST = ollamaHost;
 
-    const child = spawn(bin, args, { env, detached: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const spawner = typeof spawnFn === 'function' ? spawnFn : spawn;
+    const child = spawner(bin, args, { env, detached: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     activePullJob.childProc = child;
 
     let settled = false;
@@ -2087,14 +2175,23 @@ function execDefaultOllamaCliStep(
     hardTimer.unref?.();
 
     child.on('error', (err) => {
+      if (checkCancelled?.() || activePullJob.cancelRequested) {
+        finish({ ok: false, code: -1, cancelled: true, error: isEnStep ? 'Cancelled by user' : 'Отменено пользователем' });
+        return;
+      }
       finish({ ok: false, code: -1, error: err?.message || (isEnStep ? 'Failed to launch ollama' : 'Ошибка запуска ollama') });
     });
 
     child.on('close', (code) => {
+      if (checkCancelled?.() || activePullJob.cancelRequested) {
+        finish({ ok: false, code: -1, cancelled: true, error: isEnStep ? 'Cancelled by user' : 'Отменено пользователем' });
+        return;
+      }
       if (code === 0) {
         finish({ ok: true, code: 0 });
       } else {
-        finish({ ok: false, code: Number(code), error: lastErrorLine || `ollama exited with code ${code}` });
+        const numericCode = typeof code === 'number' && Number.isFinite(code) ? code : -1;
+        finish({ ok: false, code: numericCode, error: lastErrorLine || `ollama exited with code ${code}` });
       }
     });
   });
@@ -2108,12 +2205,12 @@ function execDefaultOllamaCliStep(
  */
 export async function pullSingleOllamaModelWithFallback(
   modelName,
-  { cfg = null, onProgress = null, execStepFn = null, checkCancelled = null, hfMaxAttempts = 3, retryDelayMs = null, lang = '', preferMirror = '' } = {}
+  { cfg = null, onProgress = null, execStepFn = null, checkCancelled = null, hfMaxAttempts = 3, retryDelayMs = null, lang = '', preferMirror = '', spawnFn = null } = {}
 ) {
   const resolvedCfg = cfg || loadGpuConfig();
   const isEn = normalizeLang(lang || resolvedCfg?.uiLanguage || readActiveUiLanguage(), 'en') === 'en';
   const cleanName = String(modelName || '').trim();
-  if (!SAFE_OLLAMA_TAG_RE.test(cleanName)) {
+  if (!isSafeOllamaTag(cleanName)) {
     return { ok: false, model: cleanName, hfAvailable: false, error: isEn ? 'Invalid model name' : 'Некорректное имя модели' };
   }
   const cancelledMsg = isEn ? 'Cancelled by user' : 'Отменено пользователем';
@@ -2133,7 +2230,7 @@ export async function pullSingleOllamaModelWithFallback(
   const runStep = execStepFn || ((args, opts) => (
     useHttpDaemon
       ? execDefaultOllamaHttpStep(args, { ...opts, cfg: resolvedCfg, checkCancelled, lang: isEn ? 'en' : 'ru' })
-      : execDefaultOllamaCliStep(args, { ...opts, cfg: resolvedCfg, checkCancelled, lang: isEn ? 'en' : 'ru' })
+      : execDefaultOllamaCliStep(args, { ...opts, cfg: resolvedCfg, checkCancelled, lang: isEn ? 'en' : 'ru', spawnFn })
   ));
   const waitMs = Number.isFinite(retryDelayMs) ? Math.max(0, Number(retryDelayMs)) : (execStepFn ? 5 : 1800);
   const pauseBeforeRetry = () => new Promise((r) => setTimeout(r, waitMs));
@@ -2341,7 +2438,7 @@ export async function startGpuCascadePull({
       ? mirrorMode
       : (cfg.gpuPreferHfMirror ? 'huggingface' : 'auto');
     let candidateList = Array.isArray(models)
-      ? models.map((m) => String(m || '').trim()).filter((m) => SAFE_OLLAMA_TAG_RE.test(m))
+      ? models.map((m) => String(m || '').trim()).filter((m) => isSafeOllamaTag(m))
       : [];
     if (candidateList.length === 0) {
       const hwVram = Number(totalVramMb) || probeNvidiaGpu()?.totalMb || 0;
@@ -2667,7 +2764,7 @@ export async function verifyPulledModelRealityCheck({
   const capMb = Math.max(2048, Number(vramCapMb) || Number(resolvedCfg.gpuMaxVramMb) || 4096);
   const checkedAt = new Date().toISOString();
 
-  if (!cleanName || !SAFE_OLLAMA_TAG_RE.test(cleanName)) {
+  if (!isSafeOllamaTag(cleanName)) {
     return {
       ok: false,
       status: 'probe_failed',
@@ -2765,17 +2862,38 @@ export async function verifyPulledModelRealityCheck({
   let totalSizeMb = 0;
   let actualVramMb = 0;
   let ramSpillPct = 0;
+  let tagModels = null;
   try {
     const psRes = await callHttp('GET', '/api/ps', null, 1500);
     const list = Array.isArray(psRes?.data?.models) ? psRes.data.models : [];
     const entry = list.find((m) => normalizeOllamaTag(m?.name || m?.model || '') === normName) || null;
     if (entry) {
-      const sizeBytes = Number(entry.size || 0);
-      const vramBytes = Number(entry.size_vram ?? sizeBytes);
+      const rawSizeBytes = Number(entry.size || 0);
+      const sizeBytes = Number.isFinite(rawSizeBytes) && rawSizeBytes > 0 ? rawSizeBytes : 0;
+      const rawVramBytes = entry.size_vram == null ? sizeBytes : Number(entry.size_vram);
+      const vramBytes = Number.isFinite(rawVramBytes) ? rawVramBytes : sizeBytes;
       if (sizeBytes > 0) {
         totalSizeMb = Math.round(sizeBytes / (1024 * 1024));
         actualVramMb = Math.max(0, Math.round(vramBytes / (1024 * 1024)));
         ramSpillPct = Math.max(0, Math.min(100, Math.round(((sizeBytes - Math.min(sizeBytes, Math.max(0, vramBytes))) / sizeBytes) * 100)));
+      }
+      // Reconcile multimodal KV/draft-only /api/ps reporting against /api/tags
+      try {
+        const tagsRes = await callHttp('GET', '/api/tags', null, 1000);
+        if (tagsRes?.ok && Array.isArray(tagsRes?.data?.models)) {
+          tagModels = tagsRes.data.models;
+        }
+      } catch {}
+      const { loadedModels: reconciledPs } = reconcileLoadedModelsVram([entry], tagModels, null);
+      const reconciledEntry = reconciledPs[0] || null;
+      if (reconciledEntry?.reconciledVram && reconciledEntry.vramMb > actualVramMb) {
+        actualVramMb = reconciledEntry.vramMb;
+        if (totalSizeMb < actualVramMb) {
+          const offloadRatio = sizeBytes > 0 ? Math.min(1, Math.max(0, vramBytes / sizeBytes)) : 1;
+          totalSizeMb = offloadRatio > 0 && offloadRatio < 1
+            ? Math.max(actualVramMb, Math.round(actualVramMb / offloadRatio))
+            : actualVramMb;
+        }
       }
     }
   } catch {}
@@ -2801,10 +2919,13 @@ export async function verifyPulledModelRealityCheck({
 
   let suggestedDowngrade = null;
   if (status === 'ram_spill' || status === 'slow') {
+    const estimatedVramMb = estimateModelVramMb(cleanName, tagModels, [], resolvedCfg.gpuEmbedModel);
+    const catalogEstVramMb = Number(findCatalogModelEntry(cleanName, activeCatalog)?.estVramMb) || 0;
+    const downgradeFootprintMb = Math.max(totalSizeMb, actualVramMb, estimatedVramMb, catalogEstVramMb);
     const smaller = selectDowngradeModelFromCatalog({
       currentModel: cleanName,
       role: effectiveRole,
-      currentVramMb: totalSizeMb || actualVramMb,
+      currentVramMb: downgradeFootprintMb,
       vramCapMb: capMb,
       catalog: activeCatalog,
     });
@@ -3131,7 +3252,7 @@ export async function runMoePreflightBenchmark({
     } catch {}
   };
 
-  if (!cleanModel || !SAFE_OLLAMA_TAG_RE.test(cleanModel) || cleanModel.includes('..')) {
+  if (!isSafeOllamaTag(cleanModel)) {
     return {
       ok: false,
       passed: false,
@@ -3259,8 +3380,10 @@ export async function runMoePreflightBenchmark({
     const list = Array.isArray(psRes?.data?.models) ? psRes.data.models : [];
     const entry = list.find((m) => normalizeOllamaTag(m?.name || m?.model || '') === normModel) || null;
     if (entry) {
-      const sizeBytes = Number(entry.size || 0);
-      const vramBytes = Number(entry.size_vram ?? sizeBytes);
+      const rawSizeBytes = Number(entry.size || 0);
+      const sizeBytes = Number.isFinite(rawSizeBytes) && rawSizeBytes > 0 ? rawSizeBytes : 0;
+      const rawVramBytes = entry.size_vram == null ? sizeBytes : Number(entry.size_vram);
+      const vramBytes = Number.isFinite(rawVramBytes) ? rawVramBytes : sizeBytes;
       if (sizeBytes > 0) {
         totalSizeMb = Math.round(sizeBytes / (1024 * 1024));
         actualVramMb = Math.max(0, Math.round(vramBytes / (1024 * 1024)));
