@@ -93,6 +93,21 @@ function getOrCreateTreeChild(parent, key, maxChildren, isLeafParent) {
   return node;
 }
 
+function parseNonNegInt(raw, fallback) {
+  if (raw === undefined || raw === null || typeof raw === 'boolean') return fallback;
+  if (typeof raw === 'string' && !raw.trim()) return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : fallback;
+}
+
+function parseFiniteNumber(raw, fallback, min = -Infinity, max = Infinity) {
+  if (raw === undefined || raw === null || typeof raw === 'boolean') return fallback;
+  if (typeof raw === 'string' && !raw.trim()) return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
 /**
  * Compresses repetitive terminal/application logs using an online Drain3-style fixed-depth prefix tree.
  * Preserves 100% of unique lines (count === 1) and critical fault lines verbatim in chronological order.
@@ -113,7 +128,11 @@ function getOrCreateTreeChild(parent, key, maxChildren, isLeafParent) {
  *   elapsedMs: number
  * }}
  */
-export function compressLogsDrain3(rawText = '', { simThreshold = 0.5, maxClusters = 200, maxChildren = 64 } = {}) {
+export function compressLogsDrain3(rawText = '', options = {}) {
+  const opts = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
+  const simThreshold = parseFiniteNumber(opts.simThreshold, 0.5, 0, 1);
+  const maxClusters = parseNonNegInt(opts.maxClusters, 200);
+  const maxChildren = parseNonNegInt(opts.maxChildren, 64);
   const t0 = performance.now();
   const clean = redactSecretsInText(typeof rawText === 'string' ? rawText : String(rawText ?? '')).replace(/\r\n/g, '\n');
   const originalChars = clean.length;
@@ -435,7 +454,12 @@ function crushHomogeneousArray(arr, schemaKeys, { sampleKeep, maxAnomalies, prun
  *   elapsedMs: number
  * }}
  */
-export function crushStructuredPayload(rawText = '', { minChars = 500, sampleKeep = 2, maxAnomalies = 12, format: requestedFormat = 'auto' } = {}) {
+export function crushStructuredPayload(rawText = '', options = {}) {
+  const opts = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
+  const minChars = parseNonNegInt(opts.minChars, 500);
+  const sampleKeep = parseNonNegInt(opts.sampleKeep, 2);
+  const maxAnomalies = parseNonNegInt(opts.maxAnomalies, 12);
+  const requestedFormat = typeof opts.format === 'string' ? opts.format : 'auto';
   const t0 = performance.now();
   const clean = redactSecretsInText(typeof rawText === 'string' ? rawText : String(rawText ?? '')).replace(/\r\n/g, '\n');
   const originalChars = clean.length;

@@ -6,7 +6,7 @@
  */
 
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scanSkillFile } from './agent-shield.mjs';
 import { ensureTunnelCacheDir, resolveTunnelCacheDir } from './cache-dir.mjs';
@@ -174,6 +174,7 @@ export async function searchSkillsCatalog(opts = {}) {
         signal: AbortSignal.timeout(safeTimeoutMs),
       });
       if (!resp.ok) {
+        try { await resp?.body?.cancel?.(); } catch {}
         remoteError = `http_${resp.status}`;
       } else {
         const data = await resp.json();
@@ -214,7 +215,7 @@ export async function searchSkillsCatalog(opts = {}) {
 
 function isPathInsideRoot(rootAbs, targetAbs) {
   const rel = relative(rootAbs, targetAbs);
-  return Boolean(rel) && !rel.startsWith('..') && !isAbsolute(rel);
+  return Boolean(rel) && rel !== '..' && !rel.startsWith(`..${sep}`) && !rel.startsWith('../') && !isAbsolute(rel);
 }
 
 function rmWithWinRetry(targetPath) {
@@ -327,7 +328,14 @@ function collectFilesRecursive(dirAbs, baseAbs = dirAbs, depth = 0, out = [], op
   let entries = [];
   try {
     entries = readdirSync(dirAbs, { withFileTypes: true });
-  } catch {
+  } catch (err) {
+    if (err?.code !== 'ENOENT' && meta && !meta.readError) {
+      meta.readError = {
+        relPath: relative(baseAbs, dirAbs).replace(/\\/g, '/') || '.',
+        code: err?.code || 'EIO',
+        message: String(err?.message || 'read_error'),
+      };
+    }
     return out;
   }
   for (const ent of entries) {
@@ -350,7 +358,14 @@ function collectFilesRecursive(dirAbs, baseAbs = dirAbs, depth = 0, out = [], op
           if (fLst.isSymbolicLink() || !fLst.isFile()) continue;
           const realFile = realpathSync(full);
           if (!isPathInsideRoot(realRootAbs, realFile)) continue;
-        } catch {
+        } catch (err) {
+          if (err?.code !== 'ENOENT' && meta && !meta.readError) {
+            meta.readError = {
+              relPath: relative(baseAbs, full).replace(/\\/g, '/'),
+              code: err?.code || 'EIO',
+              message: String(err?.message || 'read_error'),
+            };
+          }
           continue;
         }
       }
@@ -657,8 +672,12 @@ export function installQuarantinedSkill(opts = {}) {
 
   try {
     let md = typeof skillMarkdown === 'string' ? skillMarkdown : '';
-    const mergedExtra =
-      extraFiles && typeof extraFiles === 'object' && !Array.isArray(extraFiles) ? { ...extraFiles } : {};
+    const mergedExtra = Object.create(null);
+    if (extraFiles && typeof extraFiles === 'object' && !Array.isArray(extraFiles)) {
+      for (const [k, v] of Object.entries(extraFiles)) {
+        mergedExtra[k] = v;
+      }
+    }
     const quarantineMdPath = quarantineDir ? join(quarantineDir, 'SKILL.md') : '';
     if (!md && quarantineMdPath && existsSync(quarantineMdPath)) {
       let realQRoot = '';
@@ -681,9 +700,23 @@ export function installQuarantinedSkill(opts = {}) {
       if (!isPathInsideRoot(realQRoot, realMdPath)) {
         return { ok: false, installed: false, blocked: true, securityBlocked: true, error: 'unsafe_symlink_path' };
       }
+      if (mdStat.size > MAX_QUARANTINE_FILE_BYTES) {
+        return {
+          ok: false,
+          installed: false,
+          blocked: true,
+          securityBlocked: true,
+          error: 'skill_file_oversized',
+          reasons: [
+            isEn
+              ? `SKILL.md exceeds safe limit ${Math.round(MAX_QUARANTINE_FILE_BYTES / 1024)} KB`
+              : `SKILL.md превышает безопасный лимит ${Math.round(MAX_QUARANTINE_FILE_BYTES / 1024)} КБ`,
+          ],
+        };
+      }
       md = readFileSync(quarantineMdPath, 'utf8');
       if (Object.keys(mergedExtra).length === 0) {
-        const qMeta = { truncated: false, maxDepthExceeded: false, maxFilesExceeded: false };
+        const qMeta = { truncated: false, maxDepthExceeded: false, maxFilesExceeded: false, readError: null };
         const qFiles = collectFilesRecursive(quarantineDir, quarantineDir, 0, [], {
           maxDepth: MAX_QUARANTINE_DEPTH,
           maxFiles: MAX_QUARANTINE_FILES,
@@ -704,6 +737,20 @@ export function installQuarantinedSkill(opts = {}) {
             ],
           };
         }
+        if (qMeta.readError) {
+          return {
+            ok: false,
+            installed: false,
+            blocked: true,
+            securityBlocked: true,
+            error: 'skill_extra_file_read_error',
+            reasons: [
+              isEn
+                ? `Failed to read quarantined attachment ${qMeta.readError.relPath}: ${qMeta.readError.code}`
+                : `Не удалось прочитать вложение в карантине ${qMeta.readError.relPath}: ${qMeta.readError.code}`,
+            ],
+          };
+        }
         for (const f of qFiles) {
           if (f.relPath.toUpperCase() === 'SKILL.MD') continue;
           try {
@@ -716,7 +763,21 @@ export function installQuarantinedSkill(opts = {}) {
             } else {
               mergedExtra[f.relPath] = readFileSync(f.fullPath);
             }
-          } catch {}
+          } catch (err) {
+            if (err?.code === 'ENOENT') continue;
+            return {
+              ok: false,
+              installed: false,
+              blocked: true,
+              securityBlocked: true,
+              error: 'skill_extra_file_read_error',
+              reasons: [
+                isEn
+                  ? `Failed to read quarantined attachment ${f.relPath}: ${err?.code || err?.message || 'read_error'}`
+                  : `Не удалось прочитать вложение в карантине ${f.relPath}: ${err?.code || err?.message || 'read_error'}`,
+              ],
+            };
+          }
         }
       }
     }
@@ -883,6 +944,7 @@ async function readResponseTextBounded(resp, maxBytes = MAX_QUARANTINE_FILE_BYTE
   if (rawLen !== null && rawLen !== undefined && rawLen !== '') {
     const cl = Number(rawLen);
     if (Number.isFinite(cl) && cl > maxBytes) {
+      try { await resp?.body?.cancel?.(); } catch {}
       return { ok: false, oversized: true, text: '' };
     }
   }
@@ -1011,9 +1073,9 @@ export async function importSkillFromSource(opts = {}) {
       };
     }
     const md = readFileSync(skillMdFile, 'utf8');
-    const extraFiles = {};
+    const extraFiles = Object.create(null);
     if (isDirImport) {
-      const srcMeta = { truncated: false, maxDepthExceeded: false, maxFilesExceeded: false };
+      const srcMeta = { truncated: false, maxDepthExceeded: false, maxFilesExceeded: false, readError: null };
       const collectedExtra = [];
       for (const sub of ['scripts', 'references', 'evals', 'examples', 'resources']) {
         const subDir = join(localAbs, sub);
@@ -1053,6 +1115,20 @@ export async function importSkillFromSource(opts = {}) {
           ],
         };
       }
+      if (srcMeta.readError) {
+        return {
+          ok: false,
+          installed: false,
+          blocked: true,
+          securityBlocked: true,
+          error: 'skill_extra_file_read_error',
+          reasons: [
+            isEn
+              ? `Failed to read skill attachment ${srcMeta.readError.relPath}: ${srcMeta.readError.code}`
+              : `Не удалось прочитать вложение навыка ${srcMeta.readError.relPath}: ${srcMeta.readError.code}`,
+          ],
+        };
+      }
       for (const f of collectedExtra) {
         try {
           const fst = lstatSync(f.fullPath);
@@ -1064,7 +1140,21 @@ export async function importSkillFromSource(opts = {}) {
           } else {
             extraFiles[f.relPath] = readFileSync(f.fullPath);
           }
-        } catch {}
+        } catch (err) {
+          if (err?.code === 'ENOENT') continue;
+          return {
+            ok: false,
+            installed: false,
+            blocked: true,
+            securityBlocked: true,
+            error: 'skill_extra_file_read_error',
+            reasons: [
+              isEn
+                ? `Failed to read skill attachment ${f.relPath}: ${err?.code || err?.message || 'read_error'}`
+                : `Не удалось прочитать вложение навыка ${f.relPath}: ${err?.code || err?.message || 'read_error'}`,
+            ],
+          };
+        }
       }
     }
     return installQuarantinedSkill({
@@ -1120,6 +1210,7 @@ export async function importSkillFromSource(opts = {}) {
         fetchedUrl = url;
         break;
       }
+      try { await resp?.body?.cancel?.(); } catch {}
       if (resp.status !== 404) {
         networkOrServerError = `http_${resp.status}`;
       }
