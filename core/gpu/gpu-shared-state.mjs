@@ -352,18 +352,22 @@ function parseNvidiaSmiCsvLine(line) {
 export function probeNvidiaGpu(force = false, execFn = execFileSync) {
   const now = Date.now();
   const isCustomExec = typeof execFn === 'function' && execFn !== execFileSync;
-  if (!force && !isCustomExec && gpuRuntime.nvidiaProbeCache.data && (now - gpuRuntime.nvidiaProbeCache.ts) < 2000) {
-    return gpuRuntime.nvidiaProbeCache.data;
+  const cachedData = gpuRuntime.nvidiaProbeCache.data;
+  const cacheTtlMs = cachedData && cachedData.vendor && cachedData.vendor !== 'nvidia' ? 60_000 : 2000;
+  if (!force && !isCustomExec && cachedData && (now - gpuRuntime.nvidiaProbeCache.ts) < cacheTtlMs) {
+    return cachedData;
   }
   const runExec = typeof execFn === 'function' ? execFn : execFileSync;
   try {
-    const out = runExec(
-      'nvidia-smi',
-      [
-        '--query-gpu=name,memory.total,memory.used,memory.free,temperature.gpu,utilization.gpu',
-        '--format=csv,noheader,nounits',
-      ],
-      { encoding: 'utf8', timeout: 1000, windowsHide: true }
+    const out = String(
+      runExec(
+        'nvidia-smi',
+        [
+          '--query-gpu=name,memory.total,memory.used,memory.free,temperature.gpu,utilization.gpu',
+          '--format=csv,noheader,nounits',
+        ],
+        { encoding: 'utf8', timeout: 1000, windowsHide: true }
+      ) ?? ''
     ).trim();
     const lines = out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     let best = null;
@@ -375,13 +379,15 @@ export function probeNvidiaGpu(force = false, execFn = execFileSync) {
       }
     }
     if (best) {
-      gpuRuntime.nvidiaProbeCache = { ts: now, data: best };
+      if (!isCustomExec) gpuRuntime.nvidiaProbeCache = { ts: now, data: best };
       return best;
     }
   } catch {}
-  const anyGpu = probeAnyGpu({ force: Boolean(force) });
+  const anyGpu = isCustomExec
+    ? probeAnyGpu({ force: Boolean(force), execProbeFn: runExec, nvidiaProbeFn: () => null })
+    : probeAnyGpu({ force: Boolean(force) });
   if (anyGpu && anyGpu.vendor && anyGpu.vendor !== 'none') {
-    gpuRuntime.nvidiaProbeCache = { ts: now, data: anyGpu };
+    if (!isCustomExec) gpuRuntime.nvidiaProbeCache = { ts: now, data: anyGpu };
     return anyGpu;
   }
   const fallback = {
@@ -397,7 +403,7 @@ export function probeNvidiaGpu(force = false, execFn = execFileSync) {
     tempC: 0,
     utilPct: 0,
   };
-  gpuRuntime.nvidiaProbeCache = { ts: now, data: fallback };
+  if (!isCustomExec) gpuRuntime.nvidiaProbeCache = { ts: now, data: fallback };
   return fallback;
 }
 
@@ -593,16 +599,19 @@ export function touchGpuLiveStream(leaseMs = GPU_LIVE_DEFAULT_LEASE_MS, interval
     });
   }
 
+  const runStartedAt = now;
   const handleFailure = (isError) => {
-    if (gpuLiveStreamState.child === child) {
-      gpuLiveStreamState.child = null;
-      gpuLiveStreamState.streaming = false;
-      gpuLiveStreamState.stdoutBuf = '';
-      clearGpuLiveLeaseTimer();
-    }
-    const elapsed = Date.now() - gpuLiveStreamState.startedAt;
-    if (isError || (gpuLiveStreamState.samplesInCurrentRun === 0 && elapsed < 2000)) {
-      gpuLiveStreamState.cooldownUntilTs = Date.now() + GPU_LIVE_FAIL_COOLDOWN_MS;
+    if (gpuLiveStreamState.child !== child) return;
+    const samplesInRun = gpuLiveStreamState.samplesInCurrentRun;
+    gpuLiveStreamState.child = null;
+    gpuLiveStreamState.streaming = false;
+    gpuLiveStreamState.stdoutBuf = '';
+    gpuLiveStreamState.leaseUntilTs = 0;
+    clearGpuLiveLeaseTimer();
+    const failNow = Date.now();
+    const elapsed = failNow - runStartedAt;
+    if (isError || (samplesInRun === 0 && elapsed < 2000)) {
+      gpuLiveStreamState.cooldownUntilTs = failNow + GPU_LIVE_FAIL_COOLDOWN_MS;
     }
   };
 
@@ -1224,7 +1233,7 @@ export function getGpuTelemetry() {
   );
   return {
     ...base,
-    ...(stored && typeof stored === 'object' ? stored : {}),
+    ...(stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {}),
     distillCacheEntries: ramDistillCache.size,
   };
 }
@@ -1233,7 +1242,16 @@ export function recordGpuTelemetryPatch(mutator) {
   try {
     const cacheDir = getGpuCacheDir();
     if (!existsSync(cacheDir)) mkdirSync(cacheDir, { recursive: true });
-    updateJsonAtomicSync(getGpuTelemetryFile(), () => getGpuTelemetry(), (cur) => mutator(cur));
+    updateJsonAtomicSync(getGpuTelemetryFile(), defaultGpuTelemetry, (cur) => {
+      const base = {
+        ...defaultGpuTelemetry(),
+        ...(cur && typeof cur === 'object' && !Array.isArray(cur) ? cur : {}),
+      };
+      const next = typeof mutator === 'function' ? mutator(base) : base;
+      return next && typeof next === 'object' && !Array.isArray(next)
+        ? { ...base, ...next }
+        : base;
+    });
   } catch {}
 }
 
@@ -1257,6 +1275,7 @@ export function stripReasoningTags(text = '') {
   return String(text || '')
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
     .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
+    .replace(/<\|channel>thought[\s\S]*?(?:<channel\|>|$)/gi, '')
     .replace(/<\|thought\|?>[\s\S]*?(?:<\|\/?thought\|>|<channel\|>|<\/thought>|$)/gi, '')
     .replace(/^[\s\S]*?<\/(?:think|thought)>/i, '')
     .replace(/<think>[\s\S]*$/gi, '')
@@ -1272,14 +1291,15 @@ export function parseStrictBackgroundJson(rawText = '') {
   if (!cleaned) return null;
   try {
     const direct = JSON.parse(cleaned);
-    if (direct && typeof direct === 'object') return direct;
+    if (direct && typeof direct === 'object' && !Array.isArray(direct)) return direct;
+    return null;
   } catch {}
   const firstBrace = cleaned.indexOf('{');
   const lastBrace = cleaned.lastIndexOf('}');
   if (firstBrace !== -1 && lastBrace > firstBrace) {
     try {
       const sub = JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
-      if (sub && typeof sub === 'object') return sub;
+      if (sub && typeof sub === 'object' && !Array.isArray(sub)) return sub;
     } catch {}
   }
   return null;

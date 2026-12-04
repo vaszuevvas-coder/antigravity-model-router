@@ -12,6 +12,17 @@ import { safeReadJsonSync } from './safe-json.mjs';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PLUGIN_ROOT = path.resolve(__dirname, '..');
 
+function parseLangTag(raw) {
+  if (typeof raw !== 'string') return null;
+  const clean = raw.trim().toLowerCase();
+  if (!clean) return null;
+  const base = clean.split(/[.@]/)[0];
+  if (!base) return null;
+  if (base === 'ru' || base.startsWith('ru-') || base.startsWith('ru_')) return 'ru';
+  if (base === 'en' || base.startsWith('en-') || base.startsWith('en_')) return 'en';
+  return null;
+}
+
 /**
  * Normalizes a language tag or preference string to `'ru'` or `'en'`.
  * @param {unknown} raw
@@ -19,57 +30,54 @@ const DEFAULT_PLUGIN_ROOT = path.resolve(__dirname, '..');
  * @returns {'en'|'ru'}
  */
 export function normalizeLang(raw, fallback = 'en') {
-  const fb = String(fallback || '').trim().toLowerCase() === 'ru' ? 'ru' : 'en';
-  if (typeof raw !== 'string') return fb;
-  const clean = raw.trim().toLowerCase();
-  if (!clean) return fb;
-  if (clean === 'ru' || clean.startsWith('ru-') || clean.startsWith('ru_')) return 'ru';
-  if (clean === 'en' || clean.startsWith('en-') || clean.startsWith('en_')) return 'en';
-  return fb;
+  const fb = parseLangTag(fallback) === 'ru' ? 'ru' : 'en';
+  return parseLangTag(raw) ?? fb;
 }
 
 /**
  * Detects CLI/env/OS locale (`'ru'` on Russian OS or explicit override, `'en'` everywhere else).
- * Priority: `--lang=en|ru` argv -> `TUNNEL_LANG` -> `LC_ALL`/`LC_MESSAGES`/`LANG` -> `Intl` OS locale.
+ * Priority: `--lang=en|ru` argv (last valid flag wins) -> `TUNNEL_LANG` -> `LC_ALL`/`LC_MESSAGES`/`LANG` -> `Intl` OS locale.
  * @param {Record<string, string | undefined>} [env=process.env]
  * @param {string[]} [argv=process.argv]
  * @returns {'en'|'ru'}
  */
 export function detectOsLocale(env = process.env, argv = process.argv) {
   const args = Array.isArray(argv) ? argv : [];
+  let cliLang = null;
   for (let i = 0; i < args.length; i++) {
     const a = String(args[i] || '').trim();
     const m = /^--lang=(.+)$/i.exec(a);
     if (m) {
-      const val = m[1].trim().toLowerCase();
-      if (val.startsWith('ru')) return 'ru';
-      if (val.startsWith('en')) return 'en';
+      const parsed = parseLangTag(m[1]);
+      if (parsed) cliLang = parsed;
+      continue;
     }
-    if (a === '--lang' && i + 1 < args.length) {
-      const val = String(args[i + 1] || '').trim().toLowerCase();
-      if (val.startsWith('ru')) return 'ru';
-      if (val.startsWith('en')) return 'en';
+    if (a.toLowerCase() === '--lang' && i + 1 < args.length) {
+      const next = String(args[i + 1] || '').trim();
+      if (next && !next.startsWith('-')) {
+        const parsed = parseLangTag(next);
+        if (parsed) cliLang = parsed;
+        i++;
+      }
     }
   }
+  if (cliLang) return cliLang;
 
   const envObj = env && typeof env === 'object' ? env : {};
-  const tunnelLang = typeof envObj.TUNNEL_LANG === 'string' ? envObj.TUNNEL_LANG.trim().toLowerCase() : '';
-  if (tunnelLang) {
-    if (tunnelLang.startsWith('ru')) return 'ru';
-    if (tunnelLang.startsWith('en')) return 'en';
-  }
+  const tunnelLang = parseLangTag(envObj.TUNNEL_LANG);
+  if (tunnelLang) return tunnelLang;
 
   for (const key of ['LC_ALL', 'LC_MESSAGES', 'LANG']) {
     const val = typeof envObj[key] === 'string' ? envObj[key].trim().toLowerCase() : '';
     const baseLocale = val.split(/[.@]/)[0];
     if (!baseLocale || baseLocale === 'c' || baseLocale === 'posix') continue;
-    return baseLocale.startsWith('ru') ? 'ru' : 'en';
+    return parseLangTag(baseLocale) === 'ru' ? 'ru' : 'en';
   }
 
   try {
-    const intlLocale = String(Intl.DateTimeFormat().resolvedOptions().locale || '').trim().toLowerCase();
+    const intlLocale = String(Intl.DateTimeFormat().resolvedOptions().locale || '').trim();
     if (intlLocale) {
-      return intlLocale.startsWith('ru') ? 'ru' : 'en';
+      return parseLangTag(intlLocale) === 'ru' ? 'ru' : 'en';
     }
   } catch {}
 
@@ -83,10 +91,7 @@ export function detectOsLocale(env = process.env, argv = process.argv) {
  * @returns {'en'|'ru'}
  */
 export function resolveStateLanguage(state, fallback = 'ru') {
-  const raw = typeof state?.uiLanguage === 'string' ? state.uiLanguage.trim().toLowerCase() : '';
-  if (raw === 'en') return 'en';
-  if (raw === 'ru') return 'ru';
-  return String(fallback || '').trim().toLowerCase() === 'en' ? 'en' : 'ru';
+  return normalizeLang(state?.uiLanguage, normalizeLang(fallback, 'ru'));
 }
 
 /**
@@ -160,15 +165,17 @@ export function readActiveUiLanguage(pluginRoot = DEFAULT_PLUGIN_ROOT) {
       const installedState = path.join(os.homedir(), '.gemini', 'config', 'plugins', 'antigravity-model-router', 'router-state.json');
       if (!sameResolvedPath(installedState, statePath) && fs.existsSync(installedState)) {
         const instParsed = safeReadJsonSync(installedState, () => null, { selfHeal: false });
-        if (typeof instParsed?.uiLanguage === 'string') {
-          return normalizeLang(instParsed.uiLanguage, 'en');
+        const instLang = parseLangTag(instParsed?.uiLanguage);
+        if (instLang) {
+          return instLang;
         }
       }
     } catch {}
   }
 
-  if (typeof parsed?.uiLanguage === 'string') {
-    return normalizeLang(parsed.uiLanguage, 'en');
+  const localLang = parseLangTag(parsed?.uiLanguage);
+  if (localLang) {
+    return localLang;
   }
   return 'en';
 }

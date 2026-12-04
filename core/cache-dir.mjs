@@ -3,7 +3,7 @@
  * @description Shared cache path resolver (`TUNNEL_CACHE_DIR` override) and bounded LRU/TTL pruning helpers.
  */
 
-import { mkdirSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -38,6 +38,45 @@ function parsePositiveNumber(raw) {
   return Number.isFinite(num) && num > 0 ? num : null;
 }
 
+function normalizeWinDriveRoot(p, platform = process.platform) {
+  return platform === 'win32' && /^[A-Za-z]:$/.test(p) ? `${p}\\` : p;
+}
+
+function ensureVerifiedTempDir(dir, { isPosix, uid, fsOps }) {
+  const inspect = () => {
+    try {
+      return fsOps.lstatSync(dir);
+    } catch (err) {
+      if (err?.code === 'ENOENT') return null;
+      throw err;
+    }
+  };
+
+  const isSafeStat = (st) => {
+    if (!st || st.isSymbolicLink() || !st.isDirectory()) return false;
+    if (isPosix && uid !== null && typeof st.uid === 'number' && st.uid !== uid) return false;
+    return true;
+  };
+
+  let st = inspect();
+  if (st) {
+    if (!isSafeStat(st)) return false;
+  } else {
+    fsOps.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    st = inspect();
+    if (!isSafeStat(st)) return false;
+  }
+
+  if (isPosix && typeof st.mode === 'number' && (st.mode & 0o077) !== 0) {
+    try {
+      fsOps.chmodSync(dir, 0o700);
+    } catch {
+      if ((st.mode & 0o022) !== 0) return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Resolves the `.cache` directory for a plugin root, respecting `process.env.TUNNEL_CACHE_DIR`
  * so isolated tests never pollute production `.cache/*.json`.
@@ -46,11 +85,9 @@ function parsePositiveNumber(raw) {
  */
 export function resolveTunnelCacheDir(pluginRoot = process.cwd()) {
   const override = typeof process.env.TUNNEL_CACHE_DIR === 'string' ? process.env.TUNNEL_CACHE_DIR.trim() : '';
-  if (override) return resolve(override);
+  if (override) return resolve(normalizeWinDriveRoot(override));
   const trimmedRoot = typeof pluginRoot === 'string' ? pluginRoot.trim() : '';
-  const root = trimmedRoot
-    ? (process.platform === 'win32' && /^[A-Za-z]:$/.test(trimmedRoot) ? `${trimmedRoot}\\` : trimmedRoot)
-    : process.cwd();
+  const root = trimmedRoot ? normalizeWinDriveRoot(trimmedRoot) : process.cwd();
   return join(root, '.cache');
 }
 
@@ -62,20 +99,65 @@ export function resolveTunnelCacheDir(pluginRoot = process.cwd()) {
 export function ensureTunnelCacheDir(cacheDir) {
   const trimmed = typeof cacheDir === 'string' ? cacheDir.trim() : '';
   if (!trimmed) return '';
-  mkdirSync(trimmed, { recursive: true });
-  return trimmed;
+  const normalized = normalizeWinDriveRoot(trimmed);
+  try {
+    if (lstatSync(normalized).isDirectory()) return normalized;
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+  mkdirSync(normalized, { recursive: true });
+  return normalized;
 }
 
 /**
  * Resolves and ensures the dedicated temporary sandbox root for The Tunnel (`%TEMP%/antigravity-model-router`),
  * respecting `process.env.TUNNEL_TEMP_DIR` so users can add a single folder to antivirus exclusions.
+ * On POSIX, creates directories with mode `0o700`, verifies via `lstatSync` (no symlinks / foreign UID),
+ * and falls back to a UID-scoped directory when the default shared name is unsafe.
  * @returns {string}
  */
-export function resolveTunnelTempDir() {
-  const override = typeof process.env.TUNNEL_TEMP_DIR === 'string' ? process.env.TUNNEL_TEMP_DIR.trim() : '';
-  const dir = override ? resolve(override) : join(tmpdir(), 'antigravity-model-router');
-  mkdirSync(dir, { recursive: true });
-  return dir;
+export function resolveTunnelTempDir(options = {}) {
+  const opts = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
+  const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
+  const isPosix = platform !== 'win32';
+  const uidFn = typeof opts.getuid === 'function'
+    ? opts.getuid
+    : (typeof process.getuid === 'function' ? () => process.getuid() : null);
+  const rawUid = isPosix && uidFn ? uidFn() : null;
+  const uid = typeof rawUid === 'number' && Number.isInteger(rawUid) && rawUid >= 0 ? rawUid : null;
+  const fsOps = {
+    lstatSync: typeof opts.lstatSync === 'function' ? opts.lstatSync : lstatSync,
+    mkdirSync: typeof opts.mkdirSync === 'function' ? opts.mkdirSync : mkdirSync,
+    chmodSync: typeof opts.chmodSync === 'function' ? opts.chmodSync : chmodSync,
+  };
+  const baseTmp = typeof opts.tmpdir === 'string' && opts.tmpdir.trim() ? opts.tmpdir.trim() : tmpdir();
+  const override = typeof opts.override === 'string'
+    ? opts.override.trim()
+    : (typeof process.env.TUNNEL_TEMP_DIR === 'string' ? process.env.TUNNEL_TEMP_DIR.trim() : '');
+  const primaryDir = override
+    ? resolve(normalizeWinDriveRoot(override, platform))
+    : join(baseTmp, 'antigravity-model-router');
+
+  let primarySafe = false;
+  let primaryErr = null;
+  try {
+    primarySafe = ensureVerifiedTempDir(primaryDir, { isPosix, uid, fsOps });
+  } catch (err) {
+    primaryErr = err;
+  }
+  if (primarySafe) return primaryDir;
+
+  if (!override) {
+    const uidSuffix = uid !== null ? String(uid) : String(process.pid);
+    const fallbackDir = join(baseTmp, `antigravity-model-router-${uidSuffix}`);
+    if (ensureVerifiedTempDir(fallbackDir, { isPosix, uid, fsOps })) {
+      return fallbackDir;
+    }
+    throw new Error(`Refusing to use unsafe temp directory: ${fallbackDir}`);
+  }
+
+  if (primaryErr) throw primaryErr;
+  throw new Error(`Refusing to use unsafe TUNNEL_TEMP_DIR: ${primaryDir}`);
 }
 
 /**
