@@ -198,20 +198,43 @@ export function initSkillEvalsTemplate(skillDir, { overwrite = false } = {}) {
 }
 
 const MAX_EVAL_TEXT_BYTES = 10 * 1024 * 1024;
+const PRIMARY_KEYWORD_STOPWORDS = new Set(['output', 'includes', 'should', 'must', 'file', 'that', 'with', 'from']);
+const SHORT_KEYWORD_STOPWORDS = new Set([
+  ...PRIMARY_KEYWORD_STOPWORDS,
+  'the', 'and', 'for', 'has', 'use', 'not', 'are', 'was', 'all', 'any', 'can', 'may', 'its', 'out', 'into',
+  'have', 'been', 'will', 'does', 'did', 'but', 'nor', 'yet', 'too', 'our', 'you', 'your', 'his', 'her', 'she',
+  'who', 'how', 'why', 'be', 'to', 'of', 'in', 'on', 'at', 'by', 'as', 'is', 'it', 'an', 'or', 'if', 'no', 'so',
+  'up', 'do', 'we', 'he', 'me', 'my', 'us',
+  'для', 'или', 'при', 'без', 'под', 'над', 'про', 'это', 'как', 'что', 'где', 'все', 'есть', 'был',
+  'на', 'по', 'из', 'от', 'до', 'за', 'не', 'ни', 'да', 'но', 'то', 'же', 'ли', 'бы', 'во', 'со', 'об', 'ко',
+]);
 
-function collectOutputFiles(outputsDir) {
+function escapeRegExpLiteral(str) {
+  return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchesKeywordTerm(lowerText, term) {
+  if (term.length >= 4) return lowerText.includes(term);
+  const rx = new RegExp(`(?<![a-zа-яё0-9])${escapeRegExpLiteral(term)}(?![a-zа-яё0-9])`);
+  return rx.test(lowerText);
+}
+
+function collectOutputFiles(outputsDir, options = {}) {
+  const readFile = typeof options?.readFileFn === 'function' ? options.readFileFn : readFileSync;
   if (Array.isArray(outputsDir)) {
     return outputsDir
       .filter((f) => f && typeof f === 'object')
       .map((f, i) => {
         const text = typeof f.text === 'string' ? f.text : '';
         const size = Number.isFinite(Number(f.size)) ? Number(f.size) : Buffer.byteLength(text, 'utf8');
+        const readError = typeof f.readError === 'string' && f.readError ? f.readError : '';
         return {
           name: String(f.name || `output-${i}`),
           full: typeof f.full === 'string' ? f.full : '',
           size,
           text,
-          truncated: Boolean(f.truncated) || size > MAX_EVAL_TEXT_BYTES,
+          truncated: Boolean(f.truncated) || Boolean(readError) || size > MAX_EVAL_TEXT_BYTES,
+          readError,
         };
       });
   }
@@ -230,14 +253,24 @@ function collectOutputFiles(outputsDir) {
   }
   for (const name of names) {
     const full = join(outputsDir, name);
+    let st = null;
     try {
-      const st = statSync(full);
-      if (st.isFile()) {
-        const truncated = st.size > MAX_EVAL_TEXT_BYTES;
-        const text = !truncated ? readFileSync(full, 'utf8') : '';
-        out.push({ name, full, size: st.size, text, truncated });
-      }
-    } catch {}
+      st = statSync(full);
+    } catch {
+      continue;
+    }
+    if (!st.isFile()) continue;
+    if (st.size > MAX_EVAL_TEXT_BYTES) {
+      out.push({ name, full, size: st.size, text: '', truncated: true, readError: '' });
+      continue;
+    }
+    try {
+      const text = readFile(full, 'utf8');
+      out.push({ name, full, size: st.size, text, truncated: false, readError: '' });
+    } catch (err) {
+      const readError = err?.code || err?.message || 'read_failed';
+      out.push({ name, full, size: st.size, text: '', truncated: true, readError });
+    }
   }
   return out;
 }
@@ -247,10 +280,12 @@ function collectOutputFiles(outputsDir) {
  * Supported structured prefixes: `file_exists:<name|*>`, `valid_json:<name>`, `contains:<str>`, `not_contains:<str>`, `regex:<pat>`,
  * plus natural-language fallback keyword matching.
  */
-export function gradeOutputsAgainstAssertions(outputsDir, assertions = []) {
-  const files = collectOutputFiles(outputsDir);
+export function gradeOutputsAgainstAssertions(outputsDir, assertions = [], options = {}) {
+  const files = collectOutputFiles(outputsDir, options);
   const combinedText = files.map((f) => f.text).join('\n');
+  const combinedTextLower = combinedText.toLowerCase();
   const hasTruncatedFiles = files.some((f) => f.truncated);
+  const unreadableFiles = files.filter((f) => Boolean(f.readError));
   const results = [];
   const safeAssertions = Array.isArray(assertions) ? assertions : [];
 
@@ -277,6 +312,11 @@ export function gradeOutputsAgainstAssertions(outputsDir, assertions = []) {
         let allValid = true;
         let failMsg = '';
         for (const hit of targets) {
+          if (hit.readError) {
+            allValid = false;
+            failMsg = `Failed to read JSON file "${hit.name}" (${hit.readError})`;
+            break;
+          }
           if (hit.truncated) {
             allValid = false;
             failMsg = `JSON file "${hit.name}" exceeds 10MB cap (${hit.size}B)`;
@@ -318,6 +358,9 @@ export function gradeOutputsAgainstAssertions(outputsDir, assertions = []) {
       } else if (combinedText.includes(needle)) {
         passed = false;
         evidence = `Forbidden "${needle}" present`;
+      } else if (unreadableFiles.length > 0) {
+        passed = false;
+        evidence = `Unreadable output file "${unreadableFiles[0].name}" (${unreadableFiles[0].readError}); cannot verify absence`;
       } else if (hasTruncatedFiles) {
         passed = false;
         evidence = 'Output exceeds 10MB cap; cannot verify absence';
@@ -353,7 +396,7 @@ export function gradeOutputsAgainstAssertions(outputsDir, assertions = []) {
         }
       }
     } else {
-      if (/\bvalid\s+json\b/i.test(rule) && !/\b(?:not|no|non[- ]?)\s+valid\s+json\b/i.test(rule)) {
+      if (/\bvalid\s+json\b/i.test(rule) && !/\b(?:(?:not|no)\s+|non[-\s]+)valid\s+json\b/i.test(rule)) {
         const jsonFiles = files.filter((f) => f.name.endsWith('.json'));
         if (jsonFiles.length === 0) {
           evidence = 'No .json file in outputs';
@@ -361,6 +404,11 @@ export function gradeOutputsAgainstAssertions(outputsDir, assertions = []) {
           let allValid = true;
           let failMsg = '';
           for (const jf of jsonFiles) {
+            if (jf.readError) {
+              allValid = false;
+              failMsg = `Failed to read JSON file "${jf.name}" (${jf.readError})`;
+              break;
+            }
             if (jf.truncated) {
               allValid = false;
               failMsg = `JSON file "${jf.name}" exceeds 10MB cap (${jf.size}B)`;
@@ -380,13 +428,23 @@ export function gradeOutputsAgainstAssertions(outputsDir, assertions = []) {
             : failMsg;
         }
       } else {
-        const kws = (rule.toLowerCase().match(/[a-zа-яё0-9_-]{4,}/g) || [])
-          .filter((w) => !['output', 'includes', 'should', 'must', 'file', 'that', 'with', 'from'].includes(w));
-        const hits = kws.filter((w) => combinedText.toLowerCase().includes(w));
-        passed = files.length > 0 && (kws.length === 0 || hits.length >= Math.ceil(kws.length * 0.5));
-        evidence = passed
-          ? `Matched ${hits.length}/${kws.length} key terms (${hits.slice(0, 4).join(', ')})`
-          : `Matched only ${hits.length}/${kws.length} key terms`;
+        const lowerRule = rule.toLowerCase();
+        let kws = Array.from(new Set((lowerRule.match(/[a-zа-яё0-9_-]{4,}/g) || [])
+          .filter((w) => !PRIMARY_KEYWORD_STOPWORDS.has(w))));
+        if (kws.length === 0) {
+          kws = Array.from(new Set((lowerRule.match(/[a-zа-яё0-9_-]{2,}/g) || [])
+            .filter((w) => !SHORT_KEYWORD_STOPWORDS.has(w))));
+        }
+        if (kws.length === 0) {
+          passed = false;
+          evidence = 'Unmatchable assertion: no matchable key terms extracted';
+        } else {
+          const hits = kws.filter((w) => matchesKeywordTerm(combinedTextLower, w));
+          passed = files.length > 0 && hits.length >= Math.ceil(kws.length * 0.5);
+          evidence = passed
+            ? `Matched ${hits.length}/${kws.length} key terms (${hits.slice(0, 4).join(', ')})`
+            : `Matched only ${hits.length}/${kws.length} key terms`;
+        }
       }
     }
 
