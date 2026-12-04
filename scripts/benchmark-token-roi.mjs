@@ -70,12 +70,15 @@ function collectTranscriptMetrics(maxSessions = 12, brainDirsOverride = null) {
     };
   }
 
+  const isolateHostBrains = process.env.TUNNEL_TEST_ISOLATE_INSTALLED === '1';
   const geminiRoot = join(homedir(), '.gemini');
   const brainDirs = Array.isArray(brainDirsOverride)
     ? brainDirsOverride.filter((p) => typeof p === 'string' && p && existsSync(p))
-    : ['antigravity', 'antigravity-ide', 'antigravity-cli']
-        .map((d) => join(geminiRoot, d, 'brain'))
-        .filter((p) => existsSync(p));
+    : isolateHostBrains
+      ? []
+      : ['antigravity', 'antigravity-ide', 'antigravity-cli']
+          .map((d) => join(geminiRoot, d, 'brain'))
+          .filter((p) => existsSync(p));
 
   const logs = [];
   for (const bDir of brainDirs) {
@@ -104,6 +107,9 @@ function collectTranscriptMetrics(maxSessions = 12, brainDirsOverride = null) {
   let ramToolCalls = 0;
   let gpuToolCalls = 0;
 
+  const RAM_TOOL_RE = /(?:^|[^a-z0-9])ram_/i;
+  const GPU_TOOL_RE = /(?:^|[^a-z0-9])gpu_/i;
+
   for (const item of picked) {
     try {
       const raw = readFileSync(item.path, 'utf8');
@@ -116,17 +122,18 @@ function collectTranscriptMetrics(maxSessions = 12, brainDirsOverride = null) {
           continue;
         }
         if (!obj || typeof obj !== 'object') continue;
-        if (Number.isFinite(obj.input_tokens)) totalInputTokens += obj.input_tokens;
-        if (Number.isFinite(obj.cache_read_tokens)) totalCacheReadTokens += obj.cache_read_tokens;
-        if (Number.isFinite(obj.output_tokens)) totalOutputTokens += obj.output_tokens;
+        if (Number.isFinite(obj.input_tokens) && obj.input_tokens > 0) totalInputTokens += obj.input_tokens;
+        if (Number.isFinite(obj.cache_read_tokens) && obj.cache_read_tokens > 0) totalCacheReadTokens += obj.cache_read_tokens;
+        if (Number.isFinite(obj.output_tokens) && obj.output_tokens > 0) totalOutputTokens += obj.output_tokens;
         if (Array.isArray(obj.tool_calls)) {
           for (const tc of obj.tool_calls) {
             const n = String(tc?.name || '');
             const lazyToolName = String(tc?.args?.ToolName || tc?.arguments?.ToolName || '');
-            if (n.includes('ram_') || (n.includes('call_mcp_tool') && lazyToolName.includes('ram_'))) {
+            const isLazy = n.includes('call_mcp_tool');
+            if (RAM_TOOL_RE.test(n) || (isLazy && RAM_TOOL_RE.test(lazyToolName))) {
               ramToolCalls++;
             }
-            if (n.includes('gpu_') || (n.includes('call_mcp_tool') && lazyToolName.includes('gpu_'))) {
+            if (GPU_TOOL_RE.test(n) || (isLazy && GPU_TOOL_RE.test(lazyToolName))) {
               gpuToolCalls++;
             }
           }
@@ -137,7 +144,9 @@ function collectTranscriptMetrics(maxSessions = 12, brainDirsOverride = null) {
   }
 
   const promptSum = totalInputTokens + totalCacheReadTokens;
-  const cacheHitRatePct = promptSum > 0 ? Number(((totalCacheReadTokens / promptSum) * 100).toFixed(1)) : 0;
+  const cacheHitRatePct = promptSum > 0
+    ? Math.min(100, Math.max(0, Number(((totalCacheReadTokens / promptSum) * 100).toFixed(1))))
+    : 0;
 
   return {
     sessionsScanned,
@@ -339,8 +348,17 @@ if (isMain) {
   const report = runTokenRoiBenchmark();
   const rendered = cli.asJson ? JSON.stringify(report, null, 2) : formatRoiReport(report);
   if (cli.outFile) {
-    mkdirSync(dirname(cli.outFile), { recursive: true });
-    writeFileSync(cli.outFile, rendered + '\n', 'utf8');
+    try {
+      if (existsSync(cli.outFile) && statSync(cli.outFile).isDirectory()) {
+        console.error(`Output error: target path is a directory: ${cli.outFile}`);
+        process.exit(1);
+      }
+      mkdirSync(dirname(cli.outFile), { recursive: true });
+      writeFileSync(cli.outFile, rendered + '\n', 'utf8');
+    } catch (err) {
+      console.error(`Output error: failed to write "${cli.outFile}": ${err?.message || err}`);
+      process.exit(1);
+    }
   } else {
     console.log(rendered);
   }

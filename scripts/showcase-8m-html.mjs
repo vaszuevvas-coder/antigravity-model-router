@@ -9,7 +9,7 @@
 import { CHAPTERS_SPEC, SHOWCASE_META } from './showcase-8m-data.mjs';
 
 function escapeHtml(s = '') {
-  return String(s || '')
+  return String(s ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -17,7 +17,7 @@ function escapeHtml(s = '') {
 }
 
 function safeInlineJson(value) {
-  return JSON.stringify(value)
+  return (JSON.stringify(value ?? null) ?? 'null')
     .replace(/</g, '\\u003c')
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029');
@@ -47,10 +47,10 @@ export function highlightTsLine(raw = '') {
 }
 
 export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
-  const totalSec = timeline.totalDurationSec;
-  const chaptersJson = safeInlineJson(timeline.chapters);
+  const totalSec = Number(timeline?.totalDurationSec) || 0;
+  const chaptersJson = safeInlineJson(Array.isArray(timeline?.chapters) ? timeline.chapters : []);
   const scenesJson = safeInlineJson(
-    timeline.scenes.map((s) => ({
+    (Array.isArray(timeline?.scenes) ? timeline.scenes : []).map((s) => ({
       id: s.id,
       chapterIndex: s.chapterIndex,
       title: s.title,
@@ -102,7 +102,7 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
       const rows = (lines || [])
         .map(
           (ln) =>
-            `<div class="code-line"><span class="ln">${ln.line}</span><span class="lc">${highlightTsLine(ln.text)}</span></div>`
+            `<div class="code-line"><span class="ln">${escapeHtml(ln?.line ?? '')}</span><span class="lc">${highlightTsLine(ln?.text)}</span></div>`
         )
         .join('');
       return `<div class="ide-code-pane" data-code-file="${escapeHtml(fileKey)}" style="display:none">${rows}</div>`;
@@ -1188,6 +1188,9 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
           videoEl.setAttribute('data-clip-src', src);
           videoEl.src = src;
           try { videoEl.load(); } catch {}
+        } else if (videoEl.error) {
+          videoEl.classList.remove('active');
+          return false;
         }
         videoEl.classList.add('active');
         const clipDur = Math.max(0.5, Number(clip.durationSec) || 5.0);
@@ -1229,10 +1232,14 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
         if (!cinemaSubBar) return;
         const tMs = Math.round(tSec * 1000);
         let cue = null;
+        let cueEffEnd = 0;
         for (let i = 0; i < SUBTITLES.length; i++) {
           const c = SUBTITLES[i];
-          if (tMs >= c.startMs - 40 && tMs <= c.endMs + 140) {
+          const nextStart = i + 1 < SUBTITLES.length ? SUBTITLES[i + 1].startMs - 40 : Infinity;
+          const effEnd = Math.max(c.startMs - 40, Math.min(c.endMs + 140, nextStart));
+          if (tMs >= c.startMs - 40 && (i + 1 < SUBTITLES.length ? tMs < effEnd : tMs <= effEnd)) {
             cue = c;
+            cueEffEnd = effEnd;
             break;
           }
         }
@@ -1244,12 +1251,15 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
           return;
         }
         const fadeIn = clamp((tMs - (cue.startMs - 40)) / 120, 0, 1);
-        const fadeOut = clamp(((cue.endMs + 140) - tMs) / 140, 0, 1);
+        const fadeOut = clamp((cueEffEnd - tMs) / 140, 0, 1);
         cinemaSubBar.style.opacity = Math.min(fadeIn, fadeOut).toFixed(3);
         const words = cue.words || [];
         let activeIdx = -1;
         for (let i = 0; i < words.length; i++) {
           if (tMs >= words[i].s && tMs <= words[i].e + 80) activeIdx = i;
+        }
+        if (activeIdx === -1 && words.length > 0 && tMs > words[words.length - 1].e + 80) {
+          activeIdx = words.length;
         }
         const subKey = cue.startMs + ':' + activeIdx;
         if (subKey !== lastSubKey) {
@@ -1295,7 +1305,8 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
             break;
           }
         }
-        const ch = CHAPTERS[scene.chapterIndex] || CHAPTERS[0];
+        if (!scene) return;
+        const ch = CHAPTERS.find((c) => c && c.musicAct === scene.chapterIndex) || CHAPTERS[scene.chapterIndex] || CHAPTERS[0] || {};
         rootEl.style.setProperty('--accent', ch.accent || '#14b8a6');
         rootEl.style.setProperty('--accent-hi', ch.accentAlt || ch.accent || '#2dd4bf');
 
@@ -1820,6 +1831,10 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
         for (const item of pendingVideoSeeks) {
           const vid = item.videoEl;
           if (!vid || !vid.getAttribute('src')) continue;
+          if (vid.error) {
+            vid.classList.remove('active');
+            continue;
+          }
           if (vid.readyState < 2) {
             await new Promise((resolve) => {
               const timer = setTimeout(() => { cleanup(); resolve(); }, 3500);
@@ -1834,6 +1849,10 @@ export function buildShowcaseHtml({ timeline, subtitles, manifest }) {
               vid.addEventListener('canplay', done, { once: true });
               vid.addEventListener('error', done, { once: true });
             });
+          }
+          if (vid.error) {
+            vid.classList.remove('active');
+            continue;
           }
           if (Number.isFinite(vid.duration) && vid.duration > 0) {
             const target = Math.max(0, Math.min(vid.duration - 0.04, item.targetSec));
