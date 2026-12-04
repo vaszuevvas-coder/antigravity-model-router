@@ -23,9 +23,9 @@ import {
   findDeadExports,
   buildArchitectPlanDossier
 } from './repo-mapper.mjs';
-import { applySearchReplace, applySymbolReplacement } from './diff-patcher.mjs';
+import { applySearchReplace, applySymbolReplacement, computePatchedContent, computeSymbolReplacement } from './diff-patcher.mjs';
 import { maskTerminalOutput, maskTerminalOutputSmart } from './obs-masker.mjs';
-import { verifyFileSyntax, runImpactedMicroTests } from './auto-verifier.mjs';
+import { verifyContentSyntax, verifyFileSyntax, runImpactedMicroTests } from './auto-verifier.mjs';
 import { createShadowCheckpoint, rollbackCheckpoint, listCheckpoints } from './shadow-guard.mjs';
 import { formatPitfallsForSessionStart, recordPitfall } from './pitfall-ledger.mjs';
 import { formatHandoffForSessionStart, recordHandoffAction } from './session-handoff.mjs';
@@ -159,6 +159,111 @@ export function buildRunShellCommand(cmdTokens = [], { isWin = process.platform 
       : `'${s.replace(/'/g, "'\\''")}'`
   ));
   return isWin ? `& ${quoted.join(' ')}` : quoted.join(' ');
+}
+
+export function parseRunCliArgs(runArgs = [], { fileExistsFn = (p) => fs.existsSync(p) } = {}) {
+  const list = Array.isArray(runArgs) ? runArgs.map((a) => String(a ?? '')) : [];
+  let noGpu = false;
+  let timeoutMs = 120_000;
+  let sawDoubleDash = false;
+  let idx = 0;
+
+  const parseTimeoutValue = (raw) => {
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0
+      ? Math.max(50, Math.min(600_000, Math.round(parsed)))
+      : null;
+  };
+
+  // Parse leading ag-cli flags before the command starts (or up to `--`)
+  while (idx < list.length) {
+    const a = list[idx];
+    if (a === '--') {
+      sawDoubleDash = true;
+      idx += 1;
+      break;
+    }
+    if (a === '--gpu') {
+      noGpu = false;
+      idx += 1;
+      continue;
+    }
+    if (a === '--no-gpu') {
+      noGpu = true;
+      idx += 1;
+      continue;
+    }
+    if (a === '--timeout' && idx + 1 < list.length) {
+      const clamped = parseTimeoutValue(list[idx + 1]);
+      if (clamped !== null) timeoutMs = clamped;
+      idx += 2;
+      continue;
+    }
+    if (a.startsWith('--timeout=')) {
+      const clamped = parseTimeoutValue(a.slice('--timeout='.length));
+      if (clamped !== null) timeoutMs = clamped;
+      idx += 1;
+      continue;
+    }
+    break;
+  }
+
+  const cmdTokens = list.slice(idx);
+
+  // Preserve compatibility with `run "<quoted shell cmd>" --no-gpu --timeout <ms>`
+  // only when the first token is a quoted multi-word command string (not an existing executable path)
+  // and every trailing argument is strictly an ag-cli run flag.
+  if (!sawDoubleDash && cmdTokens.length > 1) {
+    const firstTok = cmdTokens[0];
+    let isExistingPath = false;
+    try {
+      isExistingPath = Boolean(firstTok && fileExistsFn(firstTok));
+    } catch {
+      isExistingPath = false;
+    }
+    if (/\s/.test(firstTok) && !isExistingPath) {
+      let trailingNoGpu = noGpu;
+      let trailingTimeoutMs = timeoutMs;
+      let allTrailingAreRunFlags = true;
+      for (let j = 1; j < cmdTokens.length; j++) {
+        const tok = cmdTokens[j];
+        if (tok === '--gpu') {
+          trailingNoGpu = false;
+          continue;
+        }
+        if (tok === '--no-gpu') {
+          trailingNoGpu = true;
+          continue;
+        }
+        if (tok === '--timeout' && j + 1 < cmdTokens.length) {
+          const clamped = parseTimeoutValue(cmdTokens[j + 1]);
+          if (clamped === null) {
+            allTrailingAreRunFlags = false;
+            break;
+          }
+          trailingTimeoutMs = clamped;
+          j += 1;
+          continue;
+        }
+        if (tok.startsWith('--timeout=')) {
+          const clamped = parseTimeoutValue(tok.slice('--timeout='.length));
+          if (clamped === null) {
+            allTrailingAreRunFlags = false;
+            break;
+          }
+          trailingTimeoutMs = clamped;
+          continue;
+        }
+        allTrailingAreRunFlags = false;
+        break;
+      }
+      if (allTrailingAreRunFlags) {
+        return { noGpu: trailingNoGpu, timeoutMs: trailingTimeoutMs, cmdTokens: [firstTok] };
+      }
+    }
+  }
+
+  return { noGpu, timeoutMs, cmdTokens };
 }
 
 function assertCliFileAllowed(rawFilePath, { toolName = 'read_file', configProtection = false, enforceWorkspaceBoundary = false, newContent = '' } = {}) {
@@ -345,7 +450,8 @@ async function main() {
 
   if (cmd === 'repomap') {
     const rootDir = path.resolve(args[1] || process.cwd());
-    const maxChars = args[2] ? parseInt(args[2], 10) : 4000;
+    const parsedMaxChars = args[2] ? Number(args[2]) : 4000;
+    const maxChars = Number.isFinite(parsedMaxChars) && parsedMaxChars > 0 ? Math.floor(parsedMaxChars) : 4000;
     const rm = getCompactRankedRepoMap(rootDir, maxChars);
     console.log(rm.markdown || rm);
     return;
@@ -374,13 +480,18 @@ async function main() {
   if (cmd === 'slice') {
     const file = args[1];
     const symbol = args[2];
-    const focusLine = args[3] ? parseInt(args[3], 10) : 0;
+    const parsedFocusLine = args[3] ? Number(args[3]) : 0;
+    const focusLine = Number.isFinite(parsedFocusLine) && parsedFocusLine > 0 ? Math.floor(parsedFocusLine) : 0;
     if (!file || !symbol) {
       console.error('Usage: node ag-cli.mjs slice <file> <symbol> [focusLine]');
       process.exit(1);
     }
     const { resolved } = assertCliFileAllowed(file, { toolName: 'read_file' });
     const res = extractVariableSlice(resolved, symbol, { focusLine });
+    if (!res?.ok) {
+      console.error(redactSecretsInText(res?.error || res?.summary || 'Failed to extract variable slice'));
+      process.exit(1);
+    }
     console.log(redactSecretsInText(res.formatted || res.summary || JSON.stringify(res, null, 2)));
     return;
   }
@@ -461,12 +572,24 @@ async function main() {
       });
     }
 
-    // 1. Create Shadow Checkpoint before modifying
-    const cp = createShadowCheckpoint({ filePath: resolvedTarget, toolName: 'ag-cli:patch' });
     try {
-      // 2. Apply transactional SEARCH/REPLACE (includes in-RAM syntax check)
+      // 1. Validate target existence, SEARCH/REPLACE match, and syntax in RAM before creating Shadow Checkpoint
+      if (!fs.existsSync(resolvedTarget)) {
+        throw new Error(`Target file not found: ${resolvedTarget}`);
+      }
+      const originalContent = fs.readFileSync(resolvedTarget, 'utf8');
+      const { nextContent } = computePatchedContent(originalContent, patchText);
+      const preSyntax = verifyContentSyntax(nextContent, resolvedTarget);
+      if (!preSyntax.valid) {
+        throw new Error(`[Transactional Patch Aborted] Syntax error (${preSyntax.checker}) before disk write: ${preSyntax.error}`);
+      }
+
+      // 2. Create Shadow Checkpoint only after patch validation succeeds
+      const cp = createShadowCheckpoint({ filePath: resolvedTarget, workspaceRoot: targetWsRoot, toolName: 'ag-cli:patch' });
+
+      // 3. Apply transactional SEARCH/REPLACE (includes in-RAM syntax check)
       const res = applySearchReplace(resolvedTarget, patchText);
-      // 3. Verify import contracts against the target file's repository root
+      // 4. Verify import contracts against the target file's repository root
       const contracts = verifyImportContracts(targetWsRoot, resolvedTarget);
       if (contracts.valid) {
         recordCleanSuccess({ filePath: resolvedTarget, workspaceRoot: targetWsRoot });
@@ -530,8 +653,18 @@ async function main() {
       const { resolved: resolvedRep } = assertCliFileAllowed(repSource, { toolName: 'read_file' });
       replacementCode = fs.readFileSync(resolvedRep, 'utf8');
     }
-    const cp = createShadowCheckpoint({ filePath: resolvedTarget, toolName: 'ag-cli:patch-symbol' });
     try {
+      if (!fs.existsSync(resolvedTarget)) {
+        throw new Error(`Target file not found: ${resolvedTarget}`);
+      }
+      const originalContent = fs.readFileSync(resolvedTarget, 'utf8');
+      const { nextContent } = computeSymbolReplacement(originalContent, symbolName, replacementCode, resolvedTarget);
+      const preSyntax = verifyContentSyntax(nextContent, resolvedTarget);
+      if (!preSyntax.valid) {
+        throw new Error(`[Symbol Patch Aborted] Syntax error (${preSyntax.checker}) before disk write: ${preSyntax.error}`);
+      }
+
+      const cp = createShadowCheckpoint({ filePath: resolvedTarget, workspaceRoot: targetWsRoot, toolName: 'ag-cli:patch-symbol' });
       const res = applySymbolReplacement(resolvedTarget, symbolName, replacementCode);
       const contracts = verifyImportContracts(targetWsRoot, resolvedTarget);
       if (contracts.valid) {
@@ -547,6 +680,12 @@ async function main() {
           workspaceRoot: targetWsRoot,
         });
       }
+      recordHandoffAction({
+        workspaceRoot: targetWsRoot,
+        filePath: resolvedTarget,
+        toolName: 'ag-cli:patch-symbol',
+        verifyOk: Boolean(contracts.valid),
+      });
       console.log(`✅ [Symbol Patch OK] Replaced ${res.symbol} [L${res.startLine}-${res.endLine}] in ${path.basename(resolvedTarget)} (${res.oldBytes}->${res.newBytes}B).`);
       if (cp?.id) {
         console.log(`🛡️ [Shadow Checkpoint] ID: ${cp.id}`);
@@ -610,29 +749,7 @@ async function main() {
   }
 
   if (cmd === 'run') {
-    let noGpu = false;
-    let timeoutMs = 120_000;
-    const cmdTokens = [];
-    const runArgs = args.slice(1);
-    for (let i = 0; i < runArgs.length; i++) {
-      const a = runArgs[i];
-      if (a === '--gpu') continue;
-      if (a === '--no-gpu') {
-        noGpu = true;
-        continue;
-      }
-      if (a === '--timeout' && i + 1 < runArgs.length) {
-        const parsed = Number(runArgs[++i]);
-        if (Number.isFinite(parsed) && parsed > 0) timeoutMs = Math.max(50, Math.min(600_000, Math.round(parsed)));
-        continue;
-      }
-      if (a.startsWith('--timeout=')) {
-        const parsed = Number(a.slice('--timeout='.length));
-        if (Number.isFinite(parsed) && parsed > 0) timeoutMs = Math.max(50, Math.min(600_000, Math.round(parsed)));
-        continue;
-      }
-      cmdTokens.push(a);
-    }
+    const { noGpu, timeoutMs, cmdTokens } = parseRunCliArgs(args.slice(1));
 
     const isWin = process.platform === 'win32';
     const isMultiToken = cmdTokens.length > 1;
@@ -641,7 +758,7 @@ async function main() {
       : String(cmdTokens[0] || '');
     const shellCmd = buildRunShellCommand(cmdTokens, { isWin });
     if (!rawCmd.trim() || (isMultiToken && !String(cmdTokens[0] || '').trim())) {
-      console.error('Usage: node ag-cli.mjs run "<shell command>" [--gpu|--no-gpu] [--timeout <ms>]');
+      console.error('Usage: node ag-cli.mjs run [--gpu|--no-gpu] [--timeout <ms>] [--] <command...>');
       process.exit(1);
     }
     const sec = checkCommandSecurity({ commandLine: rawCmd, workspaceRoot: process.cwd() });
@@ -805,18 +922,22 @@ async function main() {
     }
     if (sub === 'warm') {
       const dir = path.resolve(args[2] || process.cwd());
-      const ram = new RamMemoryEngine();
+      const ram = new RamMemoryEngine({ startWatcher: false });
       try {
         const ws = ram.ensureWarm(dir);
         if (!ws) {
           console.error(`Invalid workspace: ${dir}`);
-          process.exit(1);
+          process.exitCode = 1;
+          return;
         }
-        const res = await indexWorkspaceVectors(ws.absRoot, ws.files, { maxNewFiles: 500 });
+        const res = await indexWorkspaceVectors(ws.absRoot, new Map(ws.files), { maxNewFiles: 500 });
         if (res?.ok && res.cached) {
           await ensureEmbedModelWarm();
         }
         console.log(JSON.stringify(res, null, 2));
+        if (!res || res.ok === false) {
+          process.exitCode = 1;
+        }
       } finally {
         ram.close();
       }
@@ -829,12 +950,13 @@ async function main() {
         console.error('Usage: node ag-cli.mjs gpu search "<query>" [dir]');
         process.exit(1);
       }
-      const ram = new RamMemoryEngine();
+      const ram = new RamMemoryEngine({ startWatcher: false });
       try {
         const ws = ram.ensureWarm(dir);
         if (!ws) {
           console.error(`Invalid workspace: ${dir}`);
-          process.exit(1);
+          process.exitCode = 1;
+          return;
         }
         const gpuCfg = loadGpuConfig();
         if (gpuCfg.gpuEnabled && gpuCfg.gpuSemanticSearch) {
@@ -888,16 +1010,17 @@ async function main() {
         console.error('Usage: node ag-cli.mjs gpu chat "<query>" [dir]');
         process.exit(1);
       }
-      const ram = new RamMemoryEngine();
+      const ram = new RamMemoryEngine({ startWatcher: false });
       try {
         const ws = ram.ensureWarm(dir);
         if (!ws) {
           console.error(`Invalid workspace: ${dir}`);
-          process.exit(1);
+          process.exitCode = 1;
+          return;
         }
         const gpuCfg = loadGpuConfig();
         if (gpuCfg.gpuEnabled && gpuCfg.gpuSemanticSearch) {
-          await indexWorkspaceVectors(ws.absRoot, ws.files, { maxNewFiles: 20 }).catch(() => null);
+          await indexWorkspaceVectors(ws.absRoot, new Map(ws.files), { maxNewFiles: 20 }).catch(() => null);
         }
         const sem = await ram.searchSemantic(dir, query, {
           maxResults: 6,
@@ -948,7 +1071,8 @@ async function main() {
         });
         if (!chatRes.ok) {
           console.error(`ERROR: ${chatRes.error || 'Local RAG chat failed'}`);
-          process.exit(1);
+          process.exitCode = 1;
+          return;
         }
         console.log(`[${chatRes.model} | ${chatRes.contextTokensEst} tok | ${chatRes.latencyMs}ms | 0 cloud quota]\n`);
         console.log(chatRes.answer);
@@ -967,12 +1091,15 @@ async function main() {
   }
 
   if (cmd === 'watch') {
-    const rawCmdParts = args.slice(1).filter((s) => String(s ?? '').trim().length > 0);
-    if (rawCmdParts.length === 0) {
+    const watchArgs = args.slice(1).map((s) => String(s ?? ''));
+    if (watchArgs.length === 0 || !watchArgs[0].trim()) {
       console.error('Usage: node ag-cli.mjs watch <command...>');
       process.exit(1);
     }
-    const rawCmdStr = rawCmdParts.join(' ').trim();
+    const rawCmdParts = watchArgs.length === 1 ? [watchArgs[0].trim()] : watchArgs;
+    const rawCmdStr = rawCmdParts.length === 1
+      ? rawCmdParts[0]
+      : rawCmdParts.map(quoteRunTokenForSecurity).join(' ');
     const sec = checkCommandSecurity(rawCmdStr, process.cwd());
     if (sec && (sec.allowed === false || sec.allow === false)) {
       console.error(`Security Guard blocked watch command: ${sec.reason}`);
@@ -1141,15 +1268,15 @@ async function main() {
 
   if (cmd === 'status') {
     const dir = path.resolve(args[1] || process.cwd());
+    const cliState = loadCliRouterState();
     const status = getRouterStatusSummary(dir);
-    const bayes = getBayesianSummary();
-    const cb = getCircuitState();
+    const bayes = getBayesianSummary(dir, { subscriptionTier: cliState?.subscriptionTier });
+    const cb = getCircuitState({ workspaceRoot: dir });
     console.log(status.formatted);
     console.log(`🤖 [Gemini 4 Profile] Executor: Hydrogen ($1.50/$7.50, Index 51–54) | Coding Sweet-Spot: Neon ($3/$15, Index 61) | Architect: Orchestrator (Neon/Carbon, -24% quota)`);
     console.log(`💾 [Gemini 4 Cache Rules] Prefix floor: >=4,096 tokens | Multi-turn delta: >=2,050 tokens | Interactions API: store:true preserves thoughtSignature`);
     const localPluginRoot = path.resolve(__dirname, '..');
     const installedPluginRoot = path.join(os.homedir(), '.gemini', 'config', 'plugins', 'antigravity-model-router');
-    const cliState = loadCliRouterState();
     const configuredRamBudgetMb = Number(cliState?.ramMaxBudgetMb) > 0 ? Number(cliState.ramMaxBudgetMb) : 4096;
 
     const checkPidAlive = (pidVal) => {
@@ -1199,11 +1326,13 @@ async function main() {
     } catch (err) {
       console.log(`🎮 [Local GPU] Unavailable (${err?.message || 'status check failed'})`);
     }
-    const isTripped = cb.status === 'TRIPPED';
+    const cbStatusLabel = cb?.status === 'TRIPPED'
+      ? 'TRIPPED'
+      : (cb?.status === 'WARNING' ? 'WARNING' : 'OK');
     const domainCount = Array.isArray(bayes.domains)
       ? bayes.domains.length
       : Object.keys(bayes.domains || {}).length;
-    console.log(`🔌 [Circuit Breaker] Status: ${isTripped ? 'TRIPPED' : 'OK'} | Repeat Count: ${cb.repeatCount || 0}`);
+    console.log(`🔌 [Circuit Breaker] Status: ${cbStatusLabel} | Repeat Count: ${cb?.repeatCount || 0}`);
     console.log(`📊 [Bayesian Domains] Tracked domains: ${domainCount}`);
     return;
   }

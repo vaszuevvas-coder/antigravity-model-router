@@ -2,7 +2,7 @@ import { makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.m
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -488,11 +488,11 @@ test('AUD-716: detached warmup uses atomic lock, cleans lock on spawn throw / ch
   assert.equal(spawnAttempts, 3, 'Stale lock (>=60s) must be cleared and allow a fresh spawn');
   assert.equal(fs.existsSync(lockFile), true);
 
-  // 4) --warm CLI entrypoint must clean up semantic-triage-warm.lock before exiting (even when GPU is disabled)
+  // 4) --warm CLI entrypoint must clean up semantic-triage-warm.lock before exiting (even when GPU is disabled -> exit 1 per AUD-717)
   const statePath = path.join(tmpCache, 'disabled-router-state.json');
   fs.writeFileSync(statePath, JSON.stringify({ gpuEnabled: false, gpuSemanticSearch: false }), 'utf8');
   const scriptPath = path.join(REPO_ROOT, 'core', 'semantic-triage.mjs');
-  execFileSync(process.execPath, [scriptPath, '--warm', '--cache-dir', tmpCache], {
+  const warmCliRes = spawnSync(process.execPath, [scriptPath, '--warm', '--cache-dir', tmpCache], {
     env: {
       ...process.env,
       TUNNEL_CACHE_DIR: tmpCache,
@@ -500,6 +500,9 @@ test('AUD-716: detached warmup uses atomic lock, cleans lock on spawn throw / ch
     },
     timeout: 15000,
     stdio: 'ignore',
+    windowsHide: true,
   });
+  assert.equal(warmCliRes.error, undefined);
+  assert.equal(warmCliRes.status, 1, '--warm CLI must exit non-zero when GPU is disabled');
   assert.equal(fs.existsSync(lockFile), false, '--warm CLI must remove semantic-triage-warm.lock in finally before exit');
 });

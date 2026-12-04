@@ -126,6 +126,8 @@ export function getContextPackImpl(
   const ws = engine.ensureWarm(rootDir);
   if (!ws) return { ok: false, formatted: 'Workspace not found.' };
 
+  const rawBudget = Number(maxChars);
+  const budgetChars = Math.max(128, Math.floor((Number.isFinite(rawBudget) && rawBudget !== 0) ? rawBudget : 4800));
   const cpuCfg = loadCpuConfig();
   const usePrefixStable = cpuCfg.ramSotaEngines !== false;
   const effectivePhase = (phase && phase !== 'auto') ? phase : inferContextPruningPhase(prompt, { faultText });
@@ -193,7 +195,7 @@ export function getContextPackImpl(
     if (topEntry && topEntry.lineCount > 140) {
       const skel = skeletonizeFile(engine, ws.absRoot, topEntry.relPath, {
         query: prompt,
-        maxChars: Math.min(1400, Math.floor(maxChars * 0.3)),
+        maxChars: Math.min(1400, Math.floor(budgetChars * 0.3)),
       });
       if (skel?.ok && skel.formatted) {
         parts.push(`## 🩻 AST Skeleton Focus (${effectivePhase})\n${skel.formatted}`);
@@ -265,8 +267,8 @@ export function getContextPackImpl(
       if (
         arch?.formattedDigest
         && (arch.clusters.length >= 2 || arch.godNodes.length >= 1)
-        && usedBudget + arch.formattedDigest.length <= Math.floor(maxChars * 0.78)
-        && maxChars - (usedBudget + arch.formattedDigest.length) >= 1000
+        && usedBudget + arch.formattedDigest.length <= Math.floor(budgetChars * 0.78)
+        && budgetChars - (usedBudget + arch.formattedDigest.length) >= 1000
       ) {
         parts.push(arch.formattedDigest);
       }
@@ -281,11 +283,11 @@ export function getContextPackImpl(
   const handoff = formatHandoffForSessionStart(ws.absRoot);
   if (handoff) parts.push(handoff);
 
-  const repoMapBudget = effectivePhase === 'explore' ? Math.floor(maxChars * 0.45) : Math.floor(maxChars * 0.32);
+  const repoMapBudget = effectivePhase === 'explore' ? Math.floor(budgetChars * 0.45) : Math.floor(budgetChars * 0.32);
   const repoMap = getFastRepoMapImpl(engine, ws.absRoot, Math.max(1000, repoMapBudget), { toon });
   if (repoMap?.markdown) parts.push(repoMap.markdown);
 
-  let combined = capPackMarkdownSafely(parts.join('\n\n'), maxChars, 'RAM Context Pack');
+  let combined = capPackMarkdownSafely(parts.join('\n\n'), budgetChars, 'RAM Context Pack');
   engine.recordCompletedOp('ram_context_pack', {
     target: path.basename(ws.absRoot),
     latencyMs: Number((performance.now() - t0).toFixed(2)),
@@ -770,7 +772,7 @@ export function buildGroundedChatPackImpl(
     const s = String(qStr || '').trim();
     if (s.length < 18) return [];
     const parts = s
-      .split(/\?\s+|(?:\s+(?:и\s+почему|и\s+как|а\s+также|а\s+в\s+частности|в\s+частности|and\s+how|and\s+why|as\s+well\s+as)\b)\s*/i)
+      .split(/\?\s+|(?:\s+(?:и\s+почему|и\s+как|а\s+также|а\s+в\s+частности|в\s+частности|and\s+how|and\s+why|as\s+well\s+as)(?![\p{L}\p{N}_]))\s*/iu)
       .map((p) => p.trim())
       .filter((p) => p.length >= 10 && p.toLowerCase() !== s.toLowerCase());
     return Array.from(new Set(parts)).slice(0, 3);
@@ -1012,17 +1014,28 @@ export function buildGroundedChatPackImpl(
     }
   }
 
-  let orderedSlices = [...selected, ...pool.filter((p) => !selected.includes(p))];
+  const poolTail = pool.filter((p) => !selected.includes(p));
+  let orderedSlices;
   if (resolvedFocusRel) {
-    let focusSlices = orderedSlices.filter((s) => (s.file || s.relPath) === resolvedFocusRel);
-    if (focusSlices.length === 0) {
-      const builtFocus = findOrBuildExplicitSlice(resolvedFocusRel);
-      if (builtFocus) focusSlices = [builtFocus];
+    const selectedFocus = selected.filter((s) => (s.file || s.relPath) === resolvedFocusRel);
+    const selectedOther = selected.filter((s) => (s.file || s.relPath) !== resolvedFocusRel);
+    if (selectedFocus.length > 0) {
+      orderedSlices = [...selectedFocus, ...selectedOther, ...poolTail];
+    } else {
+      const tailFocusIdx = poolTail.findIndex((s) => (s.file || s.relPath) === resolvedFocusRel);
+      if (tailFocusIdx !== -1) {
+        const promotedFocus = poolTail[tailFocusIdx];
+        const remainingTail = poolTail.filter((_, idx) => idx !== tailFocusIdx);
+        orderedSlices = [promotedFocus, ...selectedOther, ...remainingTail];
+      } else {
+        const builtFocus = findOrBuildExplicitSlice(resolvedFocusRel);
+        orderedSlices = builtFocus
+          ? [builtFocus, ...selectedOther, ...poolTail]
+          : [...selectedOther, ...poolTail];
+      }
     }
-    const otherSlices = orderedSlices.filter((s) => (s.file || s.relPath) !== resolvedFocusRel);
-    if (focusSlices.length > 0) {
-      orderedSlices = [...focusSlices, ...otherSlices];
-    }
+  } else {
+    orderedSlices = [...selected, ...poolTail];
   }
   const expandedSlices = [];
   const seenSliceRange = new Set();
