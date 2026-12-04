@@ -497,7 +497,12 @@ export function buildProjectGraphPayload(engine, workspaceRoot, options = {}) {
     });
   }
 
-  const orphanIds = detectOrphanFiles(nodes, ws.forwardDeps, ws.reverseDeps, docSourcesByCode);
+  const orphanIds = detectOrphanFiles(
+    nodes,
+    ws.forwardDeps,
+    includeWorktrees ? ws.reverseDeps : null,
+    docSourcesByCode
+  );
   const orphanSet = new Set(orphanIds);
   for (const n of nodes) {
     if (orphanSet.has(n.id)) n.isOrphan = true;
@@ -506,6 +511,7 @@ export function buildProjectGraphPayload(engine, workspaceRoot, options = {}) {
   // Map test files targeting any selected node (works even when includeTests=false)
   const testFilesByTarget = {};
   for (const [rel] of ws.files.entries()) {
+    if (!includeWorktrees && isGraphWorktreeFile(rel)) continue;
     if (!isGraphTestFile(rel)) continue;
     const fwd = ws.forwardDeps?.get(rel);
     if (!fwd) continue;
@@ -594,7 +600,7 @@ export function aggregateSemanticGraphHits(semRes, query = '', source = 'local_c
   for (const r of rawResults) {
     const rel = String(r?.file || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
     if (!rel) continue;
-    const validScore = [r?.rrfScore, r?.score, r?.similarity]
+    const validScore = [r?.rerankScore, r?.score, r?.hybridScore, r?.rrfScore, r?.similarity]
       .map((v) => (v === null || v === undefined || v === '' ? NaN : Number(v)))
       .find((n) => Number.isFinite(n) && n > 0);
     const rawScore = validScore !== undefined ? Math.max(0.001, validScore) : 0.5;
@@ -614,7 +620,7 @@ export function aggregateSemanticGraphHits(semRes, query = '', source = 'local_c
   const matches = Array.from(byFile.values())
     .map((item) => {
       const norm = Math.max(0.15, Math.min(1, Number((item.rawScore / denom).toFixed(3))));
-      scoresByFile[item.file] = norm;
+      Object.defineProperty(scoresByFile, item.file, { value: norm, enumerable: true, writable: true, configurable: true });
       return { file: item.file, score: norm, line: item.line, snippet: item.snippet };
     })
     .sort((a, b) => b.score - a.score);
@@ -879,13 +885,8 @@ export function buildFileSymbolGraphPayload(engine, workspaceRoot, fileRel, opti
     if (inBucket instanceof Map) {
       for (const e of inBucket.values()) {
         if (!e || !e.name || !e.file) continue;
-        if (e.file === targetFile) {
-          const callerLocalId = resolveLocalNodeId(e.name, Number(e.callSiteLine || e.line || 0), srcNode.id);
-          if (callerLocalId) {
-            addCallEdge(callerLocalId, srcNode.id, e.confidence || 'EXTRACTED');
-          }
-          continue;
-        }
+        // Local-to-local edges are emitted once in the outgoing `calleesOf` pass (preserving target line disambiguation).
+        if (e.file === targetFile) continue;
         if (!isUniqueDefName && !reverseDepsSet.has(e.file)) continue;
         const callerDefs = definedSymbols.get(e.name);
         const matchedDef = callerDefs?.find((d) => d.file === e.file);

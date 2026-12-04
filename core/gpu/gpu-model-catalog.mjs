@@ -538,6 +538,12 @@ function defaultFetchHttpsJson(urlStr, timeoutMs = CATALOG_REMOTE_TIMEOUT_MS) {
         timeout: safeTimeout,
       },
       (res) => {
+        res.on('error', (err) => finish({ ok: false, error: err?.code || err?.message || 'stream_error' }));
+        res.on('close', () => {
+          if (!done && !res.complete) {
+            finish({ ok: false, error: 'aborted' });
+          }
+        });
         if (res.statusCode !== 200) {
           res.resume();
           return finish({ ok: false, error: `http_${res.statusCode}` });
@@ -546,14 +552,17 @@ function defaultFetchHttpsJson(urlStr, timeoutMs = CATALOG_REMOTE_TIMEOUT_MS) {
         let bytes = 0;
         res.setEncoding('utf8');
         res.on('data', (chunk) => {
+          if (done) return;
           bytes += Buffer.byteLength(chunk, 'utf8');
           if (bytes > MAX_CATALOG_BYTES) {
+            try { res.destroy(); } catch {}
             try { req.destroy(); } catch {}
             return finish({ ok: false, error: 'catalog_payload_too_large' });
           }
           body += chunk;
         });
         res.on('end', () => {
+          if (done) return;
           try {
             const data = JSON.parse(body);
             finish({ ok: true, data });
@@ -752,9 +761,8 @@ export function isCatalogModelOptInMoe(modelOrEntry, catalog = null) {
  * Constraint-based solver picking the highest-quality Chat + Embed model pair from the catalog
  * that fits strictly inside `vramCapMb` without RAM swap (or opt-in native Ollama MoE when explicitly allowed).
  */
-export function selectOptimalModelPairFromCatalog(
-  catalogInput = null,
-  {
+export function selectOptimalModelPairFromCatalog(catalogInput = null, rawOptions = {}) {
+  const {
     vramCapMb = 4096,
     backendHint = '',
     downloadedModels = [],
@@ -763,9 +771,16 @@ export function selectOptimalModelPairFromCatalog(
     gpuMoeOptIn = false,
     freeRamMb = null,
     freeDiskGb = null,
-  } = {}
-) {
-  const catalog = catalogInput && Array.isArray(catalogInput.chatModels) ? catalogInput : loadEffectiveModelCatalog();
+  } = rawOptions && typeof rawOptions === 'object' && !Array.isArray(rawOptions) ? rawOptions : {};
+  const hasValidCatalogInput = Boolean(
+    catalogInput &&
+    typeof catalogInput === 'object' &&
+    Array.isArray(catalogInput.chatModels) &&
+    catalogInput.chatModels.length > 0 &&
+    Array.isArray(catalogInput.embedModels) &&
+    catalogInput.embedModels.length > 0
+  );
+  const catalog = hasValidCatalogInput ? catalogInput : loadEffectiveModelCatalog();
   const cap = Math.max(2048, Math.round(Number(vramCapMb) || 4096));
   const cleanBackend = String(backendHint || '').trim().toLowerCase();
   const optInAllowed = allowOptInMoe === true || gpuMoeOptIn === true;
@@ -811,16 +826,20 @@ export function selectOptimalModelPairFromCatalog(
       // When user explicitly opted into native MoE and passed hardware floors, prefer eligible MoE + compact embedder over dense.
       const moeOptInBonus = (optInAllowed && chat.optInOnly && chat.architecture === 'moe') ? 24 : 0;
       const score = chat.qualityScore * 3 + embed.qualityScore + moeOptInBonus;
+      const estTotalVramMb = chat.estVramMb + embed.estVramMb;
       if (
         !bestPair ||
         score > bestPair.score ||
-        (score === bestPair.score && totalRequired < bestPair.estTotalVramMb)
+        (score === bestPair.score && (
+          totalRequired < bestPair.totalRequiredMb ||
+          (totalRequired === bestPair.totalRequiredMb && estTotalVramMb < bestPair.estTotalVramMb)
+        ))
       ) {
         bestPair = {
           chat,
           embed,
           score,
-          estTotalVramMb: chat.estVramMb + embed.estVramMb,
+          estTotalVramMb,
           totalRequiredMb: totalRequired,
         };
       }
@@ -1038,7 +1057,7 @@ export function scanLocalOllamaManifestsSync(rawOptions = {}) {
       continue;
     }
     for (const dirEnt of modelDirs) {
-      if (!dirEnt.isDirectory()) continue;
+      if (!dirEnt.isDirectory() || dirEnt.name.startsWith('.')) continue;
       const modelName = dirEnt.name;
       const tagsDir = join(libraryDir, modelName);
       let tagFiles = [];
@@ -1048,26 +1067,37 @@ export function scanLocalOllamaManifestsSync(rawOptions = {}) {
         continue;
       }
       for (const tagEnt of tagFiles) {
-        if (!tagEnt.isFile()) continue;
+        if (!tagEnt.isFile() || tagEnt.name.startsWith('.')) continue;
         const fullTag = `${modelName}:${tagEnt.name}`;
         const norm = normalizeCatalogTag(fullTag);
         if (!norm || seen.has(norm) || !SAFE_OLLAMA_TAG_RE.test(fullTag)) continue;
-        seen.add(norm);
         let sizeBytes = 0;
+        let validManifest = false;
         try {
           const manifestPath = join(tagsDir, tagEnt.name);
           if (statSync(manifestPath).size <= 256 * 1024) {
             const parsed = JSON.parse(readFileSync(manifestPath, 'utf8'));
-            if (Array.isArray(parsed?.layers)) {
-              for (const layer of parsed.layers) {
-                const s = Number(layer?.size || 0);
-                if (Number.isFinite(s) && s > 0) sizeBytes += s;
+            const hasLayers = Array.isArray(parsed?.layers);
+            const hasConfig = Boolean(parsed?.config && typeof parsed.config === 'object' && !Array.isArray(parsed.config));
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && (hasLayers || hasConfig)) {
+              validManifest = true;
+              if (hasLayers) {
+                for (const layer of parsed.layers) {
+                  const s = Number(layer?.size || 0);
+                  if (Number.isFinite(s) && s > 0) sizeBytes += s;
+                }
+              }
+              if (hasConfig) {
+                const cfgSize = Number(parsed.config.size || 0);
+                if (Number.isFinite(cfgSize) && cfgSize > 0) sizeBytes += cfgSize;
               }
             }
-            const cfgSize = Number(parsed?.config?.size || 0);
-            if (Number.isFinite(cfgSize) && cfgSize > 0) sizeBytes += cfgSize;
           }
-        } catch {}
+        } catch {
+          continue;
+        }
+        if (!validManifest) continue;
+        seen.add(norm);
         found.push({
           name: fullTag,
           sizeBytes,
