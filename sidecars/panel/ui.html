@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-cvAwyFd9nzqSvKnOmu9t74vkjm6DgNzW1G9V0KN4MPI='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-/EBwyPBDF+0exrN1S37+Dz8kmbBF1aBjGEt+gHr7eYo='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='2' width='28' height='28' rx='5' fill='%230e1014' stroke='%232a2d35' stroke-width='1.8'/%3E%3Cpath d='M5.5 16h5M21.5 16h5' stroke='%239ca3af' stroke-width='1.8' stroke-linecap='round'/%3E%3Cpath d='M16 9l6.5 7-6.5 7-6.5-7z' fill='%23181215' stroke='%23f04848' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 12.8l2.8 3.2-2.8 3.2-2.8-3.2z' fill='%23f04848'/%3E%3Ccircle cx='16' cy='16' r='1.1' fill='%23f3f4f6'/%3E%3C/svg%3E" />
@@ -1686,7 +1686,7 @@
 
     .progress-fill,
     .compaction-bar {
-      background: var(--accent-primary) !important;
+      background: var(--accent-primary);
       height: 100%;
       width: 100% !important;
       transform-origin: left center;
@@ -1696,11 +1696,11 @@
     }
 
     .compaction-bar.is-warn {
-      background: var(--status-warn) !important;
+      background: var(--status-warn);
     }
 
     .compaction-bar.is-crit {
-      background: var(--status-err) !important;
+      background: var(--status-err);
     }
 
     /* Mode Selector Cards */
@@ -1865,8 +1865,8 @@
     .win-btn {
       position: relative;
       z-index: 1;
-      background: transparent !important;
-      color: var(--text-sub) !important;
+      background: transparent;
+      color: var(--text-sub);
       border: 1px solid transparent;
       border-radius: var(--r-sm);
       padding: 3px 8px;
@@ -1884,23 +1884,23 @@
 
     /* Standalone buttons outside win-btn-group */
     button.win-btn:not(.win-btn-group > button.win-btn) {
-      background: var(--glass-card) !important;
+      background: var(--glass-card);
       border-color: var(--border-subtle);
-      color: var(--text-main) !important;
+      color: var(--text-main);
       border-radius: var(--r-sm);
       box-shadow: none;
     }
 
     .win-btn:hover:not(:disabled),
     button.win-btn:not(.win-btn-group > button.win-btn):hover:not(:disabled) {
-      background: var(--glass-card-active) !important;
-      border-color: rgba(var(--err-rgb), 0.45) !important;
-      color: var(--text-main) !important;
+      background: var(--glass-card-active);
+      border-color: rgba(var(--err-rgb), 0.45);
+      color: var(--text-main);
     }
 
     .win-btn-group.has-sliding-pill > button.win-btn:hover:not(:disabled):not(.active):not(.is-active):not([aria-pressed="true"]) {
-      background: rgba(255, 255, 255, 0.05) !important;
-      border-color: transparent !important;
+      background: rgba(255, 255, 255, 0.05);
+      border-color: transparent;
     }
 
     button.win-btn:hover:not(:disabled):not(.composer-send-btn):not(.composer-local-btn) svg {
@@ -5019,7 +5019,7 @@
     .ag-bgtasks-see-all-btn:hover {
       background: rgba(var(--err-rgb), 0.22);
       border-color: rgba(var(--err-rgb), 0.56);
-      color: var(--c-white);
+      color: var(--text-main);
     }
 
     @media (max-width: 390px) {
@@ -7416,7 +7416,7 @@
 
     .pg-btn-half {
       flex: 1;
-      font-size: 10.5px !important;
+      font-size: 10.5px;
       padding: 5px 6px !important;
       justify-content: center;
     }
@@ -11457,94 +11457,6 @@
       border-color: rgba(var(--err-rgb), 0.65) !important;
     }
 
-    @media (max-width: 420px) {
-      .full-workspace-shell {
-        flex-direction: column;
-        gap: 8px;
-      }
-      .full-left-rail {
-        width: 100%;
-        position: static;
-        top: auto;
-        max-height: none;
-        flex-direction: column;
-        align-items: stretch;
-        gap: 4px;
-        padding: 4px;
-        overflow: visible;
-      }
-      .full-rail-nav {
-        flex-direction: row;
-        gap: 3px;
-        overflow-x: auto;
-        overflow-y: hidden;
-        scrollbar-width: none;
-      }
-      .full-rail-nav::-webkit-scrollbar {
-        display: none;
-      }
-      .full-rail-group {
-        flex-direction: row;
-        flex-wrap: nowrap;
-        gap: 3px;
-        flex-shrink: 0;
-      }
-      .full-rail-divider {
-        width: auto;
-        height: 1px;
-        margin: 0 2px;
-      }
-      .full-rail-btn {
-        flex-direction: row;
-        flex-shrink: 0;
-        width: auto;
-        padding: 4px 7px;
-        gap: 4px;
-        font-size: 10px;
-        white-space: nowrap;
-      }
-      .full-rail-btn svg {
-        flex-shrink: 0;
-      }
-      .full-rail-btn .full-tab-alert-dot {
-        position: static;
-      }
-      .full-left-rail .unified-preset-bar {
-        padding: 0;
-        gap: 3px;
-      }
-      .full-left-rail .unified-preset-top,
-      .full-left-rail .unified-preset-actions {
-        flex-direction: row;
-        align-items: center;
-        gap: 4px;
-        width: 100%;
-      }
-      .full-left-rail .unified-preset-group {
-        flex-direction: row;
-        flex-wrap: nowrap;
-        align-items: center;
-        flex: 1 1 auto;
-        width: 100%;
-        gap: 3px;
-      }
-      .full-left-rail .unified-preset-title {
-        display: none;
-      }
-      .full-left-rail .unified-preset-group > .win-btn {
-        flex: 1 1 0;
-        width: auto;
-        flex-direction: row;
-        justify-content: center;
-        gap: 4px;
-        padding: 3px 6px;
-        font-size: 9.5px;
-      }
-      .lg-header.lg-sticky-hud {
-        margin: -2px 0 8px;
-      }
-    }
-
     @media (prefers-reduced-motion: reduce) {
       .seg-active-pill,
       .rail-active-pill,
@@ -12718,7 +12630,7 @@
 
     body:not([data-panel-theme="swiss_mono_light"]) .win-btn:hover:not(:disabled),
     body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):hover:not(:disabled) {
-      border-color: var(--border-strong) !important;
+      border-color: var(--border-strong);
     }
 
     body:not([data-panel-theme="swiss_mono_light"]) .win-btn.active,
@@ -12851,8 +12763,7 @@
       background: var(--status-warn);
     }
 
-    body:not([data-panel-theme="swiss_mono_light"]) .compaction-bar.is-danger,
-    body:not([data-panel-theme="swiss_mono_light"]) .compaction-bar.danger {
+    body:not([data-panel-theme="swiss_mono_light"]) .compaction-bar.is-crit {
       background: var(--status-err);
     }
 
@@ -14557,7 +14468,7 @@
       gap: 10px;
     }
 
-    #smartComposerCard .composer-kbd-hint {
+    body:not([data-panel-theme="swiss_mono_light"]) #smartComposerCard .composer-kbd-hint {
       color: var(--text-main);
       border-color: var(--border-strong);
       background: rgba(255, 255, 255, 0.06);
@@ -14806,8 +14717,10 @@
       --c-amber-cream: #78350f;
       --c-amber-warm: #92400e;
       --c-amber-terra: #9a3412;
+      --c-amber-ink: #ffffff;
       --c-gold: #a16207;
       --c-gold-soft: #854d0e;
+      --c-gold-ink: #ffffff;
       --c-orange: #c2410c;
       --c-emerald: #047857;
       --c-emerald-deep: #065f46;
@@ -14864,6 +14777,10 @@
       color: var(--text-main);
     }
 
+    body[data-panel-theme="swiss_mono_light"] button.win-btn:not(.win-btn-group > button.win-btn):hover:not(:disabled) {
+      border-color: var(--border-strong);
+    }
+
     body[data-panel-theme="swiss_mono_light"] .theme-header-btn[aria-pressed="true"] {
       background: var(--ui-active-bg);
       border-color: var(--ui-active-border);
@@ -14879,6 +14796,19 @@
     body[data-panel-theme="swiss_mono_light"] .win-btn-group {
       background: var(--glass-inset);
       border-color: var(--border-subtle);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .win-btn-group > .win-btn {
+      background: transparent;
+      border-color: transparent;
+      color: var(--text-sub);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .win-btn-group > button.win-btn:hover:not(:disabled):not(.active):not(.is-active):not([aria-pressed="true"]),
+    body[data-panel-theme="swiss_mono_light"] .win-btn-group.has-sliding-pill > button.win-btn:hover:not(:disabled):not(.active):not(.is-active):not([aria-pressed="true"]) {
+      background: rgba(var(--border-rgb), 0.05);
+      border-color: transparent;
+      color: var(--text-main);
     }
 
     body[data-panel-theme="swiss_mono_light"] .seg-active-pill,
@@ -14907,7 +14837,8 @@
       color: var(--ui-active-ink) !important;
     }
 
-    body[data-panel-theme="swiss_mono_light"] .composer-kbd-hint {
+    body[data-panel-theme="swiss_mono_light"] .composer-kbd-hint,
+    body[data-panel-theme="swiss_mono_light"] #smartComposerCard .composer-kbd-hint {
       background: var(--glass-card);
       color: var(--ui-active-bg);
       border-color: rgba(var(--border-rgb), 0.22);
@@ -15299,6 +15230,97 @@
 
     body[data-panel-theme="swiss_mono_light"] #unifiedPresetGroup button.win-btn.active svg {
       color: var(--status-ok) !important;
+    }
+
+    /* Narrow sidebar responsive rail & preset-bar layout (placed after theme polish rules) */
+    @media (max-width: 420px) {
+      .full-workspace-shell {
+        flex-direction: column;
+        gap: 8px;
+      }
+      .full-left-rail {
+        width: 100%;
+        position: static;
+        top: auto;
+        max-height: none;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 4px;
+        padding: 4px;
+        overflow: visible;
+      }
+      .full-rail-nav {
+        flex-direction: row;
+        gap: 3px;
+        overflow-x: auto;
+        overflow-y: hidden;
+        scrollbar-width: none;
+      }
+      .full-rail-nav::-webkit-scrollbar {
+        display: none;
+      }
+      .full-rail-group {
+        flex-direction: row;
+        flex-wrap: nowrap;
+        gap: 3px;
+        flex-shrink: 0;
+      }
+      .full-rail-divider,
+      .full-left-rail .full-rail-divider {
+        width: auto;
+        height: 1px;
+        margin: 0 2px;
+      }
+      .full-rail-btn {
+        flex-direction: row;
+        flex-shrink: 0;
+        width: auto;
+        padding: 4px 7px;
+        gap: 4px;
+        font-size: 10px;
+        white-space: nowrap;
+      }
+      .full-rail-btn svg {
+        flex-shrink: 0;
+      }
+      .full-rail-btn .full-tab-alert-dot {
+        position: static;
+      }
+      .full-left-rail .unified-preset-bar {
+        padding: 0;
+        gap: 3px;
+      }
+      .full-left-rail .unified-preset-top,
+      .full-left-rail .unified-preset-actions {
+        flex-direction: row;
+        align-items: center;
+        gap: 4px;
+        width: 100%;
+      }
+      .full-left-rail .unified-preset-group {
+        flex-direction: row;
+        flex-wrap: nowrap;
+        align-items: center;
+        flex: 1 1 auto;
+        width: 100%;
+        gap: 3px;
+      }
+      .full-left-rail .unified-preset-title {
+        display: none;
+      }
+      .full-left-rail .unified-preset-group > .win-btn,
+      body .full-left-rail #unifiedPresetGroup.unified-preset-group > .win-btn {
+        flex: 1 1 0;
+        width: auto;
+        flex-direction: row;
+        justify-content: center;
+        gap: 4px;
+        padding: 3px 6px;
+        font-size: 9.5px;
+      }
+      .lg-header.lg-sticky-hud {
+        margin: -2px 0 8px;
+      }
     }
 
     /* Composer CTA, voice toggle, danger buttons & status-badge vs button distinction */
@@ -16154,7 +16176,8 @@
         padding: 9px 2px;
       }
 
-      .bmx-cells {
+      .bmx-cells,
+      .editorial-section .editorial-matrix-wrap .bmx-cells {
         justify-content: flex-start;
       }
 
@@ -16640,7 +16663,7 @@
 
     .pg-overlay .pg-insp-util-row .pg-btn-half {
       padding: 4px 5px !important;
-      font-size: 10px !important;
+      font-size: calc(10px * var(--panel-ui-scale, 1));
       white-space: nowrap;
     }
 
@@ -55449,14 +55472,12 @@
           colors: {
             bgCanvas: '#e5ecf4',
             shellBg: '#f3f7fb',
-            cardBg: '#ffffff',
             textMain: '#0f172a',
             textSub: '#475569',
             borderColor: '#cbd5e1',
             accent: '#2563eb',
             activeBg: '#1d4ed8',
             statusOk: '#059669',
-            statusInfo: '#0284c7',
           },
         },
         {
@@ -55502,7 +55523,6 @@
           colors: {
             bgCanvas: '#eae6f4',
             shellBg: '#f5f2fb',
-            cardBg: '#ffffff',
             textMain: '#171126',
             textSub: '#4c4363',
             borderColor: '#cfc8e2',
@@ -55524,7 +55544,6 @@
             textSub: '#454a54',
             borderColor: '#b9bec8',
             accent: '#18181b',
-            activeBg: '#18181b',
             statusOk: '#047857',
           },
         },
@@ -55606,13 +55625,18 @@
       for (const mode of ['dark', 'light']) {
         const bucket = raw[mode];
         if (!bucket || typeof bucket !== 'object' || Array.isArray(bucket)) continue;
+        const defaults = PANEL_DEFAULT_PALETTES[mode] || {};
         const clean = {};
         let count = 0;
         for (let i = 0; i < PANEL_COLOR_KEYS.length; i++) {
           const k = PANEL_COLOR_KEYS[i];
           const val = typeof bucket[k] === 'string' ? bucket[k].trim() : '';
           if (PANEL_HEX6_RE.test(val)) {
-            clean[k] = val.toLowerCase();
+            const lower = val.toLowerCase();
+            if (typeof defaults[k] === 'string' && lower === defaults[k].toLowerCase()) {
+              continue;
+            }
+            clean[k] = lower;
             count += 1;
           }
         }
@@ -56141,13 +56165,23 @@
 
     function applyPanelColorPreset(presetId) {
       const mode = getActiveColorThemeMode(_activePanelTheme);
+      const defaults = PANEL_DEFAULT_PALETTES[mode] || {};
       const presets = PANEL_COLOR_PRESETS[mode] || [];
       const found = presets.find(function (p) { return p.id === presetId; });
       if (!found) return;
       const next = sanitizeClientCustomColors(_activeCustomColors);
       const pColors = found.colors || {};
-      if (Object.keys(pColors).length > 0) {
-        next[mode] = Object.assign({}, pColors);
+      const bucket = {};
+      const keys = Object.keys(pColors);
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        const val = typeof pColors[k] === 'string' ? pColors[k].trim().toLowerCase() : '';
+        if (!PANEL_HEX6_RE.test(val)) continue;
+        if (typeof defaults[k] === 'string' && val === defaults[k].toLowerCase()) continue;
+        bucket[k] = val;
+      }
+      if (Object.keys(bucket).length > 0) {
+        next[mode] = bucket;
       } else {
         delete next[mode];
       }
@@ -56183,13 +56217,25 @@
       const next = sanitizeClientCustomColors(_activeCustomColors);
       const bucket = Object.assign({}, next[mode] || {});
       const effCard = bucket.cardBg || defaults.cardBg;
-      const bestInk = panelColorPickReadableInk(effCard);
+      const bestInk = panelColorPickReadableInk(effCard).toLowerCase();
       const bestSub = bestInk === '#ffffff' ? '#cbd5e1' : '#3f3f46';
-      bucket.textMain = bestInk;
-      if (panelColorContrastRatio(bucket.textSub || defaults.textSub, effCard) < 3.5) {
-        bucket.textSub = bestSub;
+      if (bestInk === defaults.textMain.toLowerCase()) {
+        delete bucket.textMain;
+      } else {
+        bucket.textMain = bestInk;
       }
-      next[mode] = bucket;
+      if (panelColorContrastRatio(bucket.textSub || defaults.textSub, effCard) < 3.5) {
+        if (bestSub === defaults.textSub.toLowerCase()) {
+          delete bucket.textSub;
+        } else {
+          bucket.textSub = bestSub;
+        }
+      }
+      if (Object.keys(bucket).length > 0) {
+        next[mode] = bucket;
+      } else {
+        delete next[mode];
+      }
       persistPanelCustomColors(next, {
         immediate: true,
         statusMsg: L('Контраст текста выровнен по WCAG ✓', 'Text contrast fixed to WCAG ✓'),
@@ -56276,6 +56322,11 @@
             el.value = raw.toLowerCase();
             setSinglePanelColor(hKey, raw, true);
           } else {
+            const mode = getActiveColorThemeMode(_activePanelTheme);
+            const defaults = PANEL_DEFAULT_PALETTES[mode] || PANEL_DEFAULT_PALETTES.dark;
+            const activeBucket = _activeCustomColors && _activeCustomColors[mode];
+            const effHex = (activeBucket && activeBucket[hKey]) || defaults[hKey];
+            if (effHex) el.value = effHex;
             syncColorPaletteUi(_activeCustomColors, _activePanelTheme);
           }
         }

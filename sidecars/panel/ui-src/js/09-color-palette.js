@@ -157,14 +157,12 @@
           colors: {
             bgCanvas: '#e5ecf4',
             shellBg: '#f3f7fb',
-            cardBg: '#ffffff',
             textMain: '#0f172a',
             textSub: '#475569',
             borderColor: '#cbd5e1',
             accent: '#2563eb',
             activeBg: '#1d4ed8',
             statusOk: '#059669',
-            statusInfo: '#0284c7',
           },
         },
         {
@@ -210,7 +208,6 @@
           colors: {
             bgCanvas: '#eae6f4',
             shellBg: '#f5f2fb',
-            cardBg: '#ffffff',
             textMain: '#171126',
             textSub: '#4c4363',
             borderColor: '#cfc8e2',
@@ -232,7 +229,6 @@
             textSub: '#454a54',
             borderColor: '#b9bec8',
             accent: '#18181b',
-            activeBg: '#18181b',
             statusOk: '#047857',
           },
         },
@@ -314,13 +310,18 @@
       for (const mode of ['dark', 'light']) {
         const bucket = raw[mode];
         if (!bucket || typeof bucket !== 'object' || Array.isArray(bucket)) continue;
+        const defaults = PANEL_DEFAULT_PALETTES[mode] || {};
         const clean = {};
         let count = 0;
         for (let i = 0; i < PANEL_COLOR_KEYS.length; i++) {
           const k = PANEL_COLOR_KEYS[i];
           const val = typeof bucket[k] === 'string' ? bucket[k].trim() : '';
           if (PANEL_HEX6_RE.test(val)) {
-            clean[k] = val.toLowerCase();
+            const lower = val.toLowerCase();
+            if (typeof defaults[k] === 'string' && lower === defaults[k].toLowerCase()) {
+              continue;
+            }
+            clean[k] = lower;
             count += 1;
           }
         }
@@ -849,13 +850,23 @@
 
     function applyPanelColorPreset(presetId) {
       const mode = getActiveColorThemeMode(_activePanelTheme);
+      const defaults = PANEL_DEFAULT_PALETTES[mode] || {};
       const presets = PANEL_COLOR_PRESETS[mode] || [];
       const found = presets.find(function (p) { return p.id === presetId; });
       if (!found) return;
       const next = sanitizeClientCustomColors(_activeCustomColors);
       const pColors = found.colors || {};
-      if (Object.keys(pColors).length > 0) {
-        next[mode] = Object.assign({}, pColors);
+      const bucket = {};
+      const keys = Object.keys(pColors);
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        const val = typeof pColors[k] === 'string' ? pColors[k].trim().toLowerCase() : '';
+        if (!PANEL_HEX6_RE.test(val)) continue;
+        if (typeof defaults[k] === 'string' && val === defaults[k].toLowerCase()) continue;
+        bucket[k] = val;
+      }
+      if (Object.keys(bucket).length > 0) {
+        next[mode] = bucket;
       } else {
         delete next[mode];
       }
@@ -891,13 +902,25 @@
       const next = sanitizeClientCustomColors(_activeCustomColors);
       const bucket = Object.assign({}, next[mode] || {});
       const effCard = bucket.cardBg || defaults.cardBg;
-      const bestInk = panelColorPickReadableInk(effCard);
+      const bestInk = panelColorPickReadableInk(effCard).toLowerCase();
       const bestSub = bestInk === '#ffffff' ? '#cbd5e1' : '#3f3f46';
-      bucket.textMain = bestInk;
-      if (panelColorContrastRatio(bucket.textSub || defaults.textSub, effCard) < 3.5) {
-        bucket.textSub = bestSub;
+      if (bestInk === defaults.textMain.toLowerCase()) {
+        delete bucket.textMain;
+      } else {
+        bucket.textMain = bestInk;
       }
-      next[mode] = bucket;
+      if (panelColorContrastRatio(bucket.textSub || defaults.textSub, effCard) < 3.5) {
+        if (bestSub === defaults.textSub.toLowerCase()) {
+          delete bucket.textSub;
+        } else {
+          bucket.textSub = bestSub;
+        }
+      }
+      if (Object.keys(bucket).length > 0) {
+        next[mode] = bucket;
+      } else {
+        delete next[mode];
+      }
       persistPanelCustomColors(next, {
         immediate: true,
         statusMsg: L('Контраст текста выровнен по WCAG ✓', 'Text contrast fixed to WCAG ✓'),
@@ -984,6 +1007,11 @@
             el.value = raw.toLowerCase();
             setSinglePanelColor(hKey, raw, true);
           } else {
+            const mode = getActiveColorThemeMode(_activePanelTheme);
+            const defaults = PANEL_DEFAULT_PALETTES[mode] || PANEL_DEFAULT_PALETTES.dark;
+            const activeBucket = _activeCustomColors && _activeCustomColors[mode];
+            const effHex = (activeBucket && activeBucket[hKey]) || defaults[hKey];
+            if (effHex) el.value = effHex;
             syncColorPaletteUi(_activeCustomColors, _activePanelTheme);
           }
         }

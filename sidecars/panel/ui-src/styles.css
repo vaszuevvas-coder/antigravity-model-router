@@ -1675,7 +1675,7 @@
 
     .progress-fill,
     .compaction-bar {
-      background: var(--accent-primary) !important;
+      background: var(--accent-primary);
       height: 100%;
       width: 100% !important;
       transform-origin: left center;
@@ -1685,11 +1685,11 @@
     }
 
     .compaction-bar.is-warn {
-      background: var(--status-warn) !important;
+      background: var(--status-warn);
     }
 
     .compaction-bar.is-crit {
-      background: var(--status-err) !important;
+      background: var(--status-err);
     }
 
     /* Mode Selector Cards */
@@ -1854,8 +1854,8 @@
     .win-btn {
       position: relative;
       z-index: 1;
-      background: transparent !important;
-      color: var(--text-sub) !important;
+      background: transparent;
+      color: var(--text-sub);
       border: 1px solid transparent;
       border-radius: var(--r-sm);
       padding: 3px 8px;
@@ -1873,23 +1873,23 @@
 
     /* Standalone buttons outside win-btn-group */
     button.win-btn:not(.win-btn-group > button.win-btn) {
-      background: var(--glass-card) !important;
+      background: var(--glass-card);
       border-color: var(--border-subtle);
-      color: var(--text-main) !important;
+      color: var(--text-main);
       border-radius: var(--r-sm);
       box-shadow: none;
     }
 
     .win-btn:hover:not(:disabled),
     button.win-btn:not(.win-btn-group > button.win-btn):hover:not(:disabled) {
-      background: var(--glass-card-active) !important;
-      border-color: rgba(var(--err-rgb), 0.45) !important;
-      color: var(--text-main) !important;
+      background: var(--glass-card-active);
+      border-color: rgba(var(--err-rgb), 0.45);
+      color: var(--text-main);
     }
 
     .win-btn-group.has-sliding-pill > button.win-btn:hover:not(:disabled):not(.active):not(.is-active):not([aria-pressed="true"]) {
-      background: rgba(255, 255, 255, 0.05) !important;
-      border-color: transparent !important;
+      background: rgba(255, 255, 255, 0.05);
+      border-color: transparent;
     }
 
     button.win-btn:hover:not(:disabled):not(.composer-send-btn):not(.composer-local-btn) svg {
@@ -5008,7 +5008,7 @@
     .ag-bgtasks-see-all-btn:hover {
       background: rgba(var(--err-rgb), 0.22);
       border-color: rgba(var(--err-rgb), 0.56);
-      color: var(--c-white);
+      color: var(--text-main);
     }
 
     @media (max-width: 390px) {
@@ -7405,7 +7405,7 @@
 
     .pg-btn-half {
       flex: 1;
-      font-size: 10.5px !important;
+      font-size: 10.5px;
       padding: 5px 6px !important;
       justify-content: center;
     }
@@ -11446,94 +11446,6 @@
       border-color: rgba(var(--err-rgb), 0.65) !important;
     }
 
-    @media (max-width: 420px) {
-      .full-workspace-shell {
-        flex-direction: column;
-        gap: 8px;
-      }
-      .full-left-rail {
-        width: 100%;
-        position: static;
-        top: auto;
-        max-height: none;
-        flex-direction: column;
-        align-items: stretch;
-        gap: 4px;
-        padding: 4px;
-        overflow: visible;
-      }
-      .full-rail-nav {
-        flex-direction: row;
-        gap: 3px;
-        overflow-x: auto;
-        overflow-y: hidden;
-        scrollbar-width: none;
-      }
-      .full-rail-nav::-webkit-scrollbar {
-        display: none;
-      }
-      .full-rail-group {
-        flex-direction: row;
-        flex-wrap: nowrap;
-        gap: 3px;
-        flex-shrink: 0;
-      }
-      .full-rail-divider {
-        width: auto;
-        height: 1px;
-        margin: 0 2px;
-      }
-      .full-rail-btn {
-        flex-direction: row;
-        flex-shrink: 0;
-        width: auto;
-        padding: 4px 7px;
-        gap: 4px;
-        font-size: 10px;
-        white-space: nowrap;
-      }
-      .full-rail-btn svg {
-        flex-shrink: 0;
-      }
-      .full-rail-btn .full-tab-alert-dot {
-        position: static;
-      }
-      .full-left-rail .unified-preset-bar {
-        padding: 0;
-        gap: 3px;
-      }
-      .full-left-rail .unified-preset-top,
-      .full-left-rail .unified-preset-actions {
-        flex-direction: row;
-        align-items: center;
-        gap: 4px;
-        width: 100%;
-      }
-      .full-left-rail .unified-preset-group {
-        flex-direction: row;
-        flex-wrap: nowrap;
-        align-items: center;
-        flex: 1 1 auto;
-        width: 100%;
-        gap: 3px;
-      }
-      .full-left-rail .unified-preset-title {
-        display: none;
-      }
-      .full-left-rail .unified-preset-group > .win-btn {
-        flex: 1 1 0;
-        width: auto;
-        flex-direction: row;
-        justify-content: center;
-        gap: 4px;
-        padding: 3px 6px;
-        font-size: 9.5px;
-      }
-      .lg-header.lg-sticky-hud {
-        margin: -2px 0 8px;
-      }
-    }
-
     @media (prefers-reduced-motion: reduce) {
       .seg-active-pill,
       .rail-active-pill,
@@ -12707,7 +12619,7 @@
 
     body:not([data-panel-theme="swiss_mono_light"]) .win-btn:hover:not(:disabled),
     body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):hover:not(:disabled) {
-      border-color: var(--border-strong) !important;
+      border-color: var(--border-strong);
     }
 
     body:not([data-panel-theme="swiss_mono_light"]) .win-btn.active,
@@ -12840,8 +12752,7 @@
       background: var(--status-warn);
     }
 
-    body:not([data-panel-theme="swiss_mono_light"]) .compaction-bar.is-danger,
-    body:not([data-panel-theme="swiss_mono_light"]) .compaction-bar.danger {
+    body:not([data-panel-theme="swiss_mono_light"]) .compaction-bar.is-crit {
       background: var(--status-err);
     }
 
@@ -14546,7 +14457,7 @@
       gap: 10px;
     }
 
-    #smartComposerCard .composer-kbd-hint {
+    body:not([data-panel-theme="swiss_mono_light"]) #smartComposerCard .composer-kbd-hint {
       color: var(--text-main);
       border-color: var(--border-strong);
       background: rgba(255, 255, 255, 0.06);
@@ -14795,8 +14706,10 @@
       --c-amber-cream: #78350f;
       --c-amber-warm: #92400e;
       --c-amber-terra: #9a3412;
+      --c-amber-ink: #ffffff;
       --c-gold: #a16207;
       --c-gold-soft: #854d0e;
+      --c-gold-ink: #ffffff;
       --c-orange: #c2410c;
       --c-emerald: #047857;
       --c-emerald-deep: #065f46;
@@ -14853,6 +14766,10 @@
       color: var(--text-main);
     }
 
+    body[data-panel-theme="swiss_mono_light"] button.win-btn:not(.win-btn-group > button.win-btn):hover:not(:disabled) {
+      border-color: var(--border-strong);
+    }
+
     body[data-panel-theme="swiss_mono_light"] .theme-header-btn[aria-pressed="true"] {
       background: var(--ui-active-bg);
       border-color: var(--ui-active-border);
@@ -14868,6 +14785,19 @@
     body[data-panel-theme="swiss_mono_light"] .win-btn-group {
       background: var(--glass-inset);
       border-color: var(--border-subtle);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .win-btn-group > .win-btn {
+      background: transparent;
+      border-color: transparent;
+      color: var(--text-sub);
+    }
+
+    body[data-panel-theme="swiss_mono_light"] .win-btn-group > button.win-btn:hover:not(:disabled):not(.active):not(.is-active):not([aria-pressed="true"]),
+    body[data-panel-theme="swiss_mono_light"] .win-btn-group.has-sliding-pill > button.win-btn:hover:not(:disabled):not(.active):not(.is-active):not([aria-pressed="true"]) {
+      background: rgba(var(--border-rgb), 0.05);
+      border-color: transparent;
+      color: var(--text-main);
     }
 
     body[data-panel-theme="swiss_mono_light"] .seg-active-pill,
@@ -14896,7 +14826,8 @@
       color: var(--ui-active-ink) !important;
     }
 
-    body[data-panel-theme="swiss_mono_light"] .composer-kbd-hint {
+    body[data-panel-theme="swiss_mono_light"] .composer-kbd-hint,
+    body[data-panel-theme="swiss_mono_light"] #smartComposerCard .composer-kbd-hint {
       background: var(--glass-card);
       color: var(--ui-active-bg);
       border-color: rgba(var(--border-rgb), 0.22);
@@ -15288,6 +15219,97 @@
 
     body[data-panel-theme="swiss_mono_light"] #unifiedPresetGroup button.win-btn.active svg {
       color: var(--status-ok) !important;
+    }
+
+    /* Narrow sidebar responsive rail & preset-bar layout (placed after theme polish rules) */
+    @media (max-width: 420px) {
+      .full-workspace-shell {
+        flex-direction: column;
+        gap: 8px;
+      }
+      .full-left-rail {
+        width: 100%;
+        position: static;
+        top: auto;
+        max-height: none;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 4px;
+        padding: 4px;
+        overflow: visible;
+      }
+      .full-rail-nav {
+        flex-direction: row;
+        gap: 3px;
+        overflow-x: auto;
+        overflow-y: hidden;
+        scrollbar-width: none;
+      }
+      .full-rail-nav::-webkit-scrollbar {
+        display: none;
+      }
+      .full-rail-group {
+        flex-direction: row;
+        flex-wrap: nowrap;
+        gap: 3px;
+        flex-shrink: 0;
+      }
+      .full-rail-divider,
+      .full-left-rail .full-rail-divider {
+        width: auto;
+        height: 1px;
+        margin: 0 2px;
+      }
+      .full-rail-btn {
+        flex-direction: row;
+        flex-shrink: 0;
+        width: auto;
+        padding: 4px 7px;
+        gap: 4px;
+        font-size: 10px;
+        white-space: nowrap;
+      }
+      .full-rail-btn svg {
+        flex-shrink: 0;
+      }
+      .full-rail-btn .full-tab-alert-dot {
+        position: static;
+      }
+      .full-left-rail .unified-preset-bar {
+        padding: 0;
+        gap: 3px;
+      }
+      .full-left-rail .unified-preset-top,
+      .full-left-rail .unified-preset-actions {
+        flex-direction: row;
+        align-items: center;
+        gap: 4px;
+        width: 100%;
+      }
+      .full-left-rail .unified-preset-group {
+        flex-direction: row;
+        flex-wrap: nowrap;
+        align-items: center;
+        flex: 1 1 auto;
+        width: 100%;
+        gap: 3px;
+      }
+      .full-left-rail .unified-preset-title {
+        display: none;
+      }
+      .full-left-rail .unified-preset-group > .win-btn,
+      body .full-left-rail #unifiedPresetGroup.unified-preset-group > .win-btn {
+        flex: 1 1 0;
+        width: auto;
+        flex-direction: row;
+        justify-content: center;
+        gap: 4px;
+        padding: 3px 6px;
+        font-size: 9.5px;
+      }
+      .lg-header.lg-sticky-hud {
+        margin: -2px 0 8px;
+      }
     }
 
     /* Composer CTA, voice toggle, danger buttons & status-badge vs button distinction */
@@ -16143,7 +16165,8 @@
         padding: 9px 2px;
       }
 
-      .bmx-cells {
+      .bmx-cells,
+      .editorial-section .editorial-matrix-wrap .bmx-cells {
         justify-content: flex-start;
       }
 
@@ -16629,7 +16652,7 @@
 
     .pg-overlay .pg-insp-util-row .pg-btn-half {
       padding: 4px 5px !important;
-      font-size: 10px !important;
+      font-size: calc(10px * var(--panel-ui-scale, 1));
       white-space: nowrap;
     }
 

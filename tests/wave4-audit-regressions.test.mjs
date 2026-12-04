@@ -96,7 +96,7 @@ test('Wave 4 P1-3: 09-color-palette.js guards against stale poll overwrite & pre
       querySelectorAll: () => [],
       addEventListener: () => {},
     },
-    currentState: { panelTheme: 'glass_teal', panelCustomColors: { dark: { bgCanvas: '#0a0b0d' } } },
+    currentState: { panelTheme: 'glass_teal', panelCustomColors: { dark: { bgCanvas: '#090d16' } } },
     _activePanelTheme: 'glass_teal',
     L: (ru) => ru,
     escapeHtml: (s) => String(s),
@@ -123,7 +123,7 @@ test('Wave 4 P1-3: 09-color-palette.js guards against stale poll overwrite & pre
   assert.equal(ctx.isPanelCustomColorsSavePending(), true, 'save pending flag must be true while POST is in-flight');
   assert.deepEqual(
     capturedStateAtUpdateEntry,
-    { dark: { bgCanvas: '#0a0b0d' } },
+    { dark: { bgCanvas: '#090d16' } },
     'currentState.panelCustomColors must remain unmutated at updateState entry so rollback snapshot is intact'
   );
   assert.equal(styleProps.get('--bg-canvas'), '#112233');
@@ -132,7 +132,7 @@ test('Wave 4 P1-3: 09-color-palette.js guards against stale poll overwrite & pre
   resolveUpdate(false);
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(ctx.isPanelCustomColorsSavePending(), false);
-  assert.equal(styleProps.get('--bg-canvas'), '#0a0b0d', 'failed save must revert DOM CSS var to previous state');
+  assert.equal(styleProps.get('--bg-canvas'), '#090d16', 'failed save must revert DOM CSS var to previous state');
 });
 
 test('Wave 4 P1-4: 00-i18n.js has zero duplicate keys inside UI_RU_TO_EN_TEXT and UI_RU_TO_EN_ATTR', () => {
