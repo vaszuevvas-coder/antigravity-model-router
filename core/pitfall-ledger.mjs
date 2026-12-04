@@ -85,6 +85,18 @@ function isUnsafeOrWhitespaceWorkspace(workspaceRoot = '', normalizedWs = '') {
   return typeof workspaceRoot === 'string' && workspaceRoot.length > 0 && !normalizedWs;
 }
 
+function isValidPitfallItem(item) {
+  return Boolean(item) && typeof item === 'object' && !Array.isArray(item);
+}
+
+function isPitfallNotExpired(item, nowMs = Date.now()) {
+  if (!isValidPitfallItem(item)) return false;
+  if (!item.createdAt) return true;
+  const ts = new Date(item.createdAt).getTime();
+  if (isNaN(ts)) return true;
+  return nowMs - ts <= PITFALL_TTL_MS;
+}
+
 /**
  * Загружает список правил из файла с авто-исцелением при повреждении.
  * @param {string} filePath
@@ -94,13 +106,8 @@ function loadFromFile(filePath, { selfHeal = true, throwOnIoError = false } = {}
   const raw = safeReadJsonSync(filePath, () => [], { selfHeal, throwOnIoError });
   if (Array.isArray(raw)) {
     const now = Date.now();
-    // Filter out expired entries on read without mutating disk under read callers
-    return raw.filter((item) => {
-      if (!item || !item.createdAt) return true;
-      const ts = new Date(item.createdAt).getTime();
-      if (isNaN(ts)) return true;
-      return now - ts <= PITFALL_TTL_MS;
-    });
+    // Filter out invalid non-object and expired entries on read without mutating disk under read callers
+    return raw.filter((item) => isPitfallNotExpired(item, now));
   }
   return [];
 }
@@ -210,30 +217,24 @@ export function recordPitfall(rawOpts = {}) {
     let list = Array.isArray(existing) ? existing : [];
     if (list.length === 0 && !isMirrorPrimary && !existsSync(primaryPath)) {
       const mirrorList = loadFromFile(getMirrorFile()).filter(
-        (item) => !normalizedWs || (Boolean(item.workspaceRoot) && item.workspaceRoot === normalizedWs)
+        (item) => isValidPitfallItem(item) && (!normalizedWs || (Boolean(item.workspaceRoot) && item.workspaceRoot === normalizedWs))
       );
       if (mirrorList.length > 0) list = mirrorList;
     }
 
     const curTime = Date.now();
-    const isNotExpired = (item) => {
-      if (!item || !item.createdAt) return true;
-      const ts = new Date(item.createdAt).getTime();
-      if (isNaN(ts)) return true;
-      return curTime - ts <= PITFALL_TTL_MS;
-    };
-    list = list.filter(isNotExpired);
+    list = list.filter((item) => isPitfallNotExpired(item, curTime));
 
     if (isMirrorPrimary) {
-      const sameWs = list.filter((item) => item && isSameWsItem(item) && item.normKey !== normKey);
-      const otherWs = list.filter((item) => item && !isSameWsItem(item));
+      const sameWs = list.filter((item) => isValidPitfallItem(item) && isSameWsItem(item) && item.normKey !== normKey);
+      const otherWs = list.filter((item) => isValidPitfallItem(item) && !isSameWsItem(item));
       sameWs.unshift(newEntry);
       const cappedSame = sameWs.slice(0, MAX_PITFALLS);
       return [...cappedSame, ...otherWs].slice(0, MAX_PITFALLS * 4);
     }
 
     // Дедупликация: удаляем старый дубликат при наличии
-    list = list.filter((item) => item && item.normKey !== normKey);
+    list = list.filter((item) => isValidPitfallItem(item) && item.normKey !== normKey);
     list.unshift(newEntry);
 
     // Ограничиваем не более MAX_PITFALLS (15) записей
@@ -248,8 +249,13 @@ export function recordPitfall(rawOpts = {}) {
     try {
       ensureCacheDir();
       updateJsonAtomicSync(getMirrorFile(), () => [], (mirrorExisting) => {
+        const mirrorNow = Date.now();
         const others = Array.isArray(mirrorExisting)
-          ? mirrorExisting.filter((item) => item && (!item.workspaceRoot || item.workspaceRoot !== normalizedWs))
+          ? mirrorExisting.filter(
+              (item) =>
+                isPitfallNotExpired(item, mirrorNow) &&
+                (!item.workspaceRoot || item.workspaceRoot !== normalizedWs)
+            )
           : [];
         // Re-read primaryPath under mirror lock; legitimately empty [] overrides stale updatedList
         let sourceList;
@@ -259,7 +265,7 @@ export function recordPitfall(rawOpts = {}) {
           sourceList = updatedList;
         }
         const sameWsList = sourceList
-          .filter((item) => item && (!normalizedWs || item.workspaceRoot === normalizedWs))
+          .filter((item) => isPitfallNotExpired(item, mirrorNow) && (!normalizedWs || item.workspaceRoot === normalizedWs))
           .slice(0, MAX_PITFALLS);
         return [...sameWsList, ...others].slice(0, MAX_PITFALLS * 4);
       });
@@ -293,10 +299,12 @@ export function listPitfalls(limit = 15, workspaceRoot = '') {
   let list = primaryExists ? loadFromFile(primaryPath) : [];
   if (!primaryExists && primaryPath !== getMirrorFile()) {
     list = loadFromFile(getMirrorFile()).filter(
-      (item) => !normalizedWs || (item.workspaceRoot && item.workspaceRoot === normalizedWs)
+      (item) => isValidPitfallItem(item) && (!normalizedWs || (item.workspaceRoot && item.workspaceRoot === normalizedWs))
     );
   } else if (normalizedWs) {
-    list = list.filter((item) => Boolean(item.workspaceRoot) && item.workspaceRoot === normalizedWs);
+    list = list.filter((item) => isValidPitfallItem(item) && Boolean(item.workspaceRoot) && item.workspaceRoot === normalizedWs);
+  } else {
+    list = list.filter(isValidPitfallItem);
   }
 
   const rawLimit = (limit === null || limit === undefined || limit === '') ? NaN : Number(limit);
@@ -328,7 +336,7 @@ export function clearPitfalls(workspaceRoot = '') {
       updateJsonAtomicSync(primaryPath, () => [], (existing) => {
         const list = Array.isArray(existing) ? existing : [];
         return normalizedWs
-          ? list.filter((item) => item && item.workspaceRoot !== normalizedWs)
+          ? list.filter((item) => isValidPitfallItem(item) && item.workspaceRoot !== normalizedWs)
           : [];
       });
     }
@@ -342,7 +350,7 @@ export function clearPitfalls(workspaceRoot = '') {
     updateJsonAtomicSync(getMirrorFile(), () => [], (existing) => {
       const list = Array.isArray(existing) ? existing : [];
       return normalizedWs
-        ? list.filter((item) => item && (!item.workspaceRoot || item.workspaceRoot !== normalizedWs))
+        ? list.filter((item) => isValidPitfallItem(item) && (!item.workspaceRoot || item.workspaceRoot !== normalizedWs))
         : [];
     });
   }
@@ -377,7 +385,7 @@ export function resolvePitfallsForFile(opts = {}) {
   }
   const isSameWs = (item) => (!normalizedWs ? !item?.workspaceRoot : item?.workspaceRoot === normalizedWs);
   const matchesResolved = (item) => {
-    if (!item || !typeSet.has(item.type)) return false;
+    if (!isValidPitfallItem(item) || !typeSet.has(item.type)) return false;
     if (isMirrorPrimary && !isSameWs(item)) return false;
     const itemBase = String(item.fileName || '').toLowerCase();
     const itemRule = String(item.rule || '').toLowerCase();

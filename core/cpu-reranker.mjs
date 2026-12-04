@@ -28,7 +28,31 @@ const RU_EN_CONCEPTS = [
   [/(?<![a-zа-яё0-9_])(?:таймер|таймаут|ретрай|повтор|отмен|фоллбэк)/i, ['timeout', 'retry', 'abort', 'signal', 'fallback']],
 ];
 
-const NON_TEST_QUERY_GUARD = /\b(?:test|spec|fuzz|audit|e2e|benchmark|ddmin|verify)\b|тест|аудит|бенчмарк/i;
+const NON_TEST_QUERY_GUARD = /\b(?:tests?|testing|specs?|fuzz(?:ing|er|ers)?|audits?|auditors?|e2e|benchmarks?|fixtures?|ddmin|verif(?:y|ying|ied|ication))\b|тест|аудит|бенчмарк/i;
+
+const SHORT_PROSE_STOPWORDS = new Set([
+  'in', 'to', 'on', 'of', 'or', 'is', 'at', 'by', 'as', 'an', 'it', 'be', 'am', 'we', 'he', 'me', 'us', 'my', 'so', 'no',
+]);
+
+function hasBoundedTerm(textLower, term) {
+  let idx = textLower.indexOf(term);
+  while (idx !== -1) {
+    const beforeOk = idx === 0 || !/[a-zа-яё0-9_]/i.test(textLower[idx - 1]);
+    const afterPos = idx + term.length;
+    const afterOk = afterPos >= textLower.length || !/[a-zа-яё0-9_]/i.test(textLower[afterPos]);
+    if (beforeOk && afterOk) return true;
+    idx = textLower.indexOf(term, idx + 1);
+  }
+  return false;
+}
+
+function matchesIdentifierOrPathTerm(textLower, subTokenSet, term) {
+  if (!term) return false;
+  if (term.length <= 3) {
+    return subTokenSet.has(term) || hasBoundedTerm(textLower, term);
+  }
+  return textLower.includes(term);
+}
 
 /**
  * Splits camelCase, PascalCase, snake_case, kebab-case, and paths into lowercase sub-tokens.
@@ -129,19 +153,24 @@ export function expandQueryBilingualStems(query = '') {
 
   // Exact identifier-like terms (>= 3 chars) from the raw query; prioritize code identifiers over plain prose words
   const uniqueRawIds = [];
-  const seenRawIds = new Set();
-  for (const tok of rawLower.match(/[a-zа-яё0-9_]{3,}/g) || []) {
-    if (!seenRawIds.has(tok)) {
-      seenRawIds.add(tok);
-      uniqueRawIds.push(tok);
+  const rawIdIndex = new Map();
+  for (const origTok of raw.match(/[a-zа-яё0-9_]{3,}/gi) || []) {
+    const tok = origTok.toLowerCase();
+    const isCamelOrPascal = /[a-z][A-Z]|[A-Z]{2,}[a-z]/.test(origTok);
+    const prevIdx = rawIdIndex.get(tok);
+    if (prevIdx === undefined) {
+      rawIdIndex.set(tok, uniqueRawIds.length);
+      uniqueRawIds.push({ tok, isCamelOrPascal });
+    } else if (isCamelOrPascal) {
+      uniqueRawIds[prevIdx].isCamelOrPascal = true;
     }
   }
   const hasCyrillic = /[а-яё]/.test(rawLower);
   const rawIdentifiers = uniqueRawIds.length <= 12
-    ? uniqueRawIds
+    ? uniqueRawIds.map((x) => x.tok)
     : uniqueRawIds
-        .map((tok, idx) => {
-          const isCodeLike = /_|\d/.test(tok) || (hasCyrillic && /^[a-z0-9_]+$/.test(tok));
+        .map(({ tok, isCamelOrPascal }, idx) => {
+          const isCodeLike = isCamelOrPascal || /_|\d/.test(tok) || (hasCyrillic && /^[a-z0-9_]+$/.test(tok));
           return { tok, idx, prio: (isCodeLike ? 100 : 0) + Math.min(24, tok.length) };
         })
         .sort((a, b) => b.prio - a.prio || a.idx - b.idx)
@@ -234,17 +263,7 @@ export function rerankCandidates(query = '', candidates = [], options = {}) {
         const gid = groupIds[ci] ?? ci;
         let matched = false;
         if (concept.length <= 3) {
-          let idx = lineLower.indexOf(concept);
-          while (idx !== -1) {
-            const beforeOk = idx === 0 || !/[a-zа-яё0-9_]/i.test(lineLower[idx - 1]);
-            const afterPos = idx + concept.length;
-            const afterOk = afterPos >= lineLower.length || !/[a-zа-яё0-9_]/i.test(lineLower[afterPos]);
-            if (beforeOk && afterOk) {
-              matched = true;
-              break;
-            }
-            idx = lineLower.indexOf(concept, idx + 1);
-          }
+          matched = hasBoundedTerm(lineLower, concept);
         } else {
           matched = lineLower.includes(concept);
         }
@@ -296,7 +315,10 @@ export function rerankCandidates(query = '', candidates = [], options = {}) {
     let astScore = 0;
     let exactIdMatched = false;
     for (const rawId of qInfo.rawIdentifiers) {
-      if (symLabels.includes(rawId) || pathLower.includes(rawId)) {
+      if (
+        matchesIdentifierOrPathTerm(symLabels, symSubTokens, rawId) ||
+        matchesIdentifierOrPathTerm(relLower, pathSubTokens, rawId)
+      ) {
         exactIdMatched = true;
         break;
       }
@@ -307,7 +329,9 @@ export function rerankCandidates(query = '', candidates = [], options = {}) {
     for (let ci = 0; ci < qInfo.allConcepts.length; ci++) {
       const sub = qInfo.allConcepts[ci];
       const gid = groupIds[ci] ?? ci;
-      if (symSubTokens.has(sub) || pathSubTokens.has(sub)) matchedAstGroups.add(gid);
+      if (!SHORT_PROSE_STOPWORDS.has(sub) && (symSubTokens.has(sub) || pathSubTokens.has(sub))) {
+        matchedAstGroups.add(gid);
+      }
     }
     const groupPoolCount = qInfo.uniqueConceptGroupCount || qInfo.allConcepts.length;
     if (groupPoolCount > 0 && matchedAstGroups.size > 0) {
@@ -320,7 +344,12 @@ export function rerankCandidates(query = '', candidates = [], options = {}) {
     for (let ci = 0; ci < coveragePool.length; ci++) {
       const sub = coveragePool[ci];
       const gid = groupIds[ci] ?? ci;
-      if (!matchedGroups.has(gid) && (pathLower.includes(sub) || symLabels.includes(sub))) {
+      if (
+        !matchedGroups.has(gid) &&
+        !SHORT_PROSE_STOPWORDS.has(sub) &&
+        (matchesIdentifierOrPathTerm(relLower, pathSubTokens, sub) ||
+          matchesIdentifierOrPathTerm(symLabels, symSubTokens, sub))
+      ) {
         matchedGroups.add(gid);
       }
     }
@@ -331,10 +360,16 @@ export function rerankCandidates(query = '', candidates = [], options = {}) {
 
     // 5. Export & Reverse-Deps Graph Authority (-0.04 .. +0.14)
     const exportedList = Array.isArray(c.exportedSymbols) ? c.exportedSymbols : [];
-    const exportedLower = exportedList.map((e) => String(e || '').toLowerCase());
-    const hasExportMatch = exportedLower.some((ex) =>
-      qInfo.rawIdentifiers.some((id) => ex.includes(id)) ||
-      qInfo.subTokens.some((sub) => ex.includes(sub))
+    const exportedEntries = exportedList.map((e) => {
+      const rawEx = String(e || '');
+      return {
+        lower: rawEx.toLowerCase(),
+        subTokens: new Set(splitIdentifierSubtokens(rawEx)),
+      };
+    });
+    const hasExportMatch = exportedEntries.some(({ lower, subTokens }) =>
+      qInfo.rawIdentifiers.some((id) => matchesIdentifierOrPathTerm(lower, subTokens, id)) ||
+      qInfo.subTokens.some((sub) => !SHORT_PROSE_STOPWORDS.has(sub) && matchesIdentifierOrPathTerm(lower, subTokens, sub))
     );
     const revCount = finiteNonNeg(c.reverseDepsCount);
     const graphBonus = (hasExportMatch ? 0.06 : 0) + Math.min(0.08, Math.log1p(revCount) * 0.025);

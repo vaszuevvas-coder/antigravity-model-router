@@ -147,7 +147,13 @@ export function computeOchiaiScores(
         ? (path.isAbsolute(rawFnFile) ? rawFnFile : path.resolve(workspaceRoot, rawFnFile))
         : rawFnFile;
       const relFile = workspaceRoot ? toPosixRelSafe(workspaceRoot, resolvedFnFile) : rawFnFile.replace(/\\/g, '/');
-      if (!relFile || relFile.startsWith('..') || relFile.includes('node_modules/')) continue;
+      if (
+        !relFile ||
+        relFile === '..' ||
+        relFile.startsWith('../') ||
+        (workspaceRoot && (path.isAbsolute(relFile) || /^[A-Za-z]:\//.test(relFile) || relFile.startsWith('/'))) ||
+        relFile.includes('node_modules/')
+      ) continue;
       if (excludeTestFiles && /(?:\.test\.|\.spec\.|(?:^|\/)(?:tests?|__tests__)\/)/i.test(relFile)) continue;
 
       const fnName = String(fn.functionName || '<anonymous>');
@@ -229,6 +235,7 @@ function parseV8CoverageDir(covDir, absRoot, lineLookupCache) {
   const coveredFunctions = [];
   if (!existsSync(covDir)) return coveredFunctions;
   const normRoot = normalizeWinPath(absRoot);
+  const normRootPrefix = normRoot.endsWith(path.sep) ? normRoot : `${normRoot}${path.sep}`;
 
   for (const name of readdirSync(covDir)) {
     if (!name.endsWith('.json')) continue;
@@ -246,7 +253,7 @@ function parseV8CoverageDir(covDir, absRoot, lineLookupCache) {
       } catch {
         continue;
       }
-      if (!normalizeWinPath(fsPath).startsWith(normRoot)) continue;
+      if (!normalizeWinPath(fsPath).startsWith(normRootPrefix)) continue;
 
       const offsets = buildOffsetToLineLookup(fsPath, lineLookupCache);
       const namedCount = (script.functions || []).filter((f) => f.functionName && f.functionName !== '').length;
@@ -642,10 +649,11 @@ export function healSearchBlockBitapAst(
       }
       cursor--;
     }
-    if (matchedAllLead) {
-      spliceStart = cursor + 1;
-      while (spliceStart < best.startOrigIdx && !contentLines[spliceStart].trim()) spliceStart++;
+    if (!matchedAllLead) {
+      return { healed: false, reason: 'comment_mismatch', similarity: Number(best.sim.toFixed(3)) };
     }
+    spliceStart = cursor + 1;
+    while (spliceStart < best.startOrigIdx && !contentLines[spliceStart].trim()) spliceStart++;
   }
   if (trailingCommentLines.length > 0) {
     let cursor = spliceEnd + 1;
@@ -664,10 +672,11 @@ export function healSearchBlockBitapAst(
       }
       cursor++;
     }
-    if (matchedAllTrail) {
-      spliceEnd = cursor - 1;
-      while (spliceEnd > best.endOrigIdx && !contentLines[spliceEnd].trim()) spliceEnd--;
+    if (!matchedAllTrail) {
+      return { healed: false, reason: 'comment_mismatch', similarity: Number(best.sim.toFixed(3)) };
     }
+    spliceEnd = cursor - 1;
+    while (spliceEnd > best.endOrigIdx && !contentLines[spliceEnd].trim()) spliceEnd--;
   }
 
   const removeCount = spliceEnd - spliceStart + 1;
@@ -931,12 +940,23 @@ export function skimAstBranchesWithBraceBalance(codeText = '', query = '', { max
 
   for (let i = headerEnd; i < tailStart; i++) {
     const line = lines[i];
+    const inLexicalBefore = scanState.inBlockComment || scanState.inTemplate || scanState.tplStack.length > 0;
+    const atTopLevelBefore = !inLexicalBefore && parenDepth === 0 && bracketDepth === 0 && depth === baseDepth;
     const clean = stripStringsAndCommentsStateful(line, scanState);
     const trimmedClean = clean.trim();
-    if (!cur.hasCode && trimmedClean) {
+    if (trimmedClean) {
       cur.hasCode = true;
-      if (/^(?:[A-Za-z_$][A-Za-z0-9_$]*\s*:\s*)?do\b/.test(trimmedClean)) {
-        cur.hasDoStart = true;
+      if (atTopLevelBefore) {
+        if (cur.hasDoStart && /^while\b/.test(trimmedClean)) {
+          cur.hasDoStart = false;
+        }
+        const doMatch = trimmedClean.match(/(?:^|;)\s*(?:else\s+)?(?:[A-Za-z_$][A-Za-z0-9_$]*\s*:\s*)?do\b/);
+        if (doMatch) {
+          const afterDo = trimmedClean.slice(doMatch.index + doMatch[0].length);
+          if (!/\bwhile\s*\(/.test(afterDo)) {
+            cur.hasDoStart = true;
+          }
+        }
       }
     }
     for (const ch of clean) {
@@ -1002,7 +1022,7 @@ export function skimAstBranchesWithBraceBalance(codeText = '', query = '', { max
     }
     const chainedClause =
       /^(?:else\b|catch\b|finally\b)/.test(nextTrim) ||
-      (cur.hasDoStart && /^while\b/.test(nextTrim)) ||
+      (cur.hasDoStart && (/^while\b/.test(nextTrim) || nextTrim.startsWith('{') || /\bdo$/.test(trimmedClean))) ||
       (trimmedClean.endsWith(')') && nextTrim.startsWith('{'));
     const isBalancedBoundary =
       !inLexicalBlock &&
@@ -1165,11 +1185,20 @@ export function extractDeterministicFactTable(steps = []) {
         }
       }
     }
-    const text = typeof step.content === 'string' ? step.content : '';
+    const text = typeof step.content === 'string' ? step.content.slice(0, 8192) : '';
     if (text) {
-      const syms = text.match(/\b(?:[a-z][a-zA-Z0-9]{2,}[A-Z][a-zA-Z0-9]{2,}|[A-Z][A-Z0-9_]{4,})\b/g) || [];
-      for (const s of syms.slice(0, 30)) {
+      let matchedCount = 0;
+      for (const m of text.matchAll(/\b[A-Za-z0-9_]{5,}\b/g)) {
+        const s = m[0];
+        if (s.length > 128) continue;
+        const isCamel =
+          s.length >= 6 &&
+          /^[a-z][a-zA-Z0-9]+$/.test(s) &&
+          /[A-Z]/.test(s.slice(3, -2));
+        const isScreaming = !isCamel && /^[A-Z][A-Z0-9_]{4,}$/.test(s);
+        if (!isCamel && !isScreaming) continue;
         symbolCounts.set(s, (symbolCounts.get(s) || 0) + 1);
+        if (++matchedCount >= 30) break;
       }
     }
   }
