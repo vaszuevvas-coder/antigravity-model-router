@@ -10,6 +10,7 @@ import net from 'node:net';
 import { resolve } from 'node:path';
 
 export const BLOCKED_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty']);
+const UNSAFE_JSON_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 const activeSidecarRequestAls = new AsyncLocalStorage();
 
@@ -28,9 +29,9 @@ export function isValidSidecarToken(provided = '', expected = '') {
 }
 
 export function isAllowedLoopbackEndpoint(rawUrl = '') {
-  if (typeof rawUrl !== 'string') return false;
+  if (typeof rawUrl !== 'string' || /[\x00-\x1f\x7f]/.test(rawUrl)) return false;
   const trimmed = rawUrl.trim();
-  if (!trimmed || trimmed.length > 256 || trimmed.includes('\0')) return false;
+  if (!trimmed || trimmed.length > 256) return false;
   try {
     const u = new URL(trimmed);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
@@ -356,16 +357,14 @@ export function attachSidecarSecurityMiddleware(server, options = {}) {
         if (bodyChunks) bodyChunks.push(chunkBuf);
       } else if (event === 'end' && bodyChunks && receivedBytes > 0) {
         try {
-          const parsed = JSON.parse(Buffer.concat(bodyChunks).toString('utf8'));
+          const parsed = JSON.parse(Buffer.concat(bodyChunks).toString('utf8'), (key, value) => {
+            if (UNSAFE_JSON_PROTO_KEYS.has(key)) {
+              throw new Error('Unsafe JSON payload');
+            }
+            return value;
+          });
           bodyChunks.length = 0;
-          if (
-            !parsed ||
-            typeof parsed !== 'object' ||
-            Array.isArray(parsed) ||
-            Object.hasOwn(parsed, '__proto__') ||
-            Object.hasOwn(parsed, 'constructor') ||
-            Object.hasOwn(parsed, 'prototype')
-          ) {
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
             throw new Error('Unsafe JSON payload');
           }
         } catch {

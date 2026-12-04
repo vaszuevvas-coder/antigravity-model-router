@@ -1370,15 +1370,25 @@ export async function startSidecarPanel(options = {}) {
       const mod = await getKnowledgeHubMod();
       const hub = mod?.knowledgeHub;
       if (!hub) return { ok: false, error: 'Knowledge hub unavailable' };
+      let opRes = null;
       if (data?.action === 'clear') {
-        hub.clearVictoryRecipes(activeWs);
+        opRes = hub.clearVictoryRecipes(activeWs);
       } else if (data?.fixSummary || data?.errorExcerpt) {
-        hub.recordVictoryRecipe({
+        opRes = hub.recordVictoryRecipe({
           workspaceRoot: activeWs,
           errorExcerpt: data.errorExcerpt || '',
           touchedFiles: Array.isArray(data.touchedFiles) ? data.touchedFiles : [],
           fixSummary: data.fixSummary || '',
         });
+      }
+      if (opRes && opRes.ok === false) {
+        return {
+          ok: false,
+          error: opRes.error || pickLang(lang, 'Ошибка обновления рецептов побед', 'Failed to update victory recipes'),
+          ...(opRes.transient ? { transient: true } : {}),
+          recipes: hub.listVictoryRecipes(activeWs, 15),
+          stats: hub.getStats(activeWs),
+        };
       }
       return { ok: true, recipes: hub.listVictoryRecipes(activeWs, 15), stats: hub.getStats(activeWs) };
     } catch (err) {
@@ -2721,11 +2731,12 @@ export async function startSidecarPanel(options = {}) {
   const MAX_GRAPH_AUTH_CODES = 16;
   const GRAPH_AUTH_CODE_TTL_MS = 30_000;
   const graphAuthCodes = new Map();
-  const pruneGraphAuthCodes = (now = Date.now()) => {
+  const pruneGraphAuthCodes = (now = Date.now(), { maxEntries = MAX_GRAPH_AUTH_CODES } = {}) => {
     for (const [k, entry] of graphAuthCodes.entries()) {
       if (!entry || entry.expiresAt <= now) graphAuthCodes.delete(k);
     }
-    while (graphAuthCodes.size >= MAX_GRAPH_AUTH_CODES) {
+    const cap = Number.isInteger(maxEntries) && maxEntries >= 0 ? maxEntries : MAX_GRAPH_AUTH_CODES;
+    while (graphAuthCodes.size > cap) {
       const oldestKey = graphAuthCodes.keys().next().value;
       if (oldestKey === undefined) break;
       graphAuthCodes.delete(oldestKey);
@@ -2818,7 +2829,7 @@ export async function startSidecarPanel(options = {}) {
       if (cleanFocus) urlParams.set('focus', cleanFocus);
       const cleanToken = String(rawToken || '').trim();
       if (cleanToken) {
-        pruneGraphAuthCodes();
+        pruneGraphAuthCodes(Date.now(), { maxEntries: MAX_GRAPH_AUTH_CODES - 1 });
         const authCode = randomBytes(18).toString('hex');
         graphAuthCodes.set(authCode, {
           token: cleanToken,
@@ -3280,9 +3291,6 @@ export async function startSidecarPanel(options = {}) {
             error: pickLang(lang, 'Некорректный путь установки Ollama или папки моделей', 'Invalid Ollama install or models directory path'),
           };
         }
-        const mirrorMode = data?.mirrorMode === 'huggingface'
-          ? 'huggingface'
-          : (curState.gpuPreferHfMirror ? 'huggingface' : 'auto');
         const nextPatch = {
           gpuEnabled: true,
           gpuOllamaDir: reqInstallDir,
@@ -3292,6 +3300,9 @@ export async function startSidecarPanel(options = {}) {
           nextPatch.gpuPreferHfMirror = data.preferHfMirror;
         }
         const saved = saveState(nextPatch);
+        const mirrorMode = data?.mirrorMode === 'huggingface'
+          ? 'huggingface'
+          : (data?.mirrorMode === 'auto' ? 'auto' : (saved?.gpuPreferHfMirror ? 'huggingface' : 'auto'));
         const pullModeAfter = data?.pullModeAfter === 'cascade' || data?.pullModeAfter === 'active_only'
           ? data.pullModeAfter
           : '';

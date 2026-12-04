@@ -1327,6 +1327,7 @@ export function loadState(options = {}) {
   merged.panelBlockOrder = sanitizePanelBlockOrder(merged.panelBlockOrder) || [...DEFAULT_PANEL_BLOCK_ORDER];
   merged.panelCollapsedCards = migratedCollapsed !== null ? migratedCollapsed : { ...DEFAULT_COLLAPSED_PANEL_CARDS };
   merged.panelOpenSpoilers = sanitizeBooleanIdMap(merged.panelOpenSpoilers, PANEL_SPOILER_IDS) || {};
+  merged.federatedWorkspaces = Array.isArray(merged.federatedWorkspaces) ? [...merged.federatedWorkspaces] : [];
   return merged;
 }
 
@@ -1336,7 +1337,15 @@ export function saveState(patch, options = {}) {
   const sanitized = sanitizeStatePatch(patch, { ceilings });
   const saved = updateJsonAtomicSync(
     resolvePanelStatePath(),
-    () => ({ ...DEFAULT_STATE }),
+    () => ({
+      ...DEFAULT_STATE,
+      panelCustomColors: {},
+      panelBlockOrder: [...DEFAULT_PANEL_BLOCK_ORDER],
+      panelCollapsedCards: { ...DEFAULT_COLLAPSED_PANEL_CARDS },
+      panelOpenSpoilers: {},
+      skillModes: {},
+      federatedWorkspaces: [...DEFAULT_STATE.federatedWorkspaces],
+    }),
     (prev) => {
       const currentRaw = isPlainStateRecord(prev) ? { ...prev } : {};
       delete currentRaw.domains;
@@ -1356,6 +1365,7 @@ export function saveState(patch, options = {}) {
         panelViewMode: normalizePanelViewModeValue(currentRaw.panelViewMode) || 'full',
         panelFullTab: normalizePanelFullTabValue(currentRaw.panelFullTab) || 'cockpit',
         skillModes: sanitizeSkillModes(currentRaw.skillModes),
+        federatedWorkspaces: Array.isArray(sanitizedCurrent.federatedWorkspaces) ? [...sanitizedCurrent.federatedWorkspaces] : [],
       };
       const mergedModes = replaceSkillModes ? {} : { ...(current.skillModes || {}) };
       if (sanitized.skillModes) {
@@ -1381,6 +1391,9 @@ export function saveState(patch, options = {}) {
           sanitized.panelOpenSpoilers !== undefined ? sanitized.panelOpenSpoilers : current.panelOpenSpoilers,
           PANEL_SPOILER_IDS
         ) || {},
+        federatedWorkspaces: Array.isArray(sanitized.federatedWorkspaces)
+          ? [...sanitized.federatedWorkspaces]
+          : [...current.federatedWorkspaces],
         updatedAt: new Date().toISOString(),
       };
       next.subscriptionTier = next.subscriptionTier === 'ultra' ? 'ultra' : 'pro';
@@ -1574,8 +1587,8 @@ function discoverSkillsUncached(activeWs = '') {
   try {
     const cfgPath = join(geminiRoot, 'config', 'config.json');
     if (existsSync(cfgPath)) {
-      const parsedCfg = JSON.parse(readFileSync(cfgPath, 'utf-8'));
-      if (parsedCfg?.plugins && typeof parsedCfg.plugins === 'object') {
+      const parsedCfg = safeReadJsonSync(cfgPath, null, { selfHeal: false });
+      if (parsedCfg?.plugins && typeof parsedCfg.plugins === 'object' && !Array.isArray(parsedCfg.plugins)) {
         cfgPlugins = parsedCfg.plugins;
       }
     }
@@ -1593,11 +1606,35 @@ function discoverSkillsUncached(activeWs = '') {
         let name = entry.name;
         let desc = '';
         try {
-          const content = readFileSync(skillMdPath, 'utf-8').slice(0, 1200);
-          const nameMatch = content.match(/^name:\s*(.+)$/m);
-          const descMatch = content.match(/^description:\s*(.+)$/m);
-          if (nameMatch) name = nameMatch[1].trim().replace(/^['"]|['"]$/g, '');
-          if (descMatch) desc = descMatch[1].trim().replace(/^['"]|['"]$/g, '');
+          const content = readFileSync(skillMdPath, 'utf-8').replace(/^\uFEFF/, '').slice(0, 4096);
+          const fmMatch = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+          if (fmMatch) {
+            const fm = fmMatch[1];
+            const nameMatch = fm.match(/^name:\s*(.+)$/m);
+            const descMatch = fm.match(/^description:\s*(.+)$/m);
+            if (nameMatch) {
+              const candidateName = nameMatch[1].trim().replace(/^['"]|['"]$/g, '');
+              if (candidateName && !/^[>|](?:\d+[+-]?|[+-]?\d*)$/.test(candidateName)) {
+                name = candidateName;
+              }
+            }
+            if (descMatch) {
+              const rawDesc = descMatch[1].trim().replace(/^['"]|['"]$/g, '');
+              if (/^[>|](?:\d+[+-]?|[+-]?\d*)$/.test(rawDesc)) {
+                const blockMatch = fm.match(/^description:\s*[>|](?:\d+[+-]?|[+-]?\d*)\s*\r?\n((?:[ \t]+.*\r?\n?)+)/m);
+                if (blockMatch) {
+                  desc = blockMatch[1]
+                    .split(/\r?\n/)
+                    .map((line) => line.trim())
+                    .filter(Boolean)
+                    .join(' ')
+                    .trim();
+                }
+              } else {
+                desc = rawDesc;
+              }
+            }
+          }
         } catch {}
 
         if (!name || BLOCKED_PROTO_KEYS.has(name)) continue;
@@ -1635,7 +1672,7 @@ function discoverSkillsUncached(activeWs = '') {
         const hasKnownLabel = Object.hasOwn(PLUGIN_SOURCE_LABELS, p.name);
         let shortLabel = hasKnownLabel ? PLUGIN_SOURCE_LABELS[p.name] : p.name;
         try {
-          const manifest = JSON.parse(readFileSync(manifestPath, 'utf-8'));
+          const manifest = safeReadJsonSync(manifestPath, null, { selfHeal: false });
           if (!hasKnownLabel && manifest?.displayName) {
             shortLabel = String(manifest.displayName).trim();
           }
@@ -1674,27 +1711,48 @@ function discoverSkillsUncached(activeWs = '') {
   return results;
 }
 
-export async function querySingleRamDaemon(inst) {
+function clampDaemonTimeoutMs(rawTimeout, fallbackMs = 60000) {
+  if (rawTimeout === undefined || rawTimeout === null || rawTimeout === '') return fallbackMs;
+  const num = Number(rawTimeout);
+  if (!Number.isFinite(num)) return fallbackMs;
+  return Math.max(50, Math.floor(num));
+}
+
+export async function querySingleRamDaemon(inst, timeoutMs = 900) {
   const port = Number(inst?.port);
   if (!Number.isInteger(port) || port < 1 || port > 65535 || !inst?.token) return null;
   if (inst.pid !== undefined && inst.pid !== null && !isPidAlive(inst.pid)) return null;
+  const effectiveTimeoutMs = clampDaemonTimeoutMs(timeoutMs, 900);
   return new Promise((resolveReq) => {
     let settled = false;
+    let req = null;
+    let hardTimer = null;
     const finish = (val) => {
       if (settled) return;
       settled = true;
+      if (hardTimer !== null) {
+        clearTimeout(hardTimer);
+        hardTimer = null;
+      }
       resolveReq(val);
     };
+    hardTimer = setTimeout(() => {
+      try { req?.destroy(); } catch {}
+      finish(null);
+    }, effectiveTimeoutMs);
+    hardTimer.unref?.();
     try {
-      const req = http.request(
-        {
-          hostname: '127.0.0.1',
-          port,
-          path: '/health',
-          method: 'GET',
-          timeout: 900,
-          headers: { 'x-ram-token': String(inst.token) },
-        },
+      const healthReqOpts = {
+        hostname: '127.0.0.1',
+        port,
+        path: '/health',
+        method: 'GET',
+        timeout: 900,
+        headers: { 'x-ram-token': String(inst.token) },
+      };
+      if (effectiveTimeoutMs !== 900) healthReqOpts.timeout = effectiveTimeoutMs;
+      req = http.request(
+        healthReqOpts,
         (r) => {
           let raw = '';
           let tooLarge = false;
@@ -1710,6 +1768,9 @@ export async function querySingleRamDaemon(inst) {
             raw += c;
           });
           r.on('error', () => finish(null));
+          r.on('close', () => {
+            if (!r.complete) finish(null);
+          });
           r.on('end', () => {
             if (tooLarge) return;
             try {
@@ -1836,6 +1897,9 @@ export async function postRamDaemonJson(endpoint, body = {}, timeoutMs = 60000, 
   if (extSignal?.aborted) {
     return { ok: false, aborted: true, error: 'Request aborted' };
   }
+  const effectiveTimeoutMs = clampDaemonTimeoutMs(timeoutMs, 60000);
+  const deadline = Date.now() + effectiveTimeoutMs;
+  let anyTimedOut = false;
   const payload = JSON.stringify(body || {});
   const rawCandidates = Array.isArray(opts?.candidates) ? opts.candidates : readRamDaemonCandidates();
   const candidates = prioritizeRamDaemonCandidates(rawCandidates, body?.wsPath || opts?.wsPath || '');
@@ -1846,9 +1910,15 @@ export async function postRamDaemonJson(endpoint, body = {}, timeoutMs = 60000, 
     const port = Number(inst?.port);
     if (!Number.isInteger(port) || port < 1 || port > 65535 || !inst?.token) continue;
     if (inst.pid !== undefined && inst.pid !== null && !isPidAlive(inst.pid)) continue;
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      anyTimedOut = true;
+      break;
+    }
     const res = await new Promise((resolveReq) => {
       let settled = false;
       let req = null;
+      let hardTimer = null;
       const onAbort = () => {
         try { req?.destroy(); } catch {}
         finish({ ok: false, aborted: true, error: 'Request aborted' });
@@ -1856,6 +1926,10 @@ export async function postRamDaemonJson(endpoint, body = {}, timeoutMs = 60000, 
       const finish = (val) => {
         if (settled) return;
         settled = true;
+        if (hardTimer !== null) {
+          clearTimeout(hardTimer);
+          hardTimer = null;
+        }
         if (extSignal) {
           try { extSignal.removeEventListener('abort', onAbort); } catch {}
         }
@@ -1870,6 +1944,12 @@ export async function postRamDaemonJson(endpoint, body = {}, timeoutMs = 60000, 
         extSignal.addEventListener('abort', onAbort, { once: true });
       }
 
+      hardTimer = setTimeout(() => {
+        try { req?.destroy(); } catch {}
+        finish({ __daemonTimedOut: true });
+      }, remainingMs);
+      hardTimer.unref?.();
+
       try {
         req = http.request(
           {
@@ -1877,7 +1957,7 @@ export async function postRamDaemonJson(endpoint, body = {}, timeoutMs = 60000, 
             port,
             path: endpoint,
             method: 'POST',
-            timeout: timeoutMs,
+            timeout: remainingMs,
             headers: {
               'x-ram-token': String(inst.token),
               'content-type': 'application/json',
@@ -1899,6 +1979,11 @@ export async function postRamDaemonJson(endpoint, body = {}, timeoutMs = 60000, 
               raw += c;
             });
             r.on('error', () => finish(extSignal?.aborted ? { ok: false, aborted: true, error: 'Request aborted' } : null));
+            r.on('close', () => {
+              if (!r.complete) {
+                finish(extSignal?.aborted ? { ok: false, aborted: true, error: 'Request aborted' } : null);
+              }
+            });
             r.on('end', () => {
               if (tooLarge) return;
               try {
@@ -1924,13 +2009,18 @@ export async function postRamDaemonJson(endpoint, body = {}, timeoutMs = 60000, 
       return { ok: false, aborted: true, error: 'Request aborted' };
     }
     if (res?.__daemonTimedOut) {
+      anyTimedOut = true;
       if (stopOnResponse) {
         return { ok: false, timedOut: true, error: 'RAM daemon request timed out' };
       }
+      if (deadline - Date.now() <= 0) break;
       continue;
     }
     if (res && res.ok) return res;
     if (stopOnResponse && res && typeof res.ok === 'boolean') return res;
+  }
+  if (anyTimedOut && stopOnResponse) {
+    return { ok: false, timedOut: true, error: 'RAM daemon request timed out' };
   }
   return null;
 }
