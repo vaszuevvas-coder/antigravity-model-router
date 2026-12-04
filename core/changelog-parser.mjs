@@ -22,8 +22,8 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PLUGIN_ROOT = join(__dirname, '..');
 
 const BRACKETED_VERSION_HEADER_RE = /^##\s+\[([^\]]+)\](?:\s*[—–-]\s*(.+))?$/;
-const VERSION_HEADER_RE = /^##\s+v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:\s*[—–-]\s*(.+))?$/;
-const LEADING_SEMVER_RE = /^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/;
+const VERSION_HEADER_RE = /^##\s+[vV]?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:\s*[—–-]\s*(.+))?$/;
+const LEADING_SEMVER_RE = /^[vV]?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/;
 
 function parseVersionHeaderLine(trimmed = '') {
   const bracketed = BRACKETED_VERSION_HEADER_RE.exec(trimmed);
@@ -47,9 +47,11 @@ function parseVersionHeaderLine(trimmed = '') {
   }
   return null;
 }
+const H2_HEADER_RE = /^##\s+/;
 const SECTION_HEADER_RE = /^###\s+(.+)$/;
 const TOP_BULLET_RE = /^-\s+(.+)$/;
-const SUB_BULLET_RE = /^\s{2,}-\s+(.+)$/;
+const SUB_BULLET_RE = /^(?:\t|\s{2,})-\s+(.+)$/;
+const REF_LINK_DEF_RE = /^\[[^\]]+\]:\s+(?:<[^>\r\n]+>|\S+)(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^)\r\n]*\)))?$/;
 const MD_LINK_RE = /\[([^\]]+)\]\(([^)]+)\)/g;
 
 /**
@@ -69,21 +71,80 @@ export function cleanChangelogInlineText(raw = '') {
 function splitLeadAndBody(cleanText = '') {
   const s = String(cleanText || '').trim();
   if (!s) return { lead: '', text: '' };
-  const m = /^\*\*([^*]+)\*\*\s*:\s*(.+)$/.exec(s);
+  const m = /^\*\*((?:[^*]|\*(?!\*)|\*(?=\*\*(?:\s*:|\s|$)))+)\*\*\s*:\s*(.*)$/.exec(s);
   if (m) {
-    return {
-      lead: cleanChangelogInlineText(m[1]),
-      text: cleanChangelogInlineText(m[2]),
-    };
+    const lead = cleanChangelogInlineText(m[1]).replace(/:\s*$/, '').trim();
+    if (lead) {
+      return {
+        lead,
+        text: cleanChangelogInlineText(m[2]),
+      };
+    }
   }
-  const mNoColon = /^\*\*([^*]+)\*\*\s+(.+)$/.exec(s);
+  const mNoColon = /^\*\*((?:[^*]|\*(?!\*)|\*(?=\*\*(?:\s*:|\s|$)))+)\*\*\s+(.+)$/.exec(s);
   if (mNoColon) {
-    return {
-      lead: cleanChangelogInlineText(mNoColon[1]),
-      text: cleanChangelogInlineText(mNoColon[2]),
-    };
+    const lead = cleanChangelogInlineText(mNoColon[1]).replace(/:\s*$/, '').trim();
+    if (lead) {
+      return {
+        lead,
+        text: cleanChangelogInlineText(mNoColon[2]),
+      };
+    }
+  }
+  const mBoldColonOnly = /^\*\*((?:[^*]|\*(?!\*)|\*(?=\*\*(?:\s*:|\s|$)))+):\s*\*\*$/.exec(s);
+  if (mBoldColonOnly) {
+    const lead = cleanChangelogInlineText(mBoldColonOnly[1]).replace(/:\s*$/, '').trim();
+    if (lead) {
+      return { lead, text: '' };
+    }
   }
   return { lead: '', text: s };
+}
+
+function cloneChangelogVersion(ver) {
+  return {
+    ...ver,
+    sections: Array.isArray(ver?.sections)
+      ? ver.sections.map((sec) => ({
+          ...sec,
+          items: Array.isArray(sec?.items)
+            ? sec.items.map((it) => ({
+                ...it,
+                subitems: Array.isArray(it?.subitems) ? [...it.subitems] : [],
+              }))
+            : [],
+        }))
+      : [],
+  };
+}
+
+function isPinnedGitHubReleaseUrl(rawUrl = '', expectedRepo = '') {
+  if (!isAllowedGitHubUrl(rawUrl)) return false;
+  const repoLower = typeof expectedRepo === 'string'
+    ? expectedRepo.trim().replace(/^\/+|\/+$/g, '').toLowerCase()
+    : '';
+  if (!repoLower || !/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/.test(repoLower)) return false;
+  try {
+    const u = new URL(rawUrl.trim());
+    if (u.protocol !== 'https:' || u.username || u.password || u.port) return false;
+    if (String(u.hostname || '').toLowerCase() !== 'github.com') return false;
+    let decodedPath = '';
+    try {
+      decodedPath = decodeURIComponent(u.pathname || '');
+    } catch {
+      return false;
+    }
+    if (!decodedPath || decodedPath.includes('..') || decodedPath.includes('\\') || /[\x00-\x1f\x7f]/.test(decodedPath)) {
+      return false;
+    }
+    const expectedPrefix = `/${repoLower}/releases/`;
+    return (
+      String(u.pathname || '').toLowerCase().startsWith(expectedPrefix) &&
+      decodedPath.toLowerCase().startsWith(expectedPrefix)
+    );
+  } catch {
+    return false;
+  }
 }
 
 function parseReleaseNotesBody(notesText = '', fallbackTitle = 'Changes') {
@@ -101,7 +162,7 @@ function parseReleaseNotesBody(notesText = '', fallbackTitle = 'Changes') {
 
   for (const rawLine of rawLines) {
     const trimmed = rawLine.trim();
-    if (!trimmed || trimmed === '---') continue;
+    if (!trimmed || trimmed === '---' || REF_LINK_DEF_RE.test(trimmed)) continue;
     const hMatch = /^#{2,4}\s+(.+)$/.exec(trimmed);
     if (hMatch) {
       curSection = { title: cleanChangelogInlineText(hMatch[1]), items: [] };
@@ -169,9 +230,11 @@ export function parseChangelogMarkdown(markdownText = '', options = {}) {
   let curVersion = null;
   let curSection = null;
   let lastItem = null;
+  let inIgnoredH2 = false;
 
   const finalizeItemCount = (ver) => {
     if (!ver) return;
+    ver.sections = ver.sections.filter((sec) => Array.isArray(sec.items) && sec.items.length > 0);
     ver.itemCount = ver.sections.reduce(
       (sum, sec) => sum + sec.items.reduce((s2, it) => s2 + 1 + (Array.isArray(it.subitems) ? it.subitems.length : 0), 0),
       0
@@ -181,9 +244,9 @@ export function parseChangelogMarkdown(markdownText = '', options = {}) {
   for (const rawLine of lines) {
     const line = rawLine.replace(/\s+$/, '');
     const trimmed = line.trim();
-    if (!trimmed || trimmed === '---') continue;
+    if (!trimmed || trimmed === '---' || REF_LINK_DEF_RE.test(trimmed)) continue;
 
-    if (!curVersion && /^#\s+/.test(trimmed)) {
+    if (!curVersion && !inIgnoredH2 && versions.length === 0 && /^#\s+/.test(trimmed)) {
       title = cleanChangelogInlineText(trimmed.replace(/^#\s+/, ''));
       continue;
     }
@@ -191,6 +254,7 @@ export function parseChangelogMarkdown(markdownText = '', options = {}) {
     const verHeader = parseVersionHeaderLine(trimmed);
     if (verHeader) {
       finalizeItemCount(curVersion);
+      inIgnoredH2 = false;
       curVersion = {
         version: verHeader.version,
         semver: verHeader.semver,
@@ -204,9 +268,20 @@ export function parseChangelogMarkdown(markdownText = '', options = {}) {
       continue;
     }
 
+    if (H2_HEADER_RE.test(trimmed)) {
+      finalizeItemCount(curVersion);
+      curVersion = null;
+      curSection = null;
+      lastItem = null;
+      inIgnoredH2 = true;
+      continue;
+    }
+
     if (!curVersion) {
-      const cleanedIntro = cleanChangelogInlineText(trimmed.replace(/^>\s*/, ''));
-      if (cleanedIntro) introParts.push(cleanedIntro);
+      if (!inIgnoredH2) {
+        const cleanedIntro = cleanChangelogInlineText(trimmed.replace(/^>\s*/, ''));
+        if (cleanedIntro) introParts.push(cleanedIntro);
+      }
       continue;
     }
 
@@ -245,12 +320,24 @@ export function parseChangelogMarkdown(markdownText = '', options = {}) {
     }
 
     const contText = cleanChangelogInlineText(trimmed);
-    if (contText && lastItem) {
-      if (lastItem.subitems.length > 0) {
-        const idx = lastItem.subitems.length - 1;
-        lastItem.subitems[idx] = `${lastItem.subitems[idx]} ${contText}`.trim();
-      } else {
-        lastItem.text = lastItem.text ? `${lastItem.text} ${contText}` : contText;
+    if (contText) {
+      if (lastItem) {
+        if (lastItem.subitems.length > 0) {
+          const idx = lastItem.subitems.length - 1;
+          lastItem.subitems[idx] = `${lastItem.subitems[idx]} ${contText}`.trim();
+        } else {
+          lastItem.text = lastItem.text ? `${lastItem.text} ${contText}` : contText;
+        }
+      } else if (curSection) {
+        const parsed = splitLeadAndBody(contText);
+        if (parsed.lead || parsed.text) {
+          lastItem = {
+            lead: parsed.lead,
+            text: parsed.text,
+            subitems: [],
+          };
+          curSection.items.push(lastItem);
+        }
       }
     }
   }
@@ -304,11 +391,11 @@ export function loadPluginChangelog(options = {}) {
   let versions = null;
   try {
     const st = statSync(resolvedFile.path);
-    const cacheKey = `${resolvedFile.path}|${lang}|${resolvedCurrent}|${st.mtimeMs}|${st.size}`;
+    const cacheKey = `${resolvedFile.path}|${lang}|${resolvedCurrent}|${meta.homepage}|${st.mtimeMs}|${st.size}`;
     const hit = _changelogMemCache.get(cacheKey);
     if (hit) {
-      parsed = hit.parsed;
-      versions = hit.versions.map((v) => ({ ...v }));
+      parsed = { title: hit.title, intro: hit.intro };
+      versions = hit.versions.map(cloneChangelogVersion);
     } else {
       rawMd = readFileSync(resolvedFile.path, 'utf8');
       parsed = parseChangelogMarkdown(rawMd, { lang });
@@ -325,7 +412,11 @@ export function loadPluginChangelog(options = {}) {
         const firstKey = _changelogMemCache.keys().next().value;
         if (firstKey !== undefined) _changelogMemCache.delete(firstKey);
       }
-      _changelogMemCache.set(cacheKey, { parsed, versions: versions.map((v) => ({ ...v })) });
+      _changelogMemCache.set(cacheKey, {
+        title: parsed.title,
+        intro: parsed.intro,
+        versions: versions.map(cloneChangelogVersion),
+      });
     }
   } catch {
     try {
@@ -402,7 +493,7 @@ export function loadPluginChangelog(options = {}) {
       itemCount,
       isCurrent,
       isRemotePending: !isCurrent,
-      releaseUrl: typeof remote.releaseUrl === 'string' && remote.releaseUrl.trim() && isAllowedGitHubUrl(remote.releaseUrl.trim())
+      releaseUrl: typeof remote.releaseUrl === 'string' && isPinnedGitHubReleaseUrl(remote.releaseUrl, meta.repo)
         ? remote.releaseUrl.trim()
         : `${meta.homepage}/releases/tag/v${remoteVer}`,
     });
