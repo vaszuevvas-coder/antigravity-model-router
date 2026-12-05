@@ -38,7 +38,9 @@ def parse_bool_arg(raw, default=False):
         return bool(raw)
     if isinstance(raw, str):
         val = raw.strip().lower()
-        if val in ("false", "0", "no", "off", ""):
+        if not val:
+            return bool(default)
+        if val in ("false", "0", "no", "off"):
             return False
         if val in ("true", "1", "yes", "on"):
             return True
@@ -255,7 +257,7 @@ VALID_PRIORITIES = {"P0", "P1", "P2"}
 
 
 def is_safe_finding_file(root_dir, raw_file):
-    """Return True iff raw_file is a non-empty path strictly inside root_dir."""
+    """Return True iff raw_file is a non-empty path strictly inside root_dir and not a reserved prototype key."""
     if not isinstance(raw_file, str):
         return False
     cleaned = raw_file.strip().replace("\\", "/")
@@ -267,7 +269,13 @@ def is_safe_finding_file(root_dir, raw_file):
         common = os.path.commonpath([abs_root, abs_file])
     except ValueError:
         return False
-    return os.path.normcase(common) == os.path.normcase(abs_root) and os.path.normcase(abs_file) != os.path.normcase(abs_root)
+    if os.path.normcase(common) != os.path.normcase(abs_root) or os.path.normcase(abs_file) == os.path.normcase(abs_root):
+        return False
+    try:
+        norm_rel = os.path.relpath(abs_file, abs_root).replace("\\", "/")
+    except ValueError:
+        return False
+    return norm_rel not in {"__proto__", "constructor", "prototype"}
 
 
 def sanitize_scan_findings(root_dir, raw_findings):
