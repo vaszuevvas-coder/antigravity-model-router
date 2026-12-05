@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
 permissions:
   contents: read
 
@@ -44,7 +47,7 @@ jobs:
         run: npm run check:ui
 
       - name: Run full test suite
-        run: npm test
+        run: npm run test:ci
 
       - name: Lint built-in skills
         run: npm run lint:skills
