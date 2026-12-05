@@ -576,6 +576,9 @@ export function probeAnyGpu(opts = {}) {
   return fallback;
 }
 
+const OLLAMA_BIN_PASSIVE_TTL_MS = 30_000;
+let memoryOllamaBinPassiveCache = { ts: 0, key: '', path: null };
+
 function findOllamaBinaryPassive(customDir = '') {
   const cleanCustomDir = typeof customDir === 'string' ? customDir.trim() : '';
   const binName = process.platform === 'win32' ? 'ollama.exe' : 'ollama';
@@ -583,27 +586,43 @@ function findOllamaBinaryPassive(customDir = '') {
     const customCandidate = join(cleanCustomDir, binName);
     if (existsSync(customCandidate)) return customCandidate;
   }
+  const cacheKey = process.platform === 'win32' ? cleanCustomDir.toLowerCase() : cleanCustomDir;
+  const now = Date.now();
+  if (
+    memoryOllamaBinPassiveCache.ts > 0 &&
+    memoryOllamaBinPassiveCache.key === cacheKey &&
+    now - memoryOllamaBinPassiveCache.ts < OLLAMA_BIN_PASSIVE_TTL_MS &&
+    (!memoryOllamaBinPassiveCache.path || existsSync(memoryOllamaBinPassiveCache.path))
+  ) {
+    return memoryOllamaBinPassiveCache.path;
+  }
+  let resolvedPath = null;
   if (process.platform === 'win32') {
     const candidates = [
       join(os.homedir(), 'AppData', 'Local', 'Programs', 'Ollama', 'ollama.exe'),
       'C:\\Program Files\\Ollama\\ollama.exe',
     ];
     for (const c of candidates) {
-      if (existsSync(c)) return c;
+      if (existsSync(c)) {
+        resolvedPath = c;
+        break;
+      }
     }
+    if (!resolvedPath) {
+      try {
+        const out = execFileSync('where.exe', ['ollama'], { encoding: 'utf8', timeout: 700, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+        const first = out.split(/\r?\n/)[0]?.trim();
+        if (first && existsSync(first)) resolvedPath = first;
+      } catch {}
+    }
+  } else {
     try {
-      const out = execFileSync('where.exe', ['ollama'], { encoding: 'utf8', timeout: 700, windowsHide: true }).trim();
-      const first = out.split(/\r?\n/)[0]?.trim();
-      if (first && existsSync(first)) return first;
+      const out = execFileSync('which', ['ollama'], { encoding: 'utf8', timeout: 700, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+      resolvedPath = out || null;
     } catch {}
-    return null;
   }
-  try {
-    const out = execFileSync('which', ['ollama'], { encoding: 'utf8', timeout: 700 }).trim();
-    return out || null;
-  } catch {
-    return null;
-  }
+  memoryOllamaBinPassiveCache = { ts: now, key: cacheKey, path: resolvedPath };
+  return resolvedPath;
 }
 
 const LOOPBACK_PROBE_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);

@@ -845,13 +845,17 @@ const GIT_DIFF_EXCLUDE_PATHSPECS = [
 function terminateSentinelChildTree(child) {
   if (!child) return;
   const pid = Number(child.pid);
+  const isRealChild = typeof child.spawnfile === 'string' || Array.isArray(child.spawnargs);
+  const hasValidPid = Number.isInteger(pid) && pid > 0;
   if (process.platform === 'win32') {
-    if (Number.isInteger(pid) && pid > 0) {
+    if (hasValidPid) {
       try {
         execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 2500 }, () => {});
       } catch {}
     }
-    try { child.kill('SIGKILL'); } catch {}
+    if (!isRealChild || hasValidPid) {
+      try { child.kill('SIGKILL'); } catch {}
+    }
     return;
   }
   if (Number.isInteger(pid) && pid > 1 && pid !== process.pid && pid !== process.ppid) {
@@ -860,7 +864,10 @@ function terminateSentinelChildTree(child) {
       return;
     } catch {}
   }
-  try { child.kill('SIGKILL'); } catch {}
+  // Never call child.kill() on a failed-spawn ChildProcess without a valid PID (Node 22 POSIX kill(0) hazard)
+  if (!isRealChild || hasValidPid) {
+    try { child.kill('SIGKILL'); } catch {}
+  }
 }
 
 function execFileWithAbort(bin, args, options = {}) {

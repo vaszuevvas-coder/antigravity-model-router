@@ -2133,9 +2133,11 @@ function killAsyncJobChildTree(entry) {
   if (!entry?.child) return;
   const { child, platform = process.platform, killFn = process.kill, spawnFn = spawn } = entry;
   const isPosix = platform !== 'win32';
+  const isRealChild = typeof child.spawnfile === 'string' || Array.isArray(child.spawnargs);
+  const hasValidPid = Number.isInteger(child.pid) && child.pid > 0;
   const noopErr = () => {};
   try {
-    if (platform === 'win32' && child.pid) {
+    if (platform === 'win32' && hasValidPid) {
       const killer = spawnFn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
       try { killer?.on?.('error', noopErr); } catch {}
       if (typeof killer?.unref === 'function') killer.unref();
@@ -2145,7 +2147,7 @@ function killAsyncJobChildTree(entry) {
       } catch {
         try { child.kill('SIGKILL'); } catch {}
       }
-    } else {
+    } else if (!isRealChild || hasValidPid) {
       child.kill('SIGKILL');
     }
   } catch {}

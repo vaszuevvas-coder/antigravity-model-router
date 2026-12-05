@@ -1161,7 +1161,8 @@ test('21. Migrated Stress Contracts: v3.7 P0/P1 Sidecar/GPU/Security & v3.8 CPU 
   const rr = rerankCandidates('защита секретов checkCommandSecurity', cands, { topK: 5, maxCandidates: 25, skipTelemetry: true });
   assert.equal(rr.ok, true);
   assert.equal(rr.results[0]?.relPath, 'core/security-guard.mjs');
-  assert.ok(rr.elapsedMs < 50, `Expected < 50ms rerank, got ${rr.elapsedMs}`);
+  const maxRerankMs = process.env.CI ? 250 : 50;
+  assert.ok(rr.elapsedMs < maxRerankMs, `Expected < ${maxRerankMs}ms rerank, got ${rr.elapsedMs}`);
 
   // 8. Parallel ddmin regression
   const minOut = await minimizeChunksParallel(

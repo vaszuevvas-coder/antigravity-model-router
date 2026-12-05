@@ -509,7 +509,12 @@ export function stopGpuLiveStream() {
       child.on?.('error', () => {});
     } catch {}
     try {
-      child.kill();
+      const isRealChild = typeof child.spawnfile === 'string' || Array.isArray(child.spawnargs);
+      const hasValidPid = Number.isInteger(child.pid) && child.pid > 0;
+      // Guard Node 22 POSIX libuv kill(0, SIGTERM) when spawn failed with ENOENT (pid === undefined)
+      if (!isRealChild || hasValidPid) {
+        child.kill();
+      }
     } catch {}
   }
 }

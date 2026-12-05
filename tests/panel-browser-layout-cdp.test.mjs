@@ -225,6 +225,7 @@ async function launchHeadlessBrowser(browserExe, userDataDir) {
     '--no-default-browser-check',
     '--remote-debugging-port=0',
     '--window-size=340,720',
+    ...(process.platform === 'linux' ? ['--no-sandbox', '--disable-dev-shm-usage'] : []),
     `--user-data-dir=${userDataDir}`,
     'about:blank',
   ];
@@ -242,7 +243,7 @@ async function launchHeadlessBrowser(browserExe, userDataDir) {
         if (settled) return;
         settled = true;
         rejectUrl(new Error(`Timed out waiting for DevTools listening URL. Output:\n${logs}`));
-      }, 15000);
+      }, process.env.CI ? 30000 : 15000);
 
       const onData = (chunk) => {
         if (settled) return;

@@ -414,9 +414,18 @@ test('3. Real Headless CDP: 22-step full tour keeps spotlight, bubble, and flyin
     app = await startSidecarPanel({ port: 0, SidecarAppClass: createTourTestSidecarAppClass(), pluginRoot: tmpDir });
     const originUrl = `http://127.0.0.1:${app.port}`;
 
+    const browserArgs = [
+      '--headless=new',
+      '--disable-gpu',
+      '--remote-debugging-port=0',
+      '--no-first-run',
+      ...(process.platform === 'linux' ? ['--no-sandbox', '--disable-dev-shm-usage'] : []),
+      `--user-data-dir=${path.join(tmpDir, 'prof')}`,
+      'about:blank',
+    ];
     browserProc = spawn(
       browserExe,
-      ['--headless=new', '--disable-gpu', '--remote-debugging-port=0', '--no-first-run', `--user-data-dir=${path.join(tmpDir, 'prof')}`, 'about:blank'],
+      browserArgs,
       { stdio: ['ignore', 'pipe', 'pipe'] }
     );
 
@@ -429,7 +438,8 @@ test('3. Real Headless CDP: 22-step full tour keeps spotlight, bubble, and flyin
         clearTimeout(timer);
         fn(val);
       };
-      const timer = setTimeout(() => done(rejectWs, new Error('CDP startup timeout')), 10000);
+      const startupTimeoutMs = process.env.CI ? 30000 : 10000;
+      const timer = setTimeout(() => done(rejectWs, new Error('CDP startup timeout')), startupTimeoutMs);
       browserProc.once('error', (err) => done(rejectWs, err));
       browserProc.once('exit', (code, signal) => done(rejectWs, new Error(`CDP browser exited early (code=${code}, signal=${signal})`)));
       browserProc.stderr.on('data', (chunk) => {

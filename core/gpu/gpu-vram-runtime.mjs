@@ -763,14 +763,14 @@ export function findOllamaBinary(force = false, cfgOverride = null) {
     }
     if (!resolvedPath) {
       try {
-        const resolved = execFileSync('where.exe', ['ollama'], { encoding: 'utf8', timeout: 800, windowsHide: true }).trim();
+        const resolved = execFileSync('where.exe', ['ollama'], { encoding: 'utf8', timeout: 800, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
         const first = resolved.split(/\r?\n/)[0]?.trim();
         if (first && existsSync(first)) resolvedPath = first;
       } catch {}
     }
   } else {
     try {
-      const resolved = execFileSync('which', ['ollama'], { encoding: 'utf8', timeout: 800 }).trim();
+      const resolved = execFileSync('which', ['ollama'], { encoding: 'utf8', timeout: 800, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
       resolvedPath = resolved || null;
     } catch {}
   }
@@ -1577,8 +1577,8 @@ export async function unloadModelsOnAppExit({
  */
 export async function getGpuStatusSnapshot(opts = {}) {
   const cfg = loadGpuConfig();
-  const hw = probeNvidiaGpu(Boolean(opts?.force));
-  const installedBinary = findOllamaBinary(false, cfg);
+  const hw = probeNvidiaGpu(Boolean(opts?.forceHardware));
+  const installedBinary = findOllamaBinary(false);
   const probeTimeoutMs = clampInt(opts?.probeTimeoutMs, 300, 5000, 1500);
   const [tagsRes, psRes] = await Promise.all([
     ollamaHttpJson('GET', '/api/tags', null, probeTimeoutMs, cfg.gpuEndpoint, { bypassOfflineBackoff: true }),

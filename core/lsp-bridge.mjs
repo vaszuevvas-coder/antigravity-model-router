@@ -588,6 +588,9 @@ class LspSession {
 
   _killProcTree(proc) {
     if (!proc) return;
+    const isRealChild = typeof proc.spawnfile === 'string' || Array.isArray(proc.spawnargs);
+    const hasValidPid = Number.isInteger(proc.pid) && proc.pid > 0;
+    if (isRealChild && !hasValidPid) return;
     const isAlive = () => !proc.killed && !this._exitedProcs.has(proc) && proc.exitCode == null && proc.signalCode == null;
     if (!isAlive()) return;
 

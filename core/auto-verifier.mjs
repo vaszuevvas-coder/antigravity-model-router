@@ -20,21 +20,29 @@ import { localizeFaultWithV8Sbfl } from './cpu-sbfl-healer.mjs';
 function terminateAutoVerifierChildTreeAsync(child) {
   if (!child) return Promise.resolve();
   const pid = Number(child.pid);
+  const isRealChild = typeof child.spawnfile === 'string' || Array.isArray(child.spawnargs);
+  const hasValidPid = Number.isInteger(pid) && pid > 0;
+  const safeDirectKill = () => {
+    // Never call child.kill() on a failed-spawn ChildProcess without a valid PID (Node 22 POSIX kill(0) hazard)
+    if (!isRealChild || hasValidPid) {
+      try { child.kill('SIGKILL'); } catch {}
+    }
+  };
   if (process.platform === 'win32') {
-    if (Number.isInteger(pid) && pid > 0) {
+    if (hasValidPid) {
       return new Promise((resolveKill) => {
         try {
           execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 2500 }, () => {
-            try { child.kill('SIGKILL'); } catch {}
+            safeDirectKill();
             resolveKill();
           });
         } catch {
-          try { child.kill('SIGKILL'); } catch {}
+          safeDirectKill();
           resolveKill();
         }
       });
     }
-    try { child.kill('SIGKILL'); } catch {}
+    safeDirectKill();
     return Promise.resolve();
   }
   if (Number.isInteger(pid) && pid > 1 && pid !== process.pid && pid !== process.ppid) {
@@ -43,7 +51,7 @@ function terminateAutoVerifierChildTreeAsync(child) {
       return Promise.resolve();
     } catch {}
   }
-  try { child.kill('SIGKILL'); } catch {}
+  safeDirectKill();
   return Promise.resolve();
 }
 
