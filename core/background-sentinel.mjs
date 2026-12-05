@@ -10,7 +10,7 @@
 
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path, { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -39,7 +39,7 @@ import {
 } from './local-gpu-engine.mjs';
 import { redactSecretsInText } from './security-guard.mjs';
 import { normalizeLang } from './i18n.mjs';
-import { resolveTunnelCacheDir } from './cache-dir.mjs';
+import { resolveTunnelCacheDir, resolveTunnelTempDir } from './cache-dir.mjs';
 import { lspBridge } from './lsp-bridge.mjs';
 import { knowledgeHub } from './sqlite-knowledge-hub.mjs';
 import { listPitfalls } from './pitfall-ledger.mjs';
@@ -141,12 +141,27 @@ export function isEphemeralSentinelWorkspacePath(wsPath = '') {
     return true;
   }
   try {
-    const tmpNorm = resolve(os.tmpdir()).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-    if (tmpNorm && (norm === tmpNorm || norm.startsWith(`${tmpNorm}/`))) {
-      return true;
+    const tmpBases = new Set();
+    const rawTmp = os.tmpdir();
+    if (rawTmp) {
+      tmpBases.add(resolve(rawTmp));
+      try {
+        const realTmp = typeof realpathSync.native === 'function' ? realpathSync.native(rawTmp) : realpathSync(rawTmp);
+        if (realTmp) tmpBases.add(resolve(realTmp));
+      } catch {}
+    }
+    try {
+      const tunnelTmp = resolveTunnelTempDir();
+      if (tunnelTmp) tmpBases.add(resolve(tunnelTmp));
+    } catch {}
+    for (const base of tmpBases) {
+      const tmpNorm = base.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+      if (tmpNorm && (norm === tmpNorm || norm.startsWith(`${tmpNorm}/`))) {
+        return true;
+      }
     }
   } catch {}
-  return /(?:^|\/)(?:appdata\/local\/temp|tmp|var\/folders)\/(?:amr-|ag-|tmp-|test-)/i.test(norm);
+  return /(?:^|\/)(?:appdata\/local\/temp|tmp|var\/folders)(?:\/antigravity-model-router)?\/(?:amr-|ag-|tmp-|test-)/i.test(norm);
 }
 
 function isBrainScratchWorkspacePath(wsPath = '') {

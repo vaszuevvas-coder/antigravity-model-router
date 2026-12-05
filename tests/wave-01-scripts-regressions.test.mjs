@@ -621,6 +621,7 @@ test('AUD-462: findBrowserExecutable never probes CWD-relative paths when LOCALA
         'edge_path',
         'programfiles',
         'programfiles(x86)',
+        'programw6432',
         'localappdata',
       ]);
       for (const [k, v] of Object.entries(process.env)) {

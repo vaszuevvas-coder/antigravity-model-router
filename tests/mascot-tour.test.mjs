@@ -401,6 +401,7 @@ test('3. Real Headless CDP: 22-step full tour keeps spotlight, bubble, and flyin
     const stateObj = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'router-state.json'), 'utf8'));
     stateObj.uiLanguage = 'ru';
     stateObj.panelUiScale = '100';
+    stateObj.onboardingCompleted = true;
     const stateFile = path.join(tmpDir, 'router-state.json');
     fs.writeFileSync(stateFile, JSON.stringify(stateObj), 'utf8');
     fs.writeFileSync(path.join(tmpDir, 'plugin.json'), JSON.stringify({ name: 'antigravity-model-router', version: '4.11.0' }), 'utf8');
@@ -495,14 +496,29 @@ test('3. Real Headless CDP: 22-step full tour keeps spotlight, bubble, and flyin
     await send('Runtime.enable');
     await send('Emulation.setDeviceMetricsOverride', { width: 960, height: 740, deviceScaleFactor: 1, mobile: false });
     await send('Page.navigate', { url: `${originUrl}/` });
-    await new Promise((ok) => setTimeout(ok, 1100));
+    const waitForReady = async (expr, maxMs = 4000) => {
+      const deadline = Date.now() + maxMs;
+      while (Date.now() < deadline) {
+        try {
+          if (await evalJs(expr)) return true;
+        } catch {}
+        await new Promise((ok) => setTimeout(ok, 80));
+      }
+      return false;
+    };
+    await waitForReady('Boolean(document.getElementById("openMascotTourBtn") && typeof mtGetCurrentSteps === "function" && currentState && currentState.onboardingCompleted === true)', 6000);
+    await new Promise((ok) => setTimeout(ok, 300));
 
     await evalJs('document.getElementById("openMascotTourBtn").click(); document.getElementById("tunnelTourFullBtn").click();');
-    await new Promise((ok) => setTimeout(ok, 380));
+    await waitForReady('Boolean(document.getElementById("tunnelTourBubble") && document.getElementById("tunnelTourBubble").getBoundingClientRect().width > 50)', 2500);
+    await new Promise((ok) => setTimeout(ok, 250));
 
     const botXs = new Set();
     const bubbleXs = new Set();
     for (let i = 0; i < 22; i++) {
+      if (i >= 1) {
+        await waitForReady('Boolean(document.getElementById("tunnelTourSpotlight")?.classList.contains("is-visible"))', 2500);
+      }
       const m = await evalJs(`(function(){
         const steps = mtGetCurrentSteps();
         const step = steps[_mascotTourState.stepIdx];

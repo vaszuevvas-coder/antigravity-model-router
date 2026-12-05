@@ -256,7 +256,7 @@ async function minimizeFailingStringPayload(runner, file, fnName, rawStr, maxDur
 /**
  * Runs [T6] zero-mutation sandboxed property-fuzzing across candidate JS/ESM modules.
  */
-export async function runSandboxedPropertyFuzz(fileResults, { maxModules = 80, totalTimeoutMs = 25000 } = {}) {
+export async function runSandboxedPropertyFuzz(fileResults, { maxModules = 80, totalTimeoutMs = process.env.CI ? 55000 : 25000 } = {}) {
   const candidates = fileResults
     .filter((f) => {
       if (!f.fuzzMeta?.safeToImportInSandbox || !(f.fuzzMeta.fuzzCandidates?.length > 0) || f.syntaxOk === false) {
@@ -271,10 +271,10 @@ export async function runSandboxedPropertyFuzz(fileResults, { maxModules = 80, t
   const findings = [];
   if (candidates.length === 0) return findings;
 
-  const PER_MODULE_TIMEOUT_MS = 4000;
+  const PER_MODULE_TIMEOUT_MS = process.env.CI ? 12000 : 4000;
   const MIN_MODULE_BUDGET_MS = 50;
   const effectiveTotalTimeoutMs =
-    typeof totalTimeoutMs === 'number' && !Number.isNaN(totalTimeoutMs) ? totalTimeoutMs : 25000;
+    typeof totalTimeoutMs === 'number' && !Number.isNaN(totalTimeoutMs) ? totalTimeoutMs : (process.env.CI ? 55000 : 25000);
 
   const runner = new IsolatedFuzzWorker();
   const fuzzStartMs = performance.now();

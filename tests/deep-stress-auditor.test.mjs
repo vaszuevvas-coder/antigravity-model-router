@@ -274,7 +274,7 @@ test('3. Self-audit fast latency budget (<= 15000ms) & --fuzz --json CLI on work
   const cliStdout = execFileSync(
     process.execPath,
     [path.join(ROOT_DIR, 'skills', 'deep-stress-auditor', 'scripts', 'run-stress-audit.mjs'), ROOT_DIR, '--fuzz', '--json'],
-    { encoding: 'utf8', timeout: 60000, windowsHide: true }
+    { encoding: 'utf8', timeout: process.env.CI ? 120000 : 60000, windowsHide: true }
   );
   const parsed = JSON.parse(cliStdout);
   assert.equal(parsed.status, 'PASSED', `CLI --fuzz self-audit failed: ${JSON.stringify(parsed.findings.filter((f) => f.severity === 'CRITICAL' || f.severity === 'HIGH'))}`);

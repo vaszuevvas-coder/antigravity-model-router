@@ -333,6 +333,7 @@ export function extractFaultFrame(errorText = '', workspaceRoot = '') {
     /\(((?:file:\/\/[^()\r\n]+?)|(?:[a-zA-Z]:[\\/][^()\r\n]+?)|(?:[^()\r\n]*?\.(?:mjs|cjs|js|ts|tsx|jsx|py|go|rs|json))):(\d+)(?::\d+)?\)/iu,
     /(file:\/\/[^\r\n()]+?):(\d+)(?::\d+)?(?=$|[\s)])/i,
     /(?:^|[\s(])([a-zA-Z]:[\\/][^\r\n:*?"<>|()]+?\.(?:mjs|cjs|js|ts|tsx|jsx|py|go|rs|json)):(\d+)(?::\d+)?/iu,
+    /(?:^|[\s(])(\/[^\r\n:*?"<>|()]+?\.(?:mjs|cjs|js|ts|tsx|jsx|py|go|rs|json)):(\d+)(?::\d+)?/iu,
     /(?:^|[\s(])([a-zA-Z]:[\\/][^\s():]+):(\d+)(?::\d+)?/i,
     /(?:^|[\s(])(\.?[\\/]?[\p{L}\p{N}_.\-\/\\]+\.(?:mjs|cjs|js|ts|tsx|jsx|py|go|rs|json)):(\d+)(?::\d+)?/iu,
   ];

@@ -569,11 +569,6 @@ export function runSemanticMutationGuard(opts = {}) {
   const cleanEnv = { ...process.env, AMR_MUTATION_SANDBOX: '1' };
   delete cleanEnv.NODE_TEST_CONTEXT;
 
-  const relTestArg = relTest.startsWith('./') ? relTest : `./${relTest}`;
-  const testRunArgs = TEST_ISOLATION_NONE_FLAG
-    ? ['--test', TEST_ISOLATION_NONE_FLAG, relTestArg]
-    : ['--test', relTestArg];
-
   let sandboxParent = '';
   try {
     sandboxParent = mkdtempSync(join(tunnelTempDir, 'amr-mut-'));
@@ -587,6 +582,10 @@ export function runSemanticMutationGuard(opts = {}) {
     };
   }
   const tempRoot = join(sandboxParent, basename(wsRoot) || 'repo');
+  const absTempTestArg = join(tempRoot, relTest);
+  const testRunArgs = TEST_ISOLATION_NONE_FLAG
+    ? ['--test', TEST_ISOLATION_NONE_FLAG, absTempTestArg]
+    : ['--test', absTempTestArg];
   try {
     mkdirSync(tempRoot, { recursive: true });
     copyWorkspaceSubsetToTemp(wsRoot, tempRoot, [relFile, relTest]);
@@ -613,6 +612,7 @@ export function runSemanticMutationGuard(opts = {}) {
       env: cleanEnv,
       stdio: 'ignore',
       timeout: Math.min(timeoutMs, Math.max(400, baseRem - 200)),
+      killSignal: 'SIGKILL',
       windowsHide: true,
       shell: false,
     });
@@ -665,6 +665,7 @@ export function runSemanticMutationGuard(opts = {}) {
         env: cleanEnv,
         stdio: 'ignore',
         timeout: Math.min(timeoutMs, Math.max(400, remMs - 300)),
+        killSignal: 'SIGKILL',
         windowsHide: true,
         shell: false,
       });

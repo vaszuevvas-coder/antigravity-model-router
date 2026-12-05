@@ -510,16 +510,37 @@ test('AUD-314: promoteShadowWorktree Pass 2 breaks on first error, rolls back pa
     fs.writeFileSync(path.join(wt.worktreePath, 'second.mjs'), 'export const second = "NEW_SECOND";\n', 'utf8');
     fs.writeFileSync(path.join(wt.worktreePath, 'third.mjs'), 'export const third = "NEW_THIRD";\n', 'utf8');
 
+    const canonPath = (p) => {
+      const abs = path.resolve(String(p || ''));
+      try {
+        const real = typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(abs) : fs.realpathSync(abs);
+        return process.platform === 'win32' ? real.toLowerCase() : real;
+      } catch {
+        try {
+          const parent = path.dirname(abs);
+          const realParent = typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(parent) : fs.realpathSync(parent);
+          const joined = path.join(realParent, path.basename(abs));
+          return process.platform === 'win32' ? joined.toLowerCase() : joined;
+        } catch {
+          return process.platform === 'win32' ? abs.toLowerCase() : abs;
+        }
+      }
+    };
+    const firstCanon = canonPath(path.join(repo, 'first.mjs'));
+    const secondCanon = canonPath(path.join(repo, 'second.mjs'));
+    const thirdCanon = canonPath(path.join(repo, 'third.mjs'));
+
     // Scenario 1: First file fails mid-copyFileSync (partial truncation + ENOSPC) -> must break before second.mjs AND restore first.mjs
     let secondTouched = false;
     fs.copyFileSync = function enospcOnFirst(src, dest, ...rest) {
-      if (path.resolve(String(dest)) === path.resolve(path.join(repo, 'first.mjs'))) {
+      const destCanon = canonPath(dest);
+      if (destCanon === firstCanon) {
         fs.writeFileSync(dest, 'TRUNCATED_GARBAGE', 'utf8');
         const err = new Error('ENOSPC: no space left on device');
         err.code = 'ENOSPC';
         throw err;
       }
-      if (path.resolve(String(dest)) === path.resolve(path.join(repo, 'second.mjs'))) {
+      if (destCanon === secondCanon) {
         secondTouched = true;
       }
       return origCopyFileSync.call(fs, src, dest, ...rest);
@@ -536,12 +557,13 @@ test('AUD-314: promoteShadowWorktree Pass 2 breaks on first error, rolls back pa
     // Scenario 2: first.mjs succeeds, second.mjs throws EACCES without mutating second.mjs -> third.mjs skipped & first.mjs restored!
     let thirdTouched = false;
     fs.copyFileSync = function eaccesOnSecond(src, dest, ...rest) {
-      if (path.resolve(String(dest)) === path.resolve(path.join(repo, 'second.mjs'))) {
+      const destCanon = canonPath(dest);
+      if (destCanon === secondCanon) {
         const err = new Error('EACCES: permission denied');
         err.code = 'EACCES';
         throw err;
       }
-      if (path.resolve(String(dest)) === path.resolve(path.join(repo, 'third.mjs'))) {
+      if (destCanon === thirdCanon) {
         thirdTouched = true;
       }
       return origCopyFileSync.call(fs, src, dest, ...rest);

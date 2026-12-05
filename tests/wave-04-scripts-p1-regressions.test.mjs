@@ -152,10 +152,15 @@ def load_higgs_module(mod_name="higgs_studio_server_w4"):
 
 async function runPowerShellEncoded(scriptText, timeout = 25000) {
   const encoded = Buffer.from(scriptText, 'utf16le').toString('base64');
+  const cleanEnv = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (k.toLowerCase() === 'psmodulepath') continue;
+    cleanEnv[k] = v;
+  }
   return execFileAsync(
     'powershell',
     ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
-    { windowsHide: true, timeout, encoding: 'utf8' },
+    { windowsHide: true, timeout, encoding: 'utf8', env: cleanEnv },
   );
 }
 

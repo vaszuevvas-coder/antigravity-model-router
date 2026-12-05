@@ -1930,7 +1930,11 @@ const RAM_STATUS_GRACE_MS = 12000;
 let lastActiveRamCacheSnap = { ts: 0, pids: [], data: null };
 let ramCacheInFlight = null;
 
-export async function safeGetRamCacheStatus(state = {}) {
+export function invalidateRamCacheStatusCache() {
+  lastActiveRamCacheSnap = { ts: 0, pids: [], data: null };
+}
+
+export async function safeGetRamCacheStatus(state = {}, opts = {}) {
   let ceilings = { maxRamBudgetMb: 4096, totalRamMb: 16384 };
   try {
     ceilings = getRuntimeHardwareCeilings() || ceilings;
@@ -1976,7 +1980,10 @@ export async function safeGetRamCacheStatus(state = {}) {
       }
       pushCand({ pid: info.pid, port: info.port, token: info.token });
 
-      const liveResponses = (await Promise.all(candidates.map((c) => querySingleRamDaemon(c)))).filter(
+      const probeTimeoutMs = Number.isFinite(Number(opts?.timeoutMs)) && Number(opts.timeoutMs) > 0
+        ? Number(opts.timeoutMs)
+        : 900;
+      const liveResponses = (await Promise.all(candidates.map((c) => querySingleRamDaemon(c, probeTimeoutMs)))).filter(
         (res) => res?.ok && res?.stats
       );
       if (liveResponses.length > 0) {

@@ -630,7 +630,6 @@ export function checkFileSecurity(opts = {}) {
         ? (promptLower.includes('router-state.json') ||
             /(?:router-state|настройк[аиу]\s+роутер|конфиг\s+роутер|router\s+config|router\s+state)/i.test(userPrompt))
         : ((matchedProtectedConfig && promptLower.includes(matchedProtectedConfig.toLowerCase())) ||
-            (base && promptLower.includes(base.toLowerCase())) ||
             /(?:eslint|biome|tsconfig|prettier|stylelint|ruff|flake8|pylint|mypy|линтер|форматтер|типизац|конфиг|правил[ао]?\s+линтер|config\s+file)/i.test(userPrompt));
       if (!explicitlyAuthorized) {
         return {

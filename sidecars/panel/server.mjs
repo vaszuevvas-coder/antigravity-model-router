@@ -94,6 +94,7 @@ import {
   discoverUserProjectsForGraph,
   invalidateGpuStatusPanelCache,
   invalidateGuardPulseCache,
+  invalidateRamCacheStatusCache,
   writeGpuStatusPanelCache,
   mergeRamSavingsIntoTelemetry,
   parseWorkspaceUriToPath,
@@ -1786,20 +1787,22 @@ export async function startSidecarPanel(options = {}) {
       });
       if (!fixRes.ok) return fixRes;
       invalidateGpuStatusPanelCache();
+      invalidateRamCacheStatusCache();
       invalidateGuardPulseCache('', ['env']);
-      const [freshGpu, freshRam, freshWts] = await Promise.all([
-        safeGetGpuStatus({ force: true }),
-        safeGetRamCacheStatus(loadState()),
+      const afterState = loadState();
+      const freshGpu = await safeGetGpuStatus({ force: Boolean(afterState?.gpuEnabled) });
+      const [freshRam, freshWts] = await Promise.all([
+        safeGetRamCacheStatus(afterState, { timeoutMs: 2500 }),
         safeListShadowWorktrees(activeWs),
       ]);
       const health = diagnoseRuntimeHealth({
         workspaceRoot: activeWs,
-        state: loadState(),
+        state: afterState,
         gpuStatus: freshGpu,
         ramStatus: freshRam,
         worktrees: freshWts,
       });
-      return { ...fixRes, health, state: loadState() };
+      return { ...fixRes, health, state: afterState };
     } catch (err) {
       logServerErr('api_health_doctor_fix_failed', err);
       return { ok: false, error: err?.message || pickLang(lang, 'Ошибка авто-исправления Health-Doctor', 'Health-Doctor auto-fix failed') };

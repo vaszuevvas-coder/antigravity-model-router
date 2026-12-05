@@ -21,7 +21,13 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 
 function makeTmpDir(prefix = 'tunnel-pg-') {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const raw = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  if (process.platform === 'win32' && typeof fs.realpathSync.native === 'function') {
+    try {
+      return fs.realpathSync.native(raw);
+    } catch {}
+  }
+  return raw;
 }
 
 test('1. Panel UI build check, CSP cleanliness, and #projectGraphModal DOM placement', () => {
@@ -2211,14 +2217,19 @@ test('10. Project switcher: /api/project-graph/workspaces, /api/project-graph/pi
     assert.equal(vmRes.afterSwitch.selectVal, projBeta);
     assert.ok(vmRes.afterSwitch.optionValues.includes(''), 'Select must include Auto option');
     assert.ok(vmRes.afterSwitch.optionValues.includes(projBeta), 'Select must include selected projBeta option');
+    const getRootDirParam = (urlStr) => {
+      const qIdx = String(urlStr || '').indexOf('?');
+      if (qIdx < 0) return '';
+      return new URLSearchParams(String(urlStr).slice(qIdx + 1)).get('rootDir') || '';
+    };
     assert.ok(
-      fetchedUrls.some((u) => u.startsWith('/api/project-graph?') && u.includes('rootDir=' + encodeURIComponent(projBeta))),
+      fetchedUrls.some((u) => u.startsWith('/api/project-graph?') && getRootDirParam(u) === projBeta),
       'pgSelectWorkspace must fetch /api/project-graph with selected rootDir'
     );
     assert.equal(vmRes.afterBrowseWs, projAlpha, 'pgBrowseWorkspaceFolder must switch graph to picked folder');
     assert.equal(vmRes.finalStandaloneWs, '');
     assert.ok(
-      historyUrls.some((h) => h.includes('rootDir=' + encodeURIComponent(projBeta))),
+      historyUrls.some((h) => getRootDirParam(h) === projBeta),
       'Standalone URL must update rootDir via history.replaceState'
     );
     assert.ok(
@@ -2744,7 +2755,7 @@ test('17. Wave 3 Project Map AI menu, Escape/outside close & hybrid inline Q&A /
       activeTimers.delete(id);
       if (typeof fn === 'function') fn(...args);
     }, ms);
-    if (typeof id?.unref === 'function') id.unref();
+    if (Number(ms) > 500 && typeof id?.unref === 'function') id.unref();
     activeTimers.add(id);
     return id;
   };
@@ -3012,7 +3023,7 @@ test('18. Project Map right-click contextmenu opens custom node menu instead of 
   const activeTimers = new Set();
   const safeSetTimeout = (fn, ms) => {
     const id = setTimeout(() => { activeTimers.delete(id); fn(); }, Math.min(Number(ms) || 0, 50));
-    if (id && typeof id.unref === 'function') id.unref();
+    if (Number(ms) > 500 && id && typeof id.unref === 'function') id.unref();
     activeTimers.add(id);
     return id;
   };
@@ -3368,7 +3379,7 @@ test('19. Project Map AI thinking bubble, Stop button & /api/local-chat/abort on
       activeTimeouts.delete(id);
       if (typeof fn === 'function') fn(...args);
     }, ms);
-    if (typeof id?.unref === 'function') id.unref();
+    if (Number(ms) > 500 && typeof id?.unref === 'function') id.unref();
     activeTimeouts.add(id);
     return id;
   };
@@ -3662,7 +3673,7 @@ test('20. Combo AI visualization: structured card without raw sym:, Markdown GPU
       activeTimeouts.delete(id);
       if (typeof fn === 'function') fn(...args);
     }, ms);
-    if (typeof id?.unref === 'function') id.unref();
+    if (Number(ms) > 500 && typeof id?.unref === 'function') id.unref();
     activeTimeouts.add(id);
     return id;
   };
@@ -3938,7 +3949,7 @@ test('21. Far node drag invalidates quadtree spatialTree for hover, select, and 
       activeTimeouts.delete(id);
       if (typeof fn === 'function') fn(...args);
     }, ms);
-    if (typeof id?.unref === 'function') id.unref();
+    if (Number(ms) > 500 && typeof id?.unref === 'function') id.unref();
     activeTimeouts.add(id);
     return id;
   };
@@ -4263,7 +4274,7 @@ test('20b. Project Map combo layers (swimlanes + frames + clickable headers) and
   const activeTimeouts = new Set();
   const safeSetTimeout = (fn, ms) => {
     const id = setTimeout(() => { activeTimeouts.delete(id); fn(); }, Math.min(Number(ms) || 0, 50));
-    if (id && typeof id.unref === 'function') id.unref();
+    if (Number(ms) > 500 && id && typeof id.unref === 'function') id.unref();
     activeTimeouts.add(id);
     return id;
   };
@@ -4566,7 +4577,7 @@ test('22. Hybrid layer column drag by header, smart node detach/reattach, align 
   const activeTimeouts = new Set();
   const safeSetTimeout = (fn, ms) => {
     const id = setTimeout(() => { activeTimeouts.delete(id); fn(); }, Math.min(Number(ms) || 0, 50));
-    if (id && typeof id.unref === 'function') id.unref();
+    if (Number(ms) > 500 && id && typeof id.unref === 'function') id.unref();
     activeTimeouts.add(id);
     return id;
   };
@@ -5411,7 +5422,7 @@ test('31. Project Map RMB Ask AI flyout submenus: edge flip-left & chat:* dispat
   const activeTimers = new Set();
   const safeSetTimeout = (fn, ms) => {
     const id = setTimeout(() => { activeTimers.delete(id); fn(); }, Math.min(Number(ms) || 0, 50));
-    if (id && typeof id.unref === 'function') id.unref();
+    if (Number(ms) > 500 && id && typeof id.unref === 'function') id.unref();
     activeTimers.add(id);
     return id;
   };
@@ -5854,7 +5865,7 @@ test('35. Project Map chat & composer handoff attaches connected modules, folder
   const activeTimers = new Set();
   const safeSetTimeout = (fn, ms) => {
     const id = setTimeout(() => { activeTimers.delete(id); fn(); }, Math.min(Number(ms) || 0, 50));
-    if (id && typeof id.unref === 'function') id.unref();
+    if (Number(ms) > 500 && id && typeof id.unref === 'function') id.unref();
     activeTimers.add(id);
     return id;
   };
@@ -6824,7 +6835,7 @@ test('39. Interactive cycle focus, step badges, ring isolation, AST symbols jump
   const activeTimers = new Set();
   const safeSetTimeout = (fn, ms) => {
     const id = setTimeout(() => { activeTimers.delete(id); fn(); }, Math.min(Number(ms) || 0, 20));
-    if (id && typeof id.unref === 'function') id.unref();
+    if (Number(ms) > 500 && id && typeof id.unref === 'function') id.unref();
     activeTimers.add(id);
     return id;
   };
@@ -7119,7 +7130,7 @@ test('40. Cloud (force) mode pins dragged folder, file, and symbol nodes across 
   const activeTimers = new Set();
   const safeSetTimeout = (fn, ms) => {
     const id = setTimeout(() => { activeTimers.delete(id); fn(); }, Math.min(Number(ms) || 0, 20));
-    if (id && typeof id.unref === 'function') id.unref();
+    if (Number(ms) > 500 && id && typeof id.unref === 'function') id.unref();
     activeTimers.add(id);
     return id;
   };
@@ -7478,7 +7489,7 @@ test('41. Cloud (force) archipelago layout: separated cluster islands, hull outl
   const activeTimers = new Set();
   const safeSetTimeout = (fn, ms) => {
     const id = setTimeout(() => { activeTimers.delete(id); fn(); }, Math.min(Number(ms) || 0, 20));
-    if (id && typeof id.unref === 'function') id.unref();
+    if (Number(ms) > 500 && id && typeof id.unref === 'function') id.unref();
     activeTimers.add(id);
     return id;
   };
