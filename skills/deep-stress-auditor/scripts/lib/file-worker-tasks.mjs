@@ -493,7 +493,7 @@ function stripStringsAndRegexesPreservingLines(codeNoComments, language = 'javas
     if (language === 'c_cpp' && ch === "'") {
       const prevSlice = codeNoComments.slice(Math.max(0, i - 32), i);
       const nextCh = codeNoComments[i + 1] || '';
-      if (/(?:^|[^A-Za-z0-9_])(?:0[xX][0-9A-Fa-f']+|[0-9][0-9']*)$/.test(prevSlice) && /[0-9A-Fa-f]/.test(nextCh)) {
+      if (/(?:^|[^A-Za-z0-9_])(?:0[xXbB][0-9A-Fa-f']+|[0-9][0-9']*)$/.test(prevSlice) && /[0-9A-Fa-f]/.test(nextCh)) {
         out += ch;
         i++;
         continue;
@@ -1785,7 +1785,7 @@ function extractJsTsImportsAndExports(relPath, cleanCode, findings) {
     const defNamed = cleanCode.match(/^\s*export\s+default\s+(?:async\s+)?(?:function\*?|class)\s+([A-Za-z0-9_$]+)/m);
     if (defNamed) namedExports.push(defNamed[1]);
   }
-  const cjsPropRe = /^(?:module\.)?exports\.([A-Za-z0-9_$]+)\s*=/gm;
+  const cjsPropRe = /^\s*(?:module\.)?exports\.([A-Za-z0-9_$]+)\s*=(?!=)/gm;
   while ((m = cjsPropRe.exec(cleanCode)) !== null) namedExports.push(m[1]);
 
   const cjsObjHead = /^\s*module\.exports\s*=\s*\{/m.exec(cleanCode);
@@ -1887,24 +1887,50 @@ function extractPythonMeta(cleanCode) {
     const trimmed = rawLine.trim();
     if (!trimmed) continue;
 
-    // Skip lines inside multi-line Python triple-quoted docstrings/strings so code examples never trigger BROKEN_RELATIVE_IMPORT
-    if (inTripleQuote) {
-      const closeIdx = rawLine.indexOf(inTripleQuote);
-      if (closeIdx !== -1) {
-        inTripleQuote = '';
-      }
-      continue;
-    }
-    const tqMatch = rawLine.match(/("""|''')/);
-    if (tqMatch) {
-      const marker = tqMatch[1];
-      const firstIdx = rawLine.indexOf(marker);
-      const secondIdx = rawLine.indexOf(marker, firstIdx + 3);
-      if (secondIdx === -1) {
-        inTripleQuote = marker;
+    // Skip lines inside multi-line Python triple-quoted docstrings/strings using a quote-aware scan
+    // so triple-quote substrings inside normal single/double-quoted literals (e.g. SEP = '"""') never toggle state.
+    const startedInTripleQuote = Boolean(inTripleQuote);
+    let j = 0;
+    while (j < rawLine.length) {
+      if (inTripleQuote) {
+        if (rawLine[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (rawLine.startsWith(inTripleQuote, j)) {
+          inTripleQuote = '';
+          j += 3;
+          continue;
+        }
+        j += 1;
         continue;
       }
+      const ch = rawLine[j];
+      if (ch === '#') break;
+      if (rawLine.startsWith('"""', j) || rawLine.startsWith("'''", j)) {
+        inTripleQuote = rawLine.slice(j, j + 3);
+        j += 3;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        const quote = ch;
+        j += 1;
+        while (j < rawLine.length) {
+          if (rawLine[j] === '\\') {
+            j += 2;
+            continue;
+          }
+          if (rawLine[j] === quote) {
+            j += 1;
+            break;
+          }
+          j += 1;
+        }
+        continue;
+      }
+      j += 1;
     }
+    if (startedInTripleQuote || inTripleQuote) continue;
 
     const branchHits = trimmed.match(/\b(?:if|elif|for|while|except|and|or)\b/g);
     if (branchHits) cyclomatic += branchHits.length;
@@ -2373,7 +2399,8 @@ function scanTaintAndSecurity(item, cleanCode, findings) {
 
     // 6. CWE-79 XSS
     if (/\.innerHTML\s*[+]?=|\.outerHTML\s*=|\bdocument\.write\s*\(|dangerouslySetInnerHTML/.test(trimmed)) {
-      const rhsPart = trimmed.split('=').slice(1).join('=');
+      const docWriteMatch = /\bdocument\.write\s*\(([\s\S]*)/.exec(trimmed);
+      const rhsPart = docWriteMatch ? docWriteMatch[1] : trimmed.split('=').slice(1).join('=');
       if (lineHasTaint) {
         findings.push({
           tier: 'T3',
@@ -2518,11 +2545,33 @@ function scanConcurrencyAndLeaks(item, cleanCode, localAsyncFns, findings) {
     if (JS_TS_EXTS.has(item.ext)) {
       const bareStmt = trimmed.match(/^([A-Za-z_$][A-Za-z0-9_$]*)\s*\([^)]*\)\s*;?$/);
       if (bareStmt) {
-        const nextTrim = (lines[i + 1] || '').trim();
+        let prevTrim = '';
+        for (let p = i - 1; p >= 0; p--) {
+          const cand = lines[p].trim();
+          if (cand) {
+            prevTrim = cand;
+            break;
+          }
+        }
+        let nextTrim = '';
+        for (let q = i + 1; q < lines.length; q++) {
+          const cand = lines[q].trim();
+          if (cand) {
+            nextTrim = cand;
+            break;
+          }
+        }
         const isChainedNextLine = /^\.(?:then|catch|finally)\b/.test(nextTrim);
+        const endsWithSemi = trimmed.endsWith(';');
+        const isNextExprContinuation = !endsWithSemi && /^(?:[\]),?:]|&&|\|\||\?\?)/.test(nextTrim);
+        const isPrevColonExpr = prevTrim.endsWith(':') && !/^(?:case\b|default\s*:|[A-Za-z_$][A-Za-z0-9_$]*\s*:$)/.test(prevTrim);
+        const isPrevExprOpener =
+          isPrevColonExpr ||
+          /(?:[\[(,=?]|=>|&&|\|\||\?\?)$/.test(prevTrim) ||
+          /\b(?:await|return)$/.test(prevTrim);
         const isEntryMainCall = /\b(?:start|run|main|bootstrap|init)[A-Z_]/.test(bareStmt[1]) &&
           /\b(?:isMain|isMainEntry|process\.argv\[1\])/.test(lines.slice(Math.max(0, i - 3), i + 1).join('\n'));
-        if (!isChainedNextLine && !isEntryMainCall) {
+        if (!isChainedNextLine && !isNextExprContinuation && !isPrevExprOpener && !isEntryMainCall) {
           const callee = bareStmt[1];
           if (asyncSet.has(callee)) {
             findings.push({
@@ -2750,16 +2799,65 @@ function detectSafeSandboxFuzzCandidates(item, cleanCode, exportsMeta) {
   }
 
   const lines = cleanCode.split(/\r?\n/);
+  const strippedLines = stripStringsAndRegexesPreservingLines(cleanCode, item.language).split(/\r?\n/);
   const fuzzCandidates = [];
   for (const name of exportsMeta.namedExports) {
     if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name)) continue;
-    const fnRe = new RegExp(`(?:export\\s+(?:async\\s+)?function\\s+${name}|(?:const|let|var)\\s+${name}\\s*=\\s*(?:async\\s*)?)\\(([^)]*)\\)`);
+    const escName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const fnRe = new RegExp(`(?:\\bexport\\s+(?:async\\s+)?function\\*?\\s+${escName}\\s*|\\b(?:const|let|var)\\s+${escName}\\s*=\\s*(?:async\\s*)?)\\(([^)]*)\\)`);
     const match = cleanCode.match(fnRe);
     if (!match) continue;
     const params = match[1].trim();
     if (!params) continue; // zero-arg getter, skip
-    const lineIdx = lines.findIndex((l) => l.includes(`function ${name}`) || l.includes(`const ${name} =`));
-    const bodySlice = lineIdx >= 0 ? lines.slice(lineIdx, lineIdx + 45).join('\n') : '';
+    const lineIdx = cleanCode.slice(0, match.index).split(/\r?\n/).length - 1;
+    const maxEndIdx = Math.min(lines.length, lineIdx + 45);
+    let endIdx = maxEndIdx;
+    let passedParams = false;
+    let paramParenDepth = 0;
+    let braceDepth = 0;
+    let seenOpenBrace = false;
+    let exprParenDepth = 0;
+    for (let k = lineIdx; k < maxEndIdx; k++) {
+      const sl = strippedLines[k] || '';
+      if (k > lineIdx && !seenOpenBrace && exprParenDepth === 0 && /^\s*(?:export\b|(?:async\s+)?function\b|class\b|const\b|let\b|var\b)/.test(sl)) {
+        endIdx = k;
+        break;
+      }
+      let terminated = false;
+      for (let c = 0; c < sl.length; c++) {
+        const ch = sl[c];
+        if (!passedParams) {
+          if (ch === '(') paramParenDepth++;
+          else if (ch === ')' && paramParenDepth > 0) {
+            paramParenDepth--;
+            if (paramParenDepth === 0) passedParams = true;
+          }
+          continue;
+        }
+        if (ch === '{') {
+          braceDepth++;
+          seenOpenBrace = true;
+        } else if (ch === '}') {
+          if (braceDepth > 0) braceDepth--;
+          if (seenOpenBrace && braceDepth === 0) {
+            terminated = true;
+            break;
+          }
+        } else if (!seenOpenBrace) {
+          if (ch === '(' || ch === '[') exprParenDepth++;
+          else if ((ch === ')' || ch === ']') && exprParenDepth > 0) exprParenDepth--;
+          else if (ch === ';' && exprParenDepth === 0) {
+            terminated = true;
+            break;
+          }
+        }
+      }
+      if (terminated) {
+        endIdx = k + 1;
+        break;
+      }
+    }
+    const bodySlice = lines.slice(lineIdx, endIdx).join('\n');
     if (/\b(?:spawn|execFile|execSync|rmSync|rmdirSync|unlinkSync|http\.createServer|new\s+Worker|Atomics\.wait)\b/.test(bodySlice)) continue;
     fuzzCandidates.push(name);
   }

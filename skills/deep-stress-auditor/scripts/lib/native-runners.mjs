@@ -38,7 +38,10 @@ function resolveNpmCmdShimNodeEntry(cmdPath) {
 
 function findCmdOnWinPath(cmdName) {
   if (process.platform !== 'win32' || !cmdName || /[\\/]/.test(cmdName)) return '';
-  const pathDirs = String(process.env.PATH || '').split(delimiter).filter(Boolean);
+  const pathDirs = String(process.env.PATH || process.env.Path || '')
+    .split(delimiter)
+    .map((dir) => dir.trim().replace(/^"+|"+$/g, '').trim())
+    .filter(Boolean);
   for (const dir of pathDirs) {
     const candidate = join(dir, `${cmdName}.cmd`);
     try {
@@ -162,10 +165,21 @@ async function runToolSafe(cmd, args, cwd, timeoutMs = 6000, opts = {}) {
   }
 }
 
+function stripWinVerbatimPrefix(rawPath) {
+  const s = String(rawPath || '');
+  if (/^(?:\\\\\?\\|\/\/\?\/)UNC[\\/]/i.test(s)) {
+    return `\\\\${s.slice(8)}`;
+  }
+  if (/^(?:\\\\\?\\|\/\/\?\/)/.test(s)) {
+    return s.slice(4);
+  }
+  return s;
+}
+
 function normRel(rootDir, filePath) {
   if (!filePath) return '';
-  const str = String(filePath);
-  const absRoot = resolve(rootDir || '.');
+  const str = stripWinVerbatimPrefix(filePath);
+  const absRoot = resolve(stripWinVerbatimPrefix(rootDir || '.'));
   if (isAbsolute(str)) {
     const absFile = resolve(str);
     const rel = relative(absRoot, absFile);
@@ -173,16 +187,14 @@ function normRel(rootDir, filePath) {
       return rel.replace(/\\/g, '/');
     }
   }
-  return str.replace(/\\/g, '/');
+  return str.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
 }
 
 function resolveDiagPath(rootDir, baseDir, rawFile) {
   if (!rawFile) return '';
-  const trimmed = String(rawFile).trim();
+  const trimmed = stripWinVerbatimPrefix(String(rawFile).trim());
   if (isAbsolute(trimmed)) return normRel(rootDir, trimmed);
-  const absBase = resolve(baseDir || rootDir || '.');
-  const absRoot = resolve(rootDir || '.');
-  if (absBase === absRoot) return normRel(rootDir, trimmed);
+  const absBase = resolve(stripWinVerbatimPrefix(baseDir || rootDir || '.'));
   return normRel(rootDir, resolve(absBase, trimmed));
 }
 
@@ -366,7 +378,7 @@ function isDirInsideBase(baseDir, candidateDir) {
 
 function resolveCargoDiagPath(absRoot, crateDir, rawFile, workspaceDirs = []) {
   if (!rawFile) return '';
-  const trimmed = String(rawFile).trim();
+  const trimmed = stripWinVerbatimPrefix(String(rawFile).trim());
   if (isAbsolute(trimmed)) return normRel(absRoot, trimmed);
   const absCrate = resolve(crateDir || absRoot);
   if (sameDir(absCrate, absRoot)) return normRel(absRoot, trimmed);
@@ -418,6 +430,7 @@ export async function runNativeCheckers(opts = {}) {
     files = [],
     execFileImpl = execFile,
   } = opts && typeof opts === 'object' ? opts : {};
+  const absRoot = resolve(stripWinVerbatimPrefix(rootDir || '.'));
   const safeManifests = manifests && typeof manifests === 'object' ? manifests : {};
   const safeFiles = Array.isArray(files) ? files : [];
   const findings = [];
@@ -441,7 +454,7 @@ export async function runNativeCheckers(opts = {}) {
         file: '.',
         line: 1,
         message: `${tool} ${r.timedOut ? 'timed out' : 'exceeded maxBuffer'} — output may be incomplete`,
-        evidence: r.timedOut ? 'timedOut' : 'truncated',
+        evidence: `${tool}:${r.timedOut ? 'timedOut' : 'truncated'}`,
       });
     }
   };
@@ -449,9 +462,9 @@ export async function runNativeCheckers(opts = {}) {
   // 1. JS/TS: oxlint / biome / tsc
   if (langs.has('javascript') || langs.has('typescript')) {
     tasks.push((async () => {
-      const localOxlint = join(rootDir, 'node_modules', '.bin', process.platform === 'win32' ? 'oxlint.cmd' : 'oxlint');
+      const localOxlint = join(absRoot, 'node_modules', '.bin', process.platform === 'win32' ? 'oxlint.cmd' : 'oxlint');
       const bin = existsSync(localOxlint) ? localOxlint : 'oxlint';
-      const r = await runToolSafe(bin, ['--format', 'json', '.'], rootDir, 5000, { allowNpmCmdShim: true, execFileImpl });
+      const r = await runToolSafe(bin, ['--format', 'json', '.'], absRoot, 5000, { allowNpmCmdShim: true, execFileImpl });
       if (!r.available) return;
       recordToolMeta('oxlint', r);
       try {
@@ -464,7 +477,7 @@ export async function runNativeCheckers(opts = {}) {
             severity: 'HIGH',
             cwe: 'CWE-1006',
             confidence: 0.95,
-            file: normRel(rootDir, d.filename || ''),
+            file: normRel(absRoot, d.filename || ''),
             line: Number(d.labels?.[0]?.span?.line || 1),
             message: String(d.message || 'oxlint error').slice(0, 140),
             evidence: 'oxlint',
@@ -489,9 +502,9 @@ export async function runNativeCheckers(opts = {}) {
 
     if (safeManifests.biomeJsonPaths?.length > 0) {
       tasks.push((async () => {
-        const localBiome = join(rootDir, 'node_modules', '.bin', process.platform === 'win32' ? 'biome.cmd' : 'biome');
+        const localBiome = join(absRoot, 'node_modules', '.bin', process.platform === 'win32' ? 'biome.cmd' : 'biome');
         const bin = existsSync(localBiome) ? localBiome : 'biome';
-        const r = await runToolSafe(bin, ['check', '--reporter=json', '.'], rootDir, 5000, { allowNpmCmdShim: true, execFileImpl });
+        const r = await runToolSafe(bin, ['check', '--reporter=json', '.'], absRoot, 5000, { allowNpmCmdShim: true, execFileImpl });
         if (!r.available) return;
         recordToolMeta('biome', r);
         try {
@@ -504,7 +517,7 @@ export async function runNativeCheckers(opts = {}) {
               severity: 'HIGH',
               cwe: 'CWE-1006',
               confidence: 0.94,
-              file: normRel(rootDir, d.location?.path?.file || ''),
+              file: normRel(absRoot, d.location?.path?.file || ''),
               line: 1,
               message: String(d.description || 'Biome diagnostic').slice(0, 140),
               evidence: d.category || 'biome',
@@ -530,7 +543,6 @@ export async function runNativeCheckers(opts = {}) {
 
     if (safeManifests.tsconfigPaths?.length > 0) {
       tasks.push((async () => {
-        const absRoot = resolve(rootDir || '.');
         const tscBinName = process.platform === 'win32' ? 'tsc.cmd' : 'tsc';
         const rootLocalTsc = join(absRoot, 'node_modules', '.bin', tscBinName);
         const configs = safeManifests.tsconfigPaths.slice(0, 6);
@@ -581,7 +593,7 @@ export async function runNativeCheckers(opts = {}) {
   // 2. Python: ruff + zero-mutation python ast.parse (writes 0 .pyc files)
   if (langs.has('python')) {
     tasks.push((async () => {
-      const r = await runToolSafe('ruff', ['check', '--output-format', 'json', '.'], rootDir, 5000, { execFileImpl });
+      const r = await runToolSafe('ruff', ['check', '--output-format', 'json', '.'], absRoot, 5000, { execFileImpl });
       if (!r.available) return;
       recordToolMeta('ruff', r);
       try {
@@ -597,7 +609,7 @@ export async function runNativeCheckers(opts = {}) {
             severity: isHighRuff(d) ? 'HIGH' : 'MEDIUM',
             cwe: 'CWE-1006',
             confidence: 0.94,
-            file: normRel(rootDir, d.filename || ''),
+            file: normRel(absRoot, d.filename || ''),
             line: Number(d.location?.row || 1),
             message: String(d.message || 'ruff lint error').slice(0, 140),
             evidence: d.code || 'ruff',
@@ -639,13 +651,13 @@ export async function runNativeCheckers(opts = {}) {
           'print(json.dumps(errs))',
         ].join('\n');
         const stdinJson = JSON.stringify(pyFiles);
-        let r = await runToolSafe('python', ['-X', 'utf8', '-B', '-c', pyScript], rootDir, 5000, {
+        let r = await runToolSafe('python', ['-X', 'utf8', '-B', '-c', pyScript], absRoot, 5000, {
           stdinText: stdinJson,
           allowNpmCmdShim: false,
           execFileImpl,
         });
         if (!r.available) {
-          r = await runToolSafe('python3', ['-X', 'utf8', '-B', '-c', pyScript], rootDir, 5000, {
+          r = await runToolSafe('python3', ['-X', 'utf8', '-B', '-c', pyScript], absRoot, 5000, {
             stdinText: stdinJson,
             allowNpmCmdShim: false,
             execFileImpl,
@@ -661,7 +673,7 @@ export async function runNativeCheckers(opts = {}) {
               severity: 'CRITICAL',
               cwe: 'CWE-1006',
               confidence: 0.99,
-              file: normRel(rootDir, e.file),
+              file: normRel(absRoot, e.file),
               line: Number(e.line || 1),
               message: `Python SyntaxError: ${e.msg}`,
               evidence: 'python ast.parse',
@@ -689,7 +701,7 @@ export async function runNativeCheckers(opts = {}) {
   // 3. Go: go vet
   if (langs.has('go') && safeManifests.goModPaths?.length > 0) {
     tasks.push((async () => {
-      const modDirs = uniqueManifestDirs(safeManifests.goModPaths, rootDir, 6);
+      const modDirs = uniqueManifestDirs(safeManifests.goModPaths, absRoot, 6);
       let matchedCount = 0;
       for (const modDir of modDirs) {
         const r = await runToolSafe('go', ['vet', './...'], modDir, 7000, { execFileImpl });
@@ -707,7 +719,7 @@ export async function runNativeCheckers(opts = {}) {
                 severity: 'HIGH',
                 cwe: 'CWE-1006',
                 confidence: 0.96,
-                file: resolveDiagPath(rootDir, modDir, m[1].trim()),
+                file: resolveDiagPath(absRoot, modDir, m[1].trim()),
                 line: Number(m[2]),
                 message: m[3].slice(0, 140),
                 evidence: 'go vet',
@@ -723,7 +735,6 @@ export async function runNativeCheckers(opts = {}) {
   // 4. Rust: cargo check
   if (langs.has('rust') && safeManifests.cargoTomlPaths?.length > 0) {
     tasks.push((async () => {
-      const absRoot = resolve(rootDir || '.');
       const allCrateDirs = uniqueManifestDirs(safeManifests.cargoTomlPaths, absRoot, 64);
       const workspaceEntries = [];
       for (const dir of allCrateDirs) {
