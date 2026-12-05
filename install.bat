@@ -208,8 +208,10 @@ goto :EOF
 if defined NODE_EXE goto :EOF
 if "%~1"=="" goto :EOF
 if not exist "%~1" goto :EOF
+set "_NODE_CAND=%~1"
 set "_NODE_MAJOR="
-for /f "usebackq tokens=1 delims=v." %%V in (`""%~1" -v" 2^>nul`) do set "_NODE_MAJOR=%%V"
+for /f "usebackq tokens=1 delims=v." %%V in (`""%%_NODE_CAND%%" -v" 2^>nul`) do set "_NODE_MAJOR=%%V"
+set "_NODE_CAND="
 if not defined _NODE_MAJOR goto :EOF
 for /f "delims=0123456789" %%X in ("%_NODE_MAJOR%") do goto :EOF
 if %_NODE_MAJOR% GEQ 22 set "NODE_EXE=%~1"

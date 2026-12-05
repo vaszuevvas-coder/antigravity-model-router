@@ -510,16 +510,34 @@ export function maintainCacheDir(cacheDir) {
           const strategic = comp?.strategicNotifiedEpochs && typeof comp.strategicNotifiedEpochs === 'object' && !Array.isArray(comp.strategicNotifiedEpochs)
             ? comp.strategicNotifiedEpochs
             : {};
-          const keys = Array.from(new Set([...Object.keys(epochs), ...Object.keys(resets), ...Object.keys(strategic)]))
-            .filter((k) => k && !UNSAFE_COMPACTION_KEYS.has(k));
-          keys.sort((a, b) => (Number(resets[b] || 0) || 0) - (Number(resets[a] || 0) || 0));
+          const reinjected = comp?.reinjectedCheckpoints && typeof comp.reinjectedCheckpoints === 'object' && !Array.isArray(comp.reinjectedCheckpoints)
+            ? comp.reinjectedCheckpoints
+            : {};
+          const activity = comp?.activityTimestamps && typeof comp.activityTimestamps === 'object' && !Array.isArray(comp.activityTimestamps)
+            ? comp.activityTimestamps
+            : {};
+          const keys = Array.from(
+            new Set([
+              ...Object.keys(epochs),
+              ...Object.keys(resets),
+              ...Object.keys(strategic),
+              ...Object.keys(reinjected),
+              ...Object.keys(activity),
+            ])
+          ).filter((k) => k && !UNSAFE_COMPACTION_KEYS.has(k));
+          const recency = (k) => Math.max(Number(activity[k] || 0) || 0, Number(resets[k] || 0) || 0);
+          keys.sort((a, b) => recency(b) - recency(a));
           const nextEp = {};
           const nextRs = {};
           const nextStrategic = {};
+          const nextReinjected = {};
+          const nextActivity = {};
           for (const k of keys.slice(0, 64)) {
             if (Object.hasOwn(epochs, k)) nextEp[k] = epochs[k];
             if (Object.hasOwn(resets, k)) nextRs[k] = resets[k];
             if (Object.hasOwn(strategic, k)) nextStrategic[k] = strategic[k];
+            if (Object.hasOwn(reinjected, k)) nextReinjected[k] = reinjected[k];
+            if (Object.hasOwn(activity, k)) nextActivity[k] = activity[k];
           }
           atomicWriteJsonSync(
             compFile,
@@ -527,6 +545,8 @@ export function maintainCacheDir(cacheDir) {
               epochs: nextEp,
               resetTimestamps: nextRs,
               strategicNotifiedEpochs: nextStrategic,
+              reinjectedCheckpoints: nextReinjected,
+              activityTimestamps: nextActivity,
               totalCompactions: Number(comp?.totalCompactions || 0),
             },
             { spaces: 0 }
@@ -639,7 +659,7 @@ function isSubPath(parentPath, childPath) {
   const child = normalizePathForCompare(childPath);
   if (!parent || !child || parent === child) return false;
   const rel = path.relative(parent, child);
-  return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel);
+  return Boolean(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
 function resolveTargetDir(customTarget) {
@@ -653,14 +673,17 @@ function getExternalBackupPath(destRoot) {
   return path.join(path.dirname(destRoot), `${PLUGIN_NAME}-state.backup.json`);
 }
 
-function safeParseJsonObject(filePath) {
+function safeParseJsonObject(filePath, { throwOnIoError = false } = {}) {
   try {
-    if (!filePath || !fs.existsSync(filePath)) return null;
-    const parsed = safeReadJsonSync(filePath, () => null, { selfHeal: false });
+    if (!filePath) return null;
+    if (!throwOnIoError && !fs.existsSync(filePath)) return null;
+    const parsed = safeReadJsonSync(filePath, () => null, { selfHeal: false, throwOnIoError });
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       return parsed;
     }
-  } catch {}
+  } catch (err) {
+    if (throwOnIoError && err?.code !== 'EISDIR' && err?.code !== 'ENOTDIR') throw err;
+  }
   return null;
 }
 
@@ -701,7 +724,7 @@ export function createStateBackup(destRoot, externalBackupPath = '') {
 
 function computeMergedState(srcStatePath, destStatePath, fallbackExistingState = null, options = {}) {
   const srcState = safeParseJsonObject(srcStatePath) || {};
-  const diskExisting = safeParseJsonObject(destStatePath);
+  const diskExisting = safeParseJsonObject(destStatePath, { throwOnIoError: true });
   const existingState = diskExisting || (fallbackExistingState && typeof fallbackExistingState === 'object' ? fallbackExistingState : {});
   const isAlreadyConfigured =
     existingState.onboardingCompleted === true || existingState.hardwareProfiled === true;
@@ -787,7 +810,7 @@ function mergeAndWriteMcpConfigSync(srcPath, destPath, destRoot, options = {}) {
   return withFileLockSync(destPath, () => {
     const existingMcp = safeParseJsonObject(destPath);
     const installedStatePath = path.join(destRoot, 'router-state.json');
-    const existingState = safeParseJsonObject(installedStatePath) || options.fallbackExistingState || {};
+    const existingState = safeParseJsonObject(installedStatePath, { throwOnIoError: true }) || options.fallbackExistingState || {};
     const sysRam = detectCpuAndRam();
     const maxRamCapMb = computeMaxRamBudgetMb(sysRam.totalRamMb);
     const fallbackRamMb = sysRam.recommendedRamBudgetMb;
@@ -840,7 +863,7 @@ function copyRecursive(src, dest, destRoot = dest, options = {}, depth = 0, visi
     const rootCmp = process.platform === 'win32' ? effectiveSrcRoot.toLowerCase() : effectiveSrcRoot;
     const candCmp = process.platform === 'win32' ? candidateRealPath.toLowerCase() : candidateRealPath;
     const rel = path.relative(rootCmp, candCmp);
-    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+    return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
   };
 
   try {
@@ -1054,7 +1077,24 @@ export function runUninstall(rawOpts = {}) {
   let backupPath = '';
   if (!purge) {
     const internalBackupFile = path.join(destRoot, '.cache', 'router-state.backup.json');
-    const recoverableState = safeParseJsonObject(path.join(destRoot, 'router-state.json')) || safeParseJsonObject(internalBackupFile);
+    let recoverableState = null;
+    try {
+      recoverableState =
+        safeParseJsonObject(path.join(destRoot, 'router-state.json'), { throwOnIoError: true }) ||
+        safeParseJsonObject(internalBackupFile, { throwOnIoError: true });
+    } catch (err) {
+      const msg = isRu
+        ? `[ОШИБКА] Отказ удаления: не удалось прочитать настройки в ${destRoot} (${err?.code || err?.message}). Закройте блокирующий процесс или используйте --purge.`
+        : `[ERROR] Aborting uninstall: failed to read settings in ${destRoot} (${err?.code || err?.message}). Release file lock or pass --purge.`;
+      errLog(msg);
+      return {
+        ok: false,
+        removed: false,
+        targetDir: destRoot,
+        backupPath: '',
+        error: msg,
+      };
+    }
     if (recoverableState) {
       const backupRes = createStateBackup(destRoot, externalBackup);
       if (backupRes.ok && backupRes.externalBackupPath) {
@@ -1159,7 +1199,26 @@ export function runInstall(rawOpts = {}) {
   const destStatePath = path.join(destRoot, 'router-state.json');
   const internalBackupPath = path.join(destRoot, '.cache', 'router-state.backup.json');
   const externalBackupPath = getExternalBackupPath(destRoot);
-  const existingDestState = safeParseJsonObject(destStatePath);
+  let existingDestState = null;
+  try {
+    existingDestState = safeParseJsonObject(destStatePath, { throwOnIoError: true });
+  } catch (err) {
+    const msg = isRu
+      ? `[ОШИБКА] Не удалось прочитать существующие настройки в ${destStatePath} (${err?.code || err?.message}). Закройте блокирующий процесс и повторите.`
+      : `[ERROR] Failed to read existing settings at ${destStatePath} (${err?.code || err?.message}). Release file lock and retry.`;
+    errLog(msg);
+    return {
+      ok: false,
+      dryRun: Boolean(dryRun),
+      targetDir: destRoot,
+      version,
+      inPlace,
+      orphansRemoved: 0,
+      globalDupesRemoved: 0,
+      restoredFromBackup: false,
+      error: msg,
+    };
+  }
   let fallbackBackupState = null;
   let fallbackBackupSource = '';
   if (!existingDestState) {
@@ -1177,7 +1236,26 @@ export function runInstall(rawOpts = {}) {
   }
 
   if (dryRun) {
-    const previewState = computeMergedState(srcStatePath, destStatePath, fallbackBackupState, { preferredLang: installLang });
+    let previewState;
+    try {
+      previewState = computeMergedState(srcStatePath, destStatePath, fallbackBackupState, { preferredLang: installLang });
+    } catch (err) {
+      const msg = isRu
+        ? `[ОШИБКА] Не удалось прочитать существующие настройки в ${destStatePath} (${err?.code || err?.message}). Закройте блокирующий процесс и повторите.`
+        : `[ERROR] Failed to read existing settings at ${destStatePath} (${err?.code || err?.message}). Release file lock and retry.`;
+      errLog(msg);
+      return {
+        ok: false,
+        dryRun: true,
+        targetDir: destRoot,
+        version,
+        inPlace,
+        orphansRemoved: 0,
+        globalDupesRemoved: 0,
+        restoredFromBackup: Boolean(fallbackBackupState),
+        error: msg,
+      };
+    }
     log(isRu ? `[DRY-RUN] Версия: v${version}` : `[DRY-RUN] Version: v${version}`);
     log(isRu ? `[DRY-RUN] Целевая папка: ${destRoot}` : `[DRY-RUN] Target directory: ${destRoot}`);
     log(
