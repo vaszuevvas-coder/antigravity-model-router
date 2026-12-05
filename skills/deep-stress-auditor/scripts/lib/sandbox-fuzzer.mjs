@@ -271,7 +271,7 @@ export async function runSandboxedPropertyFuzz(fileResults, { maxModules = 80, t
   const findings = [];
   if (candidates.length === 0) return findings;
 
-  const PER_MODULE_TIMEOUT_MS = process.env.CI ? 12000 : 4000;
+  const PER_MODULE_TIMEOUT_MS = process.env.CI ? 8000 : 4000;
   const MIN_MODULE_BUDGET_MS = 50;
   const effectiveTotalTimeoutMs =
     typeof totalTimeoutMs === 'number' && !Number.isNaN(totalTimeoutMs) ? totalTimeoutMs : (process.env.CI ? 55000 : 25000);

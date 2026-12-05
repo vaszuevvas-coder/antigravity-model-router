@@ -8,7 +8,7 @@
  *   - Engine E: Opt-In Idle Shadow Micro-Tests (disabled by default, abortable child process)
  */
 
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import os from 'node:os';
@@ -842,41 +842,149 @@ const GIT_DIFF_EXCLUDE_PATHSPECS = [
   ':(exclude)yarn.lock',
 ];
 
+function terminateSentinelChildTree(child) {
+  if (!child) return;
+  const pid = Number(child.pid);
+  if (process.platform === 'win32') {
+    if (Number.isInteger(pid) && pid > 0) {
+      try {
+        execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 2500 }, () => {});
+      } catch {}
+    }
+    try { child.kill('SIGKILL'); } catch {}
+    return;
+  }
+  if (Number.isInteger(pid) && pid > 1 && pid !== process.pid && pid !== process.ppid) {
+    try {
+      process.kill(-pid, 'SIGKILL');
+      return;
+    } catch {}
+  }
+  try { child.kill('SIGKILL'); } catch {}
+}
+
 function execFileWithAbort(bin, args, options = {}) {
   return new Promise((resolvePromise) => {
     let child = null;
+    let settled = false;
+    let aborted = false;
+    let timedOut = false;
+    let stdout = '';
+    let stderr = '';
+    let timeoutTimer = null;
+    const MAX_CAPTURE_BYTES = 65536;
+
+    const cleanup = () => {
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = null;
+      }
+      if (options.signal && typeof options.signal.removeEventListener === 'function') {
+        try { options.signal.removeEventListener('abort', onAbort); } catch {}
+      }
+    };
+
+    const finish = (payload) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (child && options.onChildExit) {
+        try { options.onChildExit(child); } catch {}
+      }
+      resolvePromise(payload);
+    };
+
+    const onAbort = () => {
+      aborted = true;
+      terminateSentinelChildTree(child);
+    };
+
+    if (options.signal?.aborted) {
+      finish({
+        ok: false,
+        aborted: true,
+        errorCode: 'ABORT_ERR',
+        stdout: '',
+        stderr: '',
+        error: 'The operation was aborted',
+      });
+      return;
+    }
+
     try {
-      child = execFile(bin, args, options, (err, stdout, stderr) => {
-        if (options.onChildExit) options.onChildExit(child);
-        if (err) {
-          const aborted = Boolean(err.name === 'AbortError' || err.code === 'ABORT_ERR' || options.signal?.aborted);
-          resolvePromise({
-            ok: false,
-            aborted,
-            errorCode: err.code || '',
-            stdout: String(stdout || ''),
-            stderr: String(stderr || ''),
-            error: err.message || 'Process failed',
+      child = spawn(bin, args, {
+        cwd: options.cwd,
+        env: options.env,
+        windowsHide: options.windowsHide !== false,
+        detached: process.platform !== 'win32',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      if (options.onChildSpawn) options.onChildSpawn(child);
+
+      if (options.signal && typeof options.signal.addEventListener === 'function') {
+        options.signal.addEventListener('abort', onAbort, { once: true });
+      }
+      if (Number.isFinite(Number(options.timeout)) && Number(options.timeout) > 0) {
+        timeoutTimer = setTimeout(() => {
+          timedOut = true;
+          terminateSentinelChildTree(child);
+        }, Number(options.timeout));
+      }
+
+      child.stdout?.on('data', (chunk) => {
+        if (stdout.length < MAX_CAPTURE_BYTES) {
+          stdout += chunk.toString('utf8').slice(0, MAX_CAPTURE_BYTES - stdout.length);
+        }
+      });
+      child.stderr?.on('data', (chunk) => {
+        if (stderr.length < MAX_CAPTURE_BYTES) {
+          stderr += chunk.toString('utf8').slice(0, MAX_CAPTURE_BYTES - stderr.length);
+        }
+      });
+
+      child.once('error', (err) => {
+        const isAborted = Boolean(aborted || options.signal?.aborted || err?.name === 'AbortError' || err?.code === 'ABORT_ERR');
+        finish({
+          ok: false,
+          aborted: isAborted,
+          errorCode: err?.code || (isAborted ? 'ABORT_ERR' : ''),
+          stdout,
+          stderr,
+          error: err?.message || 'Process failed',
+        });
+      });
+
+      child.once('close', (code, signal) => {
+        const isAborted = Boolean(aborted || options.signal?.aborted);
+        if (code === 0 && !signal && !isAborted && !timedOut) {
+          finish({
+            ok: true,
+            aborted: false,
+            errorCode: '',
+            stdout,
+            stderr,
           });
           return;
         }
-        resolvePromise({
-          ok: true,
-          aborted: false,
-          errorCode: '',
-          stdout: String(stdout || ''),
-          stderr: String(stderr || ''),
+        finish({
+          ok: false,
+          aborted: isAborted,
+          errorCode: isAborted ? 'ABORT_ERR' : (timedOut ? 'ETIMEDOUT' : (signal || String(code ?? ''))),
+          stdout,
+          stderr,
+          error: isAborted
+            ? 'The operation was aborted'
+            : (timedOut ? `Process timed out after ${options.timeout}ms` : `Process exited with code ${code ?? signal ?? 1}`),
         });
       });
-      if (options.onChildSpawn) options.onChildSpawn(child);
     } catch (err) {
-      resolvePromise({
+      finish({
         ok: false,
         aborted: Boolean(options.signal?.aborted),
         errorCode: err?.code || '',
         stdout: '',
         stderr: '',
-        error: err.message || 'Spawn failed',
+        error: err?.message || 'Spawn failed',
       });
     }
   });
@@ -1338,13 +1446,13 @@ export class BackgroundSentinel {
     }
     for (const proc of this.activeChildProcs) {
       try {
-        proc.kill();
+        terminateSentinelChildTree(proc);
       } catch {}
     }
     this.activeChildProcs.clear();
     if (this.activeChildProc) {
       try {
-        this.activeChildProc.kill();
+        terminateSentinelChildTree(this.activeChildProc);
       } catch {}
       this.activeChildProc = null;
     }
