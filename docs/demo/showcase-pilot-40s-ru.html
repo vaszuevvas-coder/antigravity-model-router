@@ -1023,15 +1023,52 @@
         if (videoEl) videoEl.classList.remove('active');
       }
 
+      function normalizeSubtitleCues(cues) {
+        if (!Array.isArray(cues)) return;
+        for (let i = 0; i < cues.length; i++) {
+          const c = cues[i];
+          const words = c && Array.isArray(c.words) ? c.words : null;
+          if (!words || words.length === 0) continue;
+          let minS = words[0].s;
+          let maxE = words[0].e;
+          for (let j = 1; j < words.length; j++) {
+            if (words[j].s < minS) minS = words[j].s;
+            if (words[j].e > maxE) maxE = words[j].e;
+          }
+          const targetStart = clamp(minS, c.startMs, c.endMs);
+          const targetEnd = Math.max(targetStart, c.endMs);
+          if (maxE > targetEnd || minS < c.startMs) {
+            const rawSpan = Math.max(1, maxE - minS);
+            const targetSpan = Math.max(0, targetEnd - targetStart);
+            for (let j = 0; j < words.length; j++) {
+              const s = Math.round(targetStart + ((words[j].s - minS) / rawSpan) * targetSpan);
+              const e = Math.round(targetStart + ((words[j].e - minS) / rawSpan) * targetSpan);
+              words[j].s = clamp(s, c.startMs, targetEnd);
+              words[j].e = clamp(Math.max(words[j].s, e), c.startMs, targetEnd);
+            }
+          }
+        }
+      }
+      normalizeSubtitleCues(SUBTITLES);
+
       let lastSubKey = '';
       function updateCinemaSubtitle(tSec) {
         if (!cinemaSubBar) return;
         const tMs = Math.round(tSec * 1000);
         let cue = null;
+        let winStart = 0;
+        let winEnd = 0;
         for (let i = 0; i < SUBTITLES.length; i++) {
           const c = SUBTITLES[i];
-          if (tMs >= c.startMs - 40 && tMs <= c.endMs + 140) {
+          const prevCue = i > 0 ? SUBTITLES[i - 1] : null;
+          const nextCue = i < SUBTITLES.length - 1 ? SUBTITLES[i + 1] : null;
+          const cWinEnd = nextCue ? Math.max(c.startMs, Math.min(c.endMs + 140, nextCue.startMs)) : c.endMs + 140;
+          const prevWinEnd = prevCue ? Math.max(prevCue.startMs, Math.min(prevCue.endMs + 140, c.startMs)) : -Infinity;
+          const cWinStart = prevCue ? Math.max(c.startMs - 40, prevWinEnd) : c.startMs - 40;
+          if (tMs >= cWinStart && (nextCue ? tMs < cWinEnd : tMs <= cWinEnd)) {
             cue = c;
+            winStart = cWinStart;
+            winEnd = cWinEnd;
             break;
           }
         }
@@ -1042,21 +1079,27 @@
           }
           return;
         }
-        const fadeIn = clamp((tMs - (cue.startMs - 40)) / 120, 0, 1);
-        const fadeOut = clamp(((cue.endMs + 140) - tMs) / 140, 0, 1);
+        const fadeIn = clamp((tMs - winStart) / 120, 0, 1);
+        const fadeOutDur = Math.max(0, winEnd - cue.endMs);
+        const fadeOut = fadeOutDur > 0 ? clamp((winEnd - tMs) / fadeOutDur, 0, 1) : 1;
         cinemaSubBar.style.opacity = Math.min(fadeIn, fadeOut).toFixed(3);
         const words = cue.words || [];
         let activeIdx = -1;
+        let spokenCount = 0;
         for (let i = 0; i < words.length; i++) {
           if (tMs >= words[i].s && tMs <= words[i].e + 80) activeIdx = i;
+          if (tMs > words[i].e) spokenCount = i + 1;
         }
-        const subKey = cue.startMs + ':' + activeIdx;
+        if (activeIdx === -1 && words.length > 0 && tMs > words[words.length - 1].e + 80) {
+          activeIdx = words.length;
+        }
+        const subKey = cue.startMs + ':' + activeIdx + ':' + spokenCount;
         if (subKey !== lastSubKey) {
           lastSubKey = subKey;
           if (words.length > 0) {
             cinemaSubBar.innerHTML = words
               .map((w, idx) => {
-                const cls = idx === activeIdx ? 'cinema-sub-word active' : (idx < activeIdx ? 'cinema-sub-word spoken' : 'cinema-sub-word');
+                const cls = idx === activeIdx ? 'cinema-sub-word active' : (idx < activeIdx || tMs > w.e ? 'cinema-sub-word spoken' : 'cinema-sub-word');
                 return '<span class="' + cls + '">' + String(w.t || '').replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</span>';
               })
               .join(' ');
@@ -1087,6 +1130,7 @@
       }
 
       let currentTime = 0;
+      let isScrubbing = false;
 
       function applyTime(tSec) {
         const t = clamp(Number(tSec) || 0, 0, DURATION);
@@ -1095,7 +1139,7 @@
         const ctlClk = document.getElementById('ctlClock');
         if (ctlClk) ctlClk.textContent = fmtClock(t);
         const scrub = document.getElementById('timeScrub');
-        if (scrub && document.activeElement !== scrub) scrub.value = t.toFixed(2);
+        if (scrub && !isScrubbing) scrub.value = t.toFixed(2);
 
         // Active scene & chapter
         let scene = SCENES[0];
@@ -1244,7 +1288,7 @@
           const pill = document.getElementById('stormTokPill');
           if (pill) {
             const toks = Math.round(14200 + localP * 104200);
-            pill.textContent = '+' + String(toks).replace(/B(?=(d{3})+(?!d))/g, ' ') + ' токенов';
+            pill.textContent = '+' + String(toks).replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + ' токенов';
           }
         }
 
@@ -1287,7 +1331,7 @@
           const cnt = Math.round(3018 * easeOutCubic(clamp(localP * 1.25, 0, 1)));
           const slVal = document.getElementById('slateCountVal');
           const slHead = document.getElementById('slateHeadline');
-          if (slVal) slVal.textContent = String(cnt).replace(/B(?=(d{3})+(?!d))/g, ' ');
+          if (slVal) slVal.textContent = String(cnt).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
           if (slHead) {
             slHead.style.transform = 'translateY(' + ((1 - rv) * 95).toFixed(1) + 'px) scale(' + (0.94 + rv * 0.06).toFixed(3) + ')';
             slHead.style.opacity = rv.toFixed(3);
@@ -1740,9 +1784,26 @@
             rafId = window.requestAnimationFrame(tick);
           }
         });
-        document.getElementById('timeScrub').addEventListener('input', (e) => {
-          applyTime(Number(e.target.value));
-        });
+        const scrubEl = document.getElementById('timeScrub');
+        if (scrubEl) {
+          const startScrub = () => { isScrubbing = true; };
+          const endScrub = () => { isScrubbing = false; };
+          scrubEl.addEventListener('pointerdown', startScrub);
+          scrubEl.addEventListener('mousedown', startScrub);
+          scrubEl.addEventListener('touchstart', startScrub, { passive: true });
+          scrubEl.addEventListener('pointerup', endScrub);
+          scrubEl.addEventListener('pointercancel', endScrub);
+          scrubEl.addEventListener('mouseup', endScrub);
+          scrubEl.addEventListener('touchend', endScrub);
+          scrubEl.addEventListener('touchcancel', endScrub);
+          scrubEl.addEventListener('change', endScrub);
+          scrubEl.addEventListener('blur', endScrub);
+          window.addEventListener('pointerup', endScrub);
+          window.addEventListener('mouseup', endScrub);
+          scrubEl.addEventListener('input', (e) => {
+            applyTime(Number(e.target.value));
+          });
+        }
         document.querySelectorAll('[data-jump]').forEach((b) => {
           b.addEventListener('click', () => applyTime(Number(b.getAttribute('data-jump'))));
         });
