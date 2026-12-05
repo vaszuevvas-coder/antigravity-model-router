@@ -4,7 +4,22 @@
 
 All notable changes to **The Tunnel** (`antigravity-model-router`) are documented in this file in accordance with [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [SemVer](https://semver.org/).
 
-> The timeline from `v3.8.0` to `v4.12.9` was reconstructed from development logs and verified against the codebase (`60` primary / `74` total core ESM modules, `11` built-in core skills, and `268` automated test suites).
+> The timeline from `v3.8.0` to `v4.13.0` was reconstructed from development logs and verified against the codebase (`60` primary / `74` total core ESM modules, `11` built-in core skills, and `268` automated test suites).
+
+---
+
+## [4.13.0] — 2026-12-05
+
+### Fixed & Hardened (100% Green Cross-Platform CI Matrix — Linux, macOS Apple Silicon & Windows, Node 22/24)
+- **Subprocess Process-Group Isolation & Signal Hygiene (`67696b2`, `4090e99`, `44be419`, `81d16bb`)**:
+  - Isolated POSIX/Windows child process trees with deterministic `SIGKILL` tree cleanup in [core/auto-verifier.mjs](core/auto-verifier.mjs) and [core/background-sentinel.mjs](core/background-sentinel.mjs), fixing Node 22 `SIGTERM` hangs and `ENOENT` races on `child.kill(0)`.
+  - Resolved Linux `SIGKILL` mutation-guard hangs in [core/cpu-mutation-guard.mjs](core/cpu-mutation-guard.mjs) and tuned CI fuzz module budgets in [skills/deep-stress-auditor/scripts/lib/sandbox-fuzzer.mjs](skills/deep-stress-auditor/scripts/lib/sandbox-fuzzer.mjs).
+- **macOS `/private/var` Canonicalization, APFS Locks & Apple Silicon Probes (`d31d6d9`, `44be419`)**:
+  - Normalized macOS `/var` → `/private/var` symlinked temp roots across [core/security-guard.mjs](core/security-guard.mjs), [core/cpu-sbfl-healer.mjs](core/cpu-sbfl-healer.mjs), [core/ram-memory-engine.mjs](core/ram-memory-engine.mjs), [scripts/pack-standalone-graph.mjs](scripts/pack-standalone-graph.mjs), and [tests/helpers/router-test-env.mjs](tests/helpers/router-test-env.mjs).
+  - Added APFS `EINVAL` lock retry in [core/safe-json.mjs](core/safe-json.mjs), Apple Silicon CPU/GPU probes and cached Ollama detection in [core/hardware-profiler.mjs](core/hardware-profiler.mjs) and [core/gpu/gpu-shared-state.mjs](core/gpu/gpu-shared-state.mjs).
+- **Cross-OS EOL, Windows 8.3 Paths, Symlink Guards & CI Matrix (`0a78a60`, `eb5dee1`, `81d16bb`)**:
+  - Added [.gitattributes](.gitattributes) for deterministic LF/CRLF handling across Windows and POSIX, resolved Windows 8.3 short-path mismatches, symlink config guards in [sidecars/panel/server.mjs](sidecars/panel/server.mjs), and GPU-less CI test timing/event-loop budgets across `tests/*.test.mjs`.
+  - Enabled Node 24 JS actions (`FORCE_JAVASCRIPT_ACTIONS_TO_NODE24`) and `--test-reporter=spec` (`npm run test:ci`) in [.github/workflows/ci.yml](.github/workflows/ci.yml), achieving 100% green runs across `ubuntu-latest`, `macos-latest`, and `windows-latest` on Node 22 & 24.
 
 ---
 

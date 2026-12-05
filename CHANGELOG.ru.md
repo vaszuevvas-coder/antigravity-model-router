@@ -4,7 +4,22 @@
 
 Все заметные изменения в **The Tunnel** (`antigravity-model-router`) документируются в этом файле в формате [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/) и [SemVer](https://semver.org/lang/ru/).
 
-> Хронология с `v3.8.0` по `v4.12.9` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`60` основных / `74` всего ESM-модулей ядра, `11` базовых встроенных навыков и `268` наборов автотестов).
+> Хронология с `v3.8.0` по `v4.13.0` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`60` основных / `74` всего ESM-модулей ядра, `11` базовых встроенных навыков и `268` наборов автотестов).
+
+---
+
+## [4.13.0] — 2026-12-05
+
+### Исправлено и укреплено (100% зелёная кроссплатформенная матрица CI — Linux, macOS Apple Silicon и Windows, Node 22/24)
+- **Изоляция групп процессов и гигиена сигналов (`67696b2`, `4090e99`, `44be419`, `81d16bb`)**:
+  - Внедрена изоляция деревьев дочерних процессов с детерминированной зачисткой через `SIGKILL` в [core/auto-verifier.mjs](core/auto-verifier.mjs) и [core/background-sentinel.mjs](core/background-sentinel.mjs), что устранило зависания на `SIGTERM` и гонки `ENOENT` при `child.kill(0)` в Node 22.
+  - Устранены зависания `SIGKILL` в Linux в [core/cpu-mutation-guard.mjs](core/cpu-mutation-guard.mjs) и оптимизирован бюджет модулей фаззинга для CI в [skills/deep-stress-auditor/scripts/lib/sandbox-fuzzer.mjs](skills/deep-stress-auditor/scripts/lib/sandbox-fuzzer.mjs).
+- **Канонизация macOS `/private/var`, блокировки APFS и пробы Apple Silicon (`d31d6d9`, `44be419`)**:
+  - Выполнена нормализация симлинков `/var` → `/private/var` в [core/security-guard.mjs](core/security-guard.mjs), [core/cpu-sbfl-healer.mjs](core/cpu-sbfl-healer.mjs), [core/ram-memory-engine.mjs](core/ram-memory-engine.mjs), [scripts/pack-standalone-graph.mjs](scripts/pack-standalone-graph.mjs) и [tests/helpers/router-test-env.mjs](tests/helpers/router-test-env.mjs).
+  - Добавлен повтор блокировок при `EINVAL` на APFS в [core/safe-json.mjs](core/safe-json.mjs), пробы CPU/GPU для Apple Silicon и кэширование опроса Ollama в [core/hardware-profiler.mjs](core/hardware-profiler.mjs) и [core/gpu/gpu-shared-state.mjs](core/gpu/gpu-shared-state.mjs).
+- **Кроссплатформенные EOL, пути Windows 8.3, защита симлинков и матрица CI (`0a78a60`, `eb5dee1`, `81d16bb`)**:
+  - Добавлен [.gitattributes](.gitattributes) для единых переносов строк LF/CRLF, исправлены несовпадения коротких путей Windows 8.3, защита конфига от симлинков в [sidecars/panel/server.mjs](sidecars/panel/server.mjs) и тайминги тестов в CI без GPU.
+  - Включены Node 24 JS actions (`FORCE_JAVASCRIPT_ACTIONS_TO_NODE24`) и `--test-reporter=spec` (`npm run test:ci`) в [.github/workflows/ci.yml](.github/workflows/ci.yml) — вся матрица (`ubuntu-latest`, `macos-latest`, `windows-latest`, Node 22/24) проходит на 100%.
 
 ---
 

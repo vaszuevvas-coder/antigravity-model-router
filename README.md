@@ -1,16 +1,16 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="The Tunnel v4.12.9 — Engineering Cockpit &amp; Advisory Model Router for Google Antigravity" width="100%" />
+  <img src="assets/banner.svg" alt="The Tunnel v4.13.0 — Engineering Cockpit &amp; Advisory Model Router for Google Antigravity" width="100%" />
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/release-v4.12.9-2dd4bf?style=flat-square&labelColor=121316" alt="Release v4.12.9" />
+  <img src="https://img.shields.io/badge/release-v4.13.0-2dd4bf?style=flat-square&labelColor=121316" alt="Release v4.13.0" />
   <img src="https://img.shields.io/badge/node-%3E%3D22_ESM_(0_deps)-38b2ac?style=flat-square&labelColor=121316" alt="Node 22 ESM Zero Dependencies" />
   <img src="https://img.shields.io/badge/skills-11_core-d48c57?style=flat-square&labelColor=121316" alt="11 Core Skills" />
   <img src="https://img.shields.io/badge/tests-268_suites-2dd4bf?style=flat-square&labelColor=121316" alt="268 Automated Test Suites" />
   <img src="https://img.shields.io/badge/UI-EN_%2F_RU-3b82f6?style=flat-square&labelColor=121316" alt="Bilingual EN and RU" />
 </p>
 
-# The Tunnel `v4.12.9` — Local Engineering Cockpit for Google Antigravity
+# The Tunnel `v4.13.0` — Local Engineering Cockpit for Google Antigravity
 
 > **Zero-dependency (`Node.js >=22` ESM) local engineering layer for Google Antigravity:** sub-millisecond **In-RAM MCP context slicing**, **Shadow Worktree & Turn Time-Machine**, **WebGL2 Interactive Project Map**, and **advisory 3D model routing** (`Breadth × Depth × Risk`).
 
@@ -56,7 +56,7 @@ Explore real module dependencies, transitive impact waves, dependency cycles, an
 > Includes **1-line `decisionWhy` explanations** (combining 3D scope, Bayesian file fragility, quota burn-rate pacer, and circuit breaker status), **AGY 2.35+ Split-Turn Model-Switch Handoff**, and **Implicit Cache prefix stability**.
 
 <p align="center">
-  <img src="docs/media/cockpit-showcase.png" alt="The Tunnel v4.12.9 — Sidecar Control Panel (Live Capture)" width="100%" />
+  <img src="docs/media/cockpit-showcase.png" alt="The Tunnel v4.13.0 — Sidecar Control Panel (Live Capture)" width="100%" />
 </p>
 
 - **Bilingual Sidecar Control Panel (`EN ↔ RU`):** Modular tabs (`cockpit / behavior / economy / hardware / bugs / memory / settings`), Lite Mode, adaptive scaling (`90%–130%`), and built-in GitHub plugin updater.
@@ -112,7 +112,7 @@ node install.js
 Restart **Google Antigravity** (or reload the sidecar panel) to activate hooks, In-RAM MCP, and the sidecar panel.
 
 ### Option 2 — Windows 1-Click Installer (`Setup.exe`) & Portable `.zip`
-- Download `The-Tunnel-v4.12.9-Setup.exe` or `The-Tunnel-v4.12.9.zip` from [GitHub Releases](https://github.com/vaszuevvas-coder/antigravity-model-router/releases/latest).
+- Download `The-Tunnel-v4.13.0-Setup.exe` or `The-Tunnel-v4.13.0.zip` from [GitHub Releases](https://github.com/vaszuevvas-coder/antigravity-model-router/releases/latest).
 - Auto-detects OS locale (`en` / `ru`, overridable via `--lang=en|ru` or `TUNNEL_LANG`).
 - **Safe Upgrades:** `install.js` preserves live `router-state.json` (with automatic backup), removes orphaned plugin files without touching `.cache` or external skills, and updates `mcp_config.json`.
 
@@ -122,7 +122,7 @@ Restart **Google Antigravity** (or reload the sidecar panel) to activate hooks, 
 
 ```text
 antigravity-model-router/
-├── plugin.json                # Plugin manifest (The Tunnel v4.12.9)
+├── plugin.json                # Plugin manifest (The Tunnel v4.13.0)
 ├── package.json               # Scripts: test, build:ui, check:ui, audit, audit:github, lint:skills, pack
 ├── router-state.json          # Clean portable default router & guardrail template
 ├── hooks.json / mcp_config.json
