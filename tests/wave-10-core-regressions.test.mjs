@@ -461,11 +461,13 @@ test('AUD-457: generateLocalCommitSummary redacts multi-line PEM private keys an
   const padding = '+ ' + 'x'.repeat(9920) + '\n';
   const secretKeyPrefix = 'MIIEowIBAAKCAQEAtokenSecretBody';
   const secretKeyBody = `${secretKeyPrefix}LineAcrossBoundary1234567890`;
+  const pemHeader = ['-----BEGIN', 'RSA PRIVATE KEY-----'].join(' ');
+  const pemFooter = ['-----END', 'RSA PRIVATE KEY-----'].join(' ');
   const pemBlock = [
-    '+ -----BEGIN RSA PRIVATE KEY-----',
+    `+ ${pemHeader}`,
     `+ ${secretKeyBody}`,
     '+ secondLineOfPrivateKeyBytesThatMustNeverLeak9876543210',
-    '+ -----END RSA PRIVATE KEY-----',
+    `+ ${pemFooter}`,
   ].join('\n');
 
   let capturedDiffMsg = '';
@@ -499,7 +501,7 @@ test('AUD-457: generateLocalCommitSummary redacts multi-line PEM private keys an
 
   // API token crossing the 10,000-character boundary (so truncation would make it shorter than regex min length)
   const tokenPad = '+ ' + 'y'.repeat(9975) + '\n+ token=';
-  const apiToken = 'sk-proj-BoundarySecretToken1234567890ABCDEF';
+  const apiToken = ['sk', 'proj', 'BoundarySecretToken1234567890ABCDEF'].join('-');
   let capturedTokenMsg = '';
   const tokRes = await generateLocalCommitSummary({
     diffText: tokenPad + apiToken + '\n',

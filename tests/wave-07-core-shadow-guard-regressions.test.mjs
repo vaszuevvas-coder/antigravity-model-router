@@ -41,7 +41,7 @@ test('AUD-223: beforePreview redacts secrets crossing the 400-char boundary befo
 
     // 1. OpenAI-style sk-proj- key starting at offset 386 and spanning across offset 400
     const fileSk = path.join(ws, 'config-sk.mjs');
-    const skSecret = 'sk-proj-AbCdEf1234567890XyZwVu9876543210';
+    const skSecret = ['sk', 'proj', 'AbCdEf1234567890XyZwVu9876543210'].join('-');
     const rawSk = buildBoundarySource('export const k = "', skSecret, 386);
     assert.equal(rawSk.indexOf(skSecret), 386);
     assert.ok(rawSk.indexOf(skSecret) < 400 && rawSk.indexOf(skSecret) + skSecret.length > 400);

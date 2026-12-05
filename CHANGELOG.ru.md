@@ -4,7 +4,23 @@
 
 Все заметные изменения в **The Tunnel** (`antigravity-model-router`) документируются в этом файле в формате [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/) и [SemVer](https://semver.org/lang/ru/).
 
-> Хронология с `v3.8.0` по `v4.12.8` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`60` основных / `74` всего ESM-модулей ядра, `11` базовых встроенных навыков и `195` наборов автотестов).
+> Хронология с `v3.8.0` по `v4.12.9` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`60` основных / `74` всего ESM-модулей ядра, `11` базовых встроенных навыков и `268` наборов автотестов).
+
+---
+
+## [4.12.9] — 2026-12-05
+
+### Укреплено и исправлено (полное закрытие волн аудита — 433 исправления `AUD-*` за 77 коммитов и 268 наборов автотестов)
+- **Безопасность, конкурентность и отказоустойчивость ядра (`39` волн в `core/`, `c997ff9`–`a31b8df`)**:
+  - Закрыты находки аудита в [core/security-guard.mjs](core/security-guard.mjs), [core/shadow-guard.mjs](core/shadow-guard.mjs), [core/shadow-worktree.mjs](core/shadow-worktree.mjs), [core/safe-json.mjs](core/safe-json.mjs), [core/ram-memory-engine.mjs](core/ram-memory-engine.mjs), [core/ram-memory-mcp.mjs](core/ram-memory-mcp.mjs), [core/hook-runner.mjs](core/hook-runner.mjs), [core/tool-pruner.mjs](core/tool-pruner.mjs), [core/cpu-worker-pool.mjs](core/cpu-worker-pool.mjs) и `core/gpu/*`.
+  - Усилена редакция секретов на границах срезов (превью 400 символов и diff 10 КБ для PEM-ключей, API-токенов и DB URI), атомарная очистка shadow-снимков по ходам, защита от падения свободной VRAM и расчёта `num_ctx`, восстановление блокировок и инварианты IPC / path-traversal.
+- **Панель управления, карта проекта и установщики (`11` волн в `sidecars/` и корне, `ea712ef`–`529a087`)**:
+  - Исправлены граничные случаи в [sidecars/panel/server.mjs](sidecars/panel/server.mjs), [sidecars/panel/lib/panel-state-skills.mjs](sidecars/panel/lib/panel-state-skills.mjs), `sidecars/panel/ui-src/js/*`, [install.js](install.js), [install.bat](install.bat), [install.sh](install.sh) и [Установить плагин.bat](Установить%20плагин.bat) (loopback/auth, санитизация состояния, безопасность рендера карты проекта и устойчивость обновления).
+- **Навыки, скрипты сборки и демо-документация (`25` волн в `skills/`, `scripts/`, `docs/`, `fa23ef1`–`4ff6ef4`)**:
+  - Укреплены детерминированные скрипты в [scripts/pack-release.mjs](scripts/pack-release.mjs), [scripts/bump-version.mjs](scripts/bump-version.mjs), [scripts/build-panel-ui.mjs](scripts/build-panel-ui.mjs), `skills/*/scripts/*` и интерактивное демо [docs/demo/index.html](docs/demo/index.html).
+  - Улучшена передача `verifyNote` при повторных волнах wave-fixer (`e9f8832`) и гигиена синтетических фикстур секретов для оценки `100/100` в `github-publish-guard`.
+- **Расширение регрессионных тестов (`+73` набора → `268` наборов автотестов)**:
+  - Покрытие `node:test` расширено со `195` до `268` наборов автотестов, закрепляющих все исправления волн аудита (`AUD-003`–`AUD-1090`).
 
 ---
 

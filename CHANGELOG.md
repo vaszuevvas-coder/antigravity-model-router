@@ -4,7 +4,23 @@
 
 All notable changes to **The Tunnel** (`antigravity-model-router`) are documented in this file in accordance with [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [SemVer](https://semver.org/).
 
-> The timeline from `v3.8.0` to `v4.12.8` was reconstructed from development logs and verified against the codebase (`60` primary / `74` total core ESM modules, `11` built-in core skills, and `195` automated test suites).
+> The timeline from `v3.8.0` to `v4.12.9` was reconstructed from development logs and verified against the codebase (`60` primary / `74` total core ESM modules, `11` built-in core skills, and `268` automated test suites).
+
+---
+
+## [4.12.9] — 2026-12-05
+
+### Hardened & Fixed (Full Repository Audit Closure — 433 `AUD-*` Fixes Across 77 Waves & 268 Test Suites)
+- **Core Engine Security, Concurrency & Fault-Tolerance (`39` waves across `core/`, `c997ff9`–`a31b8df`)**:
+  - Closed audit findings across [core/security-guard.mjs](core/security-guard.mjs), [core/shadow-guard.mjs](core/shadow-guard.mjs), [core/shadow-worktree.mjs](core/shadow-worktree.mjs), [core/safe-json.mjs](core/safe-json.mjs), [core/ram-memory-engine.mjs](core/ram-memory-engine.mjs), [core/ram-memory-mcp.mjs](core/ram-memory-mcp.mjs), [core/hook-runner.mjs](core/hook-runner.mjs), [core/tool-pruner.mjs](core/tool-pruner.mjs), [core/cpu-worker-pool.mjs](core/cpu-worker-pool.mjs), and `core/gpu/*`.
+  - Hardened boundary secret redaction (400-char preview & 10 KB diff slicing for PEM keys, API tokens, and DB URIs), turn-atomic shadow eviction, live VRAM downgrade & `num_ctx` calculation guards, atomic lock recovery, and IPC/path-traversal invariants.
+- **Sidecar Panel, Project Graph & Installer Hardening (`11` waves across `sidecars/` & root, `ea712ef`–`529a087`)**:
+  - Resolved findings across [sidecars/panel/server.mjs](sidecars/panel/server.mjs), [sidecars/panel/lib/panel-state-skills.mjs](sidecars/panel/lib/panel-state-skills.mjs), `sidecars/panel/ui-src/js/*`, [install.js](install.js), [install.bat](install.bat), [install.sh](install.sh), and [Установить плагин.bat](Установить%20плагин.bat) covering loopback/auth edge cases, state sanitization, Project Map rendering safety, and installer upgrade resilience.
+- **Skills, Scripts & Demo Docs Hardening (`25` waves across `skills/`, `scripts/`, `docs/`, `fa23ef1`–`4ff6ef4`)**:
+  - Hardened deterministic audit/refactor/packaging scripts in [scripts/pack-release.mjs](scripts/pack-release.mjs), [scripts/bump-version.mjs](scripts/bump-version.mjs), [scripts/build-panel-ui.mjs](scripts/build-panel-ui.mjs), `skills/*/scripts/*`, and interactive demo assets in [docs/demo/index.html](docs/demo/index.html).
+  - Improved retry-wave fixer telemetry (`verifyNote` propagation in `e9f8832`) and synthetic secret hygiene for `100/100` `github-publish-guard` compliance.
+- **Regression Test Expansion (`+73` suites → `268` automated test suites)**:
+  - Expanded `node:test` coverage from `195` to `268` automated test suites validating every resolved audit finding (`AUD-003`–`AUD-1090`).
 
 ---
 

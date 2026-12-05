@@ -2,7 +2,7 @@
 chcp 65001 >nul
 setlocal EnableExtensions
 set "SCRIPT_DIR=%~dp0"
-title Установка The Tunnel v4.12.8
+title Установка The Tunnel v4.12.9
 
 set "SILENT_MODE=0"
 set "JSON_MODE=0"
