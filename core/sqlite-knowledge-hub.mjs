@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { expandQueryBilingualStems } from './cpu-reranker.mjs';
 import { safeReadJsonSync, sleepSync, updateJsonAtomicSync } from './safe-json.mjs';
 import { resolveTunnelCacheDir } from './cache-dir.mjs';
-import { redactSecretsInText } from './security-guard.mjs';
+import { detectRemoteUncHost, redactSecretsInText } from './security-guard.mjs';
 
 let DatabaseSyncCtor = null;
 try {
@@ -46,120 +46,536 @@ const UNSAFE_KEYS = new Set([
 
 let episodeIdSeq = 0;
 
-function isSafeCcrRegex(pattern = '') {
-  if (typeof pattern !== 'string' || !pattern || pattern.length > 80) return false;
-  if (/\\(?:[1-9]|k<)/.test(pattern) || /\(\?[=!<]/.test(pattern)) return false;
+const CCR_MAX_REGEX_LEN = 80;
+const CCR_MAX_BOUNDED_QUANT = 20;
+const CCR_MAX_FIXED_QUANT = 32;
+const CCR_MAX_TOTAL_FIXED_REPEAT = 32;
+const CCR_MAX_UNBOUNDED_QUANTS = 2;
+const CCR_MAX_VARIABLE_QUANTS = 4;
+const CCR_MAX_BRANCH_PRODUCT = 16;
+const CCR_MAX_BRANCH_PRODUCT_WITH_QUANT = 4;
+const CCR_LINE_TRUNCATED_SUFFIX = ' ... [line truncated]';
 
-  const groupStack = [];
-  let inCharClass = false;
-  let unboundedCount = 0;
-  let prevAtomQuantified = false;
-  let hasAtom = false;
+function isUnsafeFederatedPath(rawPath = '') {
+  const s = asStr(rawPath).trim();
+  if (!s || UNSAFE_KEYS.has(s) || /[\r\n\0]/.test(s)) return true;
+  if (/^[\\/]{2}/.test(s)) return true;
+  if (/^[A-Za-z]:(?![\\/])/.test(s)) return true;
+  if (detectRemoteUncHost(s)) return true;
+  return false;
+}
 
-  const consumeQuantifier = (idx) => {
-    const ch = pattern[idx];
-    if (ch === '*' || ch === '+' || ch === '?') {
-      const next = pattern[idx + 1] === '?' ? 2 : 1;
-      const isUnbounded = ch === '*' || ch === '+';
-      return { len: next, isUnbounded, isRepeat: true };
+function clipCcrFirstLine(fmtLine = '', safeMaxChars = 6000) {
+  if (fmtLine.length <= safeMaxChars) return fmtLine;
+  const keepLen = Math.max(0, safeMaxChars - CCR_LINE_TRUNCATED_SUFFIX.length);
+  return `${fmtLine.slice(0, keepLen)}${CCR_LINE_TRUNCATED_SUFFIX}`;
+}
+
+function createEmptyAtomSet() {
+  return { ascii: [0, 0, 0, 0], nonAsciiSpace: false, nonAsciiNonSpace: false };
+}
+
+function createAllAtomSet() {
+  return { ascii: [0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff], nonAsciiSpace: true, nonAsciiNonSpace: true };
+}
+
+function setAsciiBit(set, code) {
+  if (code < 0 || code > 127) return;
+  set.ascii[code >>> 5] = (set.ascii[code >>> 5] | (1 << (code & 31))) >>> 0;
+}
+
+function addCodeUnitFolded(set, code) {
+  if (code < 0 || code > 0xffff) {
+    set.ascii = [0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff];
+    set.nonAsciiSpace = true;
+    set.nonAsciiNonSpace = true;
+    return;
+  }
+  if (code < 128) {
+    setAsciiBit(set, code);
+    // Under non-Unicode /i mode, ASCII only case-folds within ASCII.
+    if (code >= 65 && code <= 90) setAsciiBit(set, code + 32);
+    else if (code >= 97 && code <= 122) setAsciiBit(set, code - 32);
+  } else if (/\s/.test(String.fromCharCode(code))) {
+    set.nonAsciiSpace = true;
+  } else {
+    // Conservative over-approximation covers non-ASCII case folding (e.g. σ/ς, µ/μ).
+    set.nonAsciiNonSpace = true;
+  }
+}
+
+function createShorthandAtomSet(ch) {
+  const set = createEmptyAtomSet();
+  if (ch === 'd' || ch === 'D') {
+    for (let c = 48; c <= 57; c++) setAsciiBit(set, c);
+    return ch === 'd' ? set : invertAtomSet(set, true, true);
+  }
+  if (ch === 'w' || ch === 'W') {
+    for (let c = 48; c <= 57; c++) setAsciiBit(set, c);
+    for (let c = 65; c <= 90; c++) setAsciiBit(set, c);
+    for (let c = 97; c <= 122; c++) setAsciiBit(set, c);
+    setAsciiBit(set, 95);
+    return ch === 'w' ? set : invertAtomSet(set, true, true);
+  }
+  if (ch === 's' || ch === 'S') {
+    for (const c of [9, 10, 11, 12, 13, 32]) setAsciiBit(set, c);
+    if (ch === 's') {
+      set.nonAsciiSpace = true;
+      return set;
     }
-    if (ch === '{') {
-      const m = /^\{(\d+)(?:,(\d*))?\}/.exec(pattern.slice(idx));
-      if (m) {
-        const next = m[0].length + (pattern[idx + m[0].length] === '?' ? 1 : 0);
-        const isUnbounded = m[2] === '' && m[0].includes(',');
-        return { len: next, isUnbounded, isRepeat: true };
-      }
+    return invertAtomSet(set, false, true);
+  }
+  return createAllAtomSet();
+}
+
+function unionAtomSets(a, b) {
+  return {
+    ascii: [
+      (a.ascii[0] | b.ascii[0]) >>> 0,
+      (a.ascii[1] | b.ascii[1]) >>> 0,
+      (a.ascii[2] | b.ascii[2]) >>> 0,
+      (a.ascii[3] | b.ascii[3]) >>> 0,
+    ],
+    nonAsciiSpace: Boolean(a.nonAsciiSpace || b.nonAsciiSpace),
+    nonAsciiNonSpace: Boolean(a.nonAsciiNonSpace || b.nonAsciiNonSpace),
+  };
+}
+
+function invertAtomSet(src, nonAsciiSpace = true, nonAsciiNonSpace = true) {
+  return {
+    ascii: [
+      (~src.ascii[0]) >>> 0,
+      (~src.ascii[1]) >>> 0,
+      (~src.ascii[2]) >>> 0,
+      (~src.ascii[3]) >>> 0,
+    ],
+    nonAsciiSpace,
+    nonAsciiNonSpace,
+  };
+}
+
+function canAtomSetsOverlap(a, b) {
+  if (a.nonAsciiSpace && b.nonAsciiSpace) return true;
+  if (a.nonAsciiNonSpace && b.nonAsciiNonSpace) return true;
+  return Boolean(
+    ((a.ascii[0] & b.ascii[0]) !== 0)
+    || ((a.ascii[1] & b.ascii[1]) !== 0)
+    || ((a.ascii[2] & b.ascii[2]) !== 0)
+    || ((a.ascii[3] & b.ascii[3]) !== 0)
+  );
+}
+
+function atomSetKey(s) {
+  return `${s.ascii[0]}:${s.ascii[1]}:${s.ascii[2]}:${s.ascii[3]}:${s.nonAsciiSpace ? 1 : 0}:${s.nonAsciiNonSpace ? 1 : 0}`;
+}
+
+function consumeCcrQuantifier(pattern, idx) {
+  const ch = pattern[idx];
+  if (ch === '*' || ch === '+' || ch === '?') {
+    const len = pattern[idx + 1] === '?' ? 2 : 1;
+    const min = ch === '+' ? 1 : 0;
+    const max = ch === '?' ? 1 : Infinity;
+    return {
+      len,
+      min,
+      max,
+      isUnbounded: ch === '*' || ch === '+',
+      isVariable: true,
+      invalid: false,
+    };
+  }
+  if (ch === '{') {
+    const m = /^\{(\d+)(?:,(\d*))?\}/.exec(pattern.slice(idx));
+    if (m) {
+      const len = m[0].length + (pattern[idx + m[0].length] === '?' ? 1 : 0);
+      const min = Number(m[1]);
+      const hasComma = m[0].includes(',');
+      const isUnbounded = hasComma && m[2] === '';
+      const max = !hasComma ? min : (isUnbounded ? Infinity : Number(m[2]));
+      const isVariable = max > min;
+      const invalid = !Number.isFinite(min)
+        || (isUnbounded && min > CCR_MAX_BOUNDED_QUANT)
+        || (!isUnbounded && (max < min || (isVariable ? max > CCR_MAX_BOUNDED_QUANT : max > CCR_MAX_FIXED_QUANT)));
+      return { len, min, max, isUnbounded, isVariable, invalid };
+    }
+  }
+  return null;
+}
+
+function parseCcrRegexEscape(pattern, escIdx, inCharClass) {
+  if (escIdx >= pattern.length) return null;
+  const ch = pattern[escIdx];
+  if (ch === 'd' || ch === 'D' || ch === 'w' || ch === 'W' || ch === 's' || ch === 'S') {
+    return { isClass: true, isAnchor: false, set: createShorthandAtomSet(ch), nextIdx: escIdx + 1 };
+  }
+  if (!inCharClass && (ch === 'b' || ch === 'B')) {
+    return { isClass: false, isAnchor: true, set: createEmptyAtomSet(), nextIdx: escIdx + 1 };
+  }
+  if (inCharClass && ch === 'b') {
+    const set = createEmptyAtomSet();
+    addCodeUnitFolded(set, 8);
+    return { isClass: false, isAnchor: false, code: 8, set, nextIdx: escIdx + 1 };
+  }
+  const simpleEsc = { t: 9, n: 10, v: 11, f: 12, r: 13 };
+  if (Object.hasOwn(simpleEsc, ch)) {
+    const code = simpleEsc[ch];
+    const set = createEmptyAtomSet();
+    addCodeUnitFolded(set, code);
+    return { isClass: false, isAnchor: false, code, set, nextIdx: escIdx + 1 };
+  }
+  if (ch === '0') {
+    if (/[0-7]/.test(pattern[escIdx + 1] || '')) {
+      return null;
+    }
+    const set = createEmptyAtomSet();
+    addCodeUnitFolded(set, 0);
+    return { isClass: false, isAnchor: false, code: 0, set, nextIdx: escIdx + 1 };
+  }
+  if (ch === 'x') {
+    const hex = /^[0-9a-fA-F]{2}/.exec(pattern.slice(escIdx + 1));
+    if (hex) {
+      const code = parseInt(hex[0], 16);
+      const set = createEmptyAtomSet();
+      addCodeUnitFolded(set, code);
+      return { isClass: false, isAnchor: false, code, set, nextIdx: escIdx + 3 };
+    }
+    const set = createEmptyAtomSet();
+    addCodeUnitFolded(set, 120);
+    return { isClass: false, isAnchor: false, code: 120, set, nextIdx: escIdx + 1 };
+  }
+  if (ch === 'u') {
+    const hex = /^[0-9a-fA-F]{4}/.exec(pattern.slice(escIdx + 1));
+    if (hex) {
+      const code = parseInt(hex[0], 16);
+      const set = createEmptyAtomSet();
+      addCodeUnitFolded(set, code);
+      return { isClass: false, isAnchor: false, code, set, nextIdx: escIdx + 5 };
+    }
+    const set = createEmptyAtomSet();
+    addCodeUnitFolded(set, 117);
+    return { isClass: false, isAnchor: false, code: 117, set, nextIdx: escIdx + 1 };
+  }
+  if (ch === 'c') {
+    const ctrl = /^[A-Za-z]/.exec(pattern.slice(escIdx + 1));
+    if (ctrl) {
+      const code = ctrl[0].charCodeAt(0) % 32;
+      const set = createEmptyAtomSet();
+      addCodeUnitFolded(set, code);
+      return { isClass: false, isAnchor: false, code, set, nextIdx: escIdx + 2 };
     }
     return null;
+  }
+  const code = ch.charCodeAt(0);
+  const set = createEmptyAtomSet();
+  addCodeUnitFolded(set, code);
+  return { isClass: false, isAnchor: false, code, set, nextIdx: escIdx + 1 };
+}
+
+function parseCcrCharClass(pattern, openIdx) {
+  let i = openIdx + 1;
+  if (i >= pattern.length) return null;
+  let negated = false;
+  if (pattern[i] === '^') {
+    negated = true;
+    i += 1;
+  }
+  let set = createEmptyAtomSet();
+  let hasItem = false;
+  const parseItem = (pos) => {
+    if (pattern[pos] === '\\') {
+      return parseCcrRegexEscape(pattern, pos + 1, true);
+    }
+    const code = pattern.charCodeAt(pos);
+    const s = createEmptyAtomSet();
+    addCodeUnitFolded(s, code);
+    return { isClass: false, isAnchor: false, code, set: s, nextIdx: pos + 1 };
+  };
+  while (i < pattern.length && pattern[i] !== ']') {
+    const startItem = parseItem(i);
+    if (!startItem) return null;
+    i = startItem.nextIdx;
+    hasItem = true;
+    if (!startItem.isClass && typeof startItem.code === 'number' && pattern[i] === '-' && i + 1 < pattern.length && pattern[i + 1] !== ']') {
+      const endItem = parseItem(i + 1);
+      if (!endItem) return null;
+      i = endItem.nextIdx;
+      if (!endItem.isClass && typeof endItem.code === 'number') {
+        if (startItem.code > endItem.code) return null;
+        const asciiEnd = Math.min(127, endItem.code);
+        for (let c = startItem.code; c <= asciiEnd; c++) {
+          addCodeUnitFolded(set, c);
+        }
+        if (endItem.code >= 128) {
+          set.nonAsciiSpace = true;
+          set.nonAsciiNonSpace = true;
+        }
+      } else {
+        set = unionAtomSets(set, startItem.set);
+        addCodeUnitFolded(set, 45);
+        set = unionAtomSets(set, endItem.set);
+      }
+    } else {
+      set = unionAtomSets(set, startItem.set);
+    }
+  }
+  if (i >= pattern.length || pattern[i] !== ']') return null;
+  if (!hasItem && !negated) return null;
+  return { set: negated ? invertAtomSet(set, true, true) : set, nextIdx: i + 1 };
+}
+
+function summarizeCcrNode(node) {
+  if (node.kind === 'anchor') {
+    node.summary = {
+      unionSet: createEmptyAtomSet(),
+      nullable: true,
+      hasQuant: false,
+      hasAlt: false,
+      hasBranchOverlap: false,
+      minLen: 0,
+      maxLen: 0,
+      branchFactor: 1,
+    };
+    return node.summary;
+  }
+  if (node.kind === 'atom') {
+    const q = node.quant;
+    node.summary = {
+      unionSet: node.set,
+      nullable: Boolean(q && q.min === 0),
+      hasQuant: Boolean(q),
+      hasAlt: false,
+      hasBranchOverlap: false,
+      minLen: q ? q.min : 1,
+      maxLen: q ? (q.isUnbounded ? Infinity : q.max) : 1,
+      branchFactor: 1,
+    };
+    return node.summary;
+  }
+  let unionSet = createEmptyAtomSet();
+  let anyBranchNullable = false;
+  let hasInnerQuant = false;
+  let hasInnerAlt = node.branches.length > 1;
+  let totalBranches = 0;
+  let bodyMinLen = Infinity;
+  let bodyMaxLen = 0;
+  const branchUnions = [];
+  for (const branch of node.branches) {
+    let branchNullable = true;
+    let branchProd = 1;
+    let branchMin = 0;
+    let branchMax = 0;
+    let branchUnion = createEmptyAtomSet();
+    for (const child of branch) {
+      const cs = child.summary || summarizeCcrNode(child);
+      unionSet = unionAtomSets(unionSet, cs.unionSet);
+      branchUnion = unionAtomSets(branchUnion, cs.unionSet);
+      if (!cs.nullable) branchNullable = false;
+      if (cs.hasQuant) hasInnerQuant = true;
+      if (cs.hasAlt) hasInnerAlt = true;
+      branchMin += cs.minLen;
+      branchMax = (branchMax === Infinity || cs.maxLen === Infinity) ? Infinity : (branchMax + cs.maxLen);
+      branchProd = Math.min(CCR_MAX_BRANCH_PRODUCT + 1, branchProd * cs.branchFactor);
+    }
+    branchUnions.push(branchUnion);
+    if (branchMin < bodyMinLen) bodyMinLen = branchMin;
+    if (branchMax > bodyMaxLen) bodyMaxLen = branchMax;
+    if (branchNullable) anyBranchNullable = true;
+    totalBranches = Math.min(CCR_MAX_BRANCH_PRODUCT + 1, totalBranches + branchProd);
+  }
+  if (!Number.isFinite(bodyMinLen)) bodyMinLen = 0;
+  let hasBranchOverlap = false;
+  if (branchUnions.length > 1) {
+    for (let a = 0; a < branchUnions.length && !hasBranchOverlap; a++) {
+      for (let b = a + 1; b < branchUnions.length; b++) {
+        if (canAtomSetsOverlap(branchUnions[a], branchUnions[b])) {
+          hasBranchOverlap = true;
+          break;
+        }
+      }
+    }
+  }
+  const q = node.quant;
+  const minLen = q ? bodyMinLen * q.min : bodyMinLen;
+  const maxLen = q
+    ? (q.isUnbounded ? (bodyMaxLen > 0 ? Infinity : 0) : (bodyMaxLen === Infinity ? Infinity : bodyMaxLen * q.max))
+    : bodyMaxLen;
+  node.summary = {
+    unionSet,
+    nullable: Boolean(q && q.min === 0) || anyBranchNullable,
+    bodyNullable: anyBranchNullable,
+    hasInnerQuant,
+    hasQuant: Boolean(q) || hasInnerQuant,
+    hasAlt: hasInnerAlt,
+    hasBranchOverlap,
+    minLen,
+    maxLen,
+    branchFactor: Math.max(1, totalBranches),
+  };
+  return node.summary;
+}
+
+function analyzeCcrSequenceOverlap(nodes, incomingActive) {
+  let active = incomingActive;
+  for (const node of nodes) {
+    if (node.kind === 'anchor') continue;
+    if (node.kind === 'group' && !node.quant) {
+      const isAmbiguousAlt = node.branches.length > 1
+        && (node.summary.minLen !== node.summary.maxLen || node.summary.hasBranchOverlap);
+      if (isAmbiguousAlt) {
+        for (const prev of active) {
+          if (canAtomSetsOverlap(prev.set, node.summary.unionSet)) return null;
+        }
+      }
+      const merged = new Map();
+      for (const branch of node.branches) {
+        const out = analyzeCcrSequenceOverlap(branch, active);
+        if (!out) return null;
+        for (const item of out) {
+          merged.set(atomSetKey(item.set), item);
+        }
+      }
+      if (isAmbiguousAlt) {
+        merged.set(atomSetKey(node.summary.unionSet), { set: node.summary.unionSet });
+      }
+      active = Array.from(merged.values());
+      continue;
+    }
+    const nodeSet = node.summary.unionSet;
+    if (node.quant && node.quant.isVariable) {
+      for (const prev of active) {
+        if (canAtomSetsOverlap(prev.set, nodeSet)) return null;
+      }
+      const nextActive = node.summary.nullable ? [...active] : [];
+      nextActive.push({ set: nodeSet });
+      active = nextActive;
+    } else if (node.quant && !node.quant.isVariable && node.quant.max > 1) {
+      // Fixed-count loops {n} bypass V8's literal SIMD path and cause O(N^2 * n) backtracking after overlapping quantifiers.
+      for (const prev of active) {
+        if (canAtomSetsOverlap(prev.set, nodeSet)) return null;
+      }
+      active = active.filter((prev) => node.summary.nullable || canAtomSetsOverlap(prev.set, nodeSet));
+    } else {
+      active = active.filter((prev) => node.summary.nullable || canAtomSetsOverlap(prev.set, nodeSet));
+    }
+  }
+  return active;
+}
+
+function isSafeCcrRegex(pattern = '') {
+  if (typeof pattern !== 'string' || !pattern || pattern.length > CCR_MAX_REGEX_LEN) return false;
+  if (/\\(?:[1-9]|k<|[pP]\{)/.test(pattern) || /\(\?[=!<]/.test(pattern)) return false;
+
+  const state = { unboundedCount: 0, variableQuantCount: 0, totalFixedRepeat: 0 };
+
+  const parseSequence = (startIdx, depth) => {
+    const branches = [[]];
+    let cur = branches[0];
+    let i = startIdx;
+
+    while (i < pattern.length) {
+      const ch = pattern[i];
+      if (ch === ')') {
+        if (depth === 0) return null;
+        return { branches, nextIdx: i + 1 };
+      }
+      if (ch === '|') {
+        cur = [];
+        branches.push(cur);
+        i += 1;
+        continue;
+      }
+
+      let node = null;
+      if (ch === '(') {
+        if (depth >= 2) return null;
+        i += 1;
+        if (pattern[i] === '?') {
+          if (pattern[i + 1] === ':') {
+            i += 2;
+          } else {
+            return null;
+          }
+        }
+        const sub = parseSequence(i, depth + 1);
+        if (!sub) return null;
+        i = sub.nextIdx;
+        node = { kind: 'group', branches: sub.branches, quant: null };
+      } else if (ch === '[') {
+        const cc = parseCcrCharClass(pattern, i);
+        if (!cc) return null;
+        i = cc.nextIdx;
+        node = { kind: 'atom', set: cc.set, quant: null };
+      } else if (ch === '^' || ch === '$') {
+        i += 1;
+        node = { kind: 'anchor', quant: null };
+      } else if (ch === '.') {
+        i += 1;
+        node = { kind: 'atom', set: createAllAtomSet(), quant: null };
+      } else if (ch === '\\') {
+        const esc = parseCcrRegexEscape(pattern, i + 1, false);
+        if (!esc) return null;
+        i = esc.nextIdx;
+        node = esc.isAnchor
+          ? { kind: 'anchor', quant: null }
+          : { kind: 'atom', set: esc.set, quant: null };
+      } else if (ch === '*' || ch === '+' || ch === '?') {
+        return null;
+      } else {
+        if (ch === '{' && consumeCcrQuantifier(pattern, i)) return null;
+        const set = createEmptyAtomSet();
+        addCodeUnitFolded(set, pattern.charCodeAt(i));
+        i += 1;
+        node = { kind: 'atom', set, quant: null };
+      }
+
+      const preSummary = summarizeCcrNode(node);
+      if (preSummary.branchFactor > CCR_MAX_BRANCH_PRODUCT) return null;
+
+      const q = consumeCcrQuantifier(pattern, i);
+      if (q) {
+        if (q.invalid) return null;
+        if (node.kind === 'anchor') return null;
+        if (node.kind === 'group') {
+          if (preSummary.hasInnerQuant || preSummary.hasAlt || preSummary.bodyNullable) return null;
+        }
+        if (q.isUnbounded) {
+          state.unboundedCount += 1;
+          if (state.unboundedCount > CCR_MAX_UNBOUNDED_QUANTS) return null;
+        }
+        if (q.isVariable) {
+          state.variableQuantCount += 1;
+          if (state.variableQuantCount > CCR_MAX_VARIABLE_QUANTS) return null;
+        } else if (q.max > 1) {
+          state.totalFixedRepeat += Math.max(1, preSummary.maxLen) * q.max;
+          if (state.totalFixedRepeat > CCR_MAX_TOTAL_FIXED_REPEAT) return null;
+        }
+        node.quant = q;
+        i += q.len;
+        if (consumeCcrQuantifier(pattern, i)) return null;
+        summarizeCcrNode(node);
+      }
+
+      cur.push(node);
+    }
+
+    if (depth !== 0) return null;
+    return { branches, nextIdx: i };
   };
 
-  for (let i = 0; i < pattern.length; i++) {
-    const ch = pattern[i];
-    if (ch === '\\') {
-      if (i + 1 >= pattern.length) return false;
-      i += 1;
-      hasAtom = true;
-      prevAtomQuantified = false;
-      continue;
-    }
-    if (inCharClass) {
-      if (ch === ']') {
-        inCharClass = false;
-        hasAtom = true;
-        prevAtomQuantified = false;
-      }
-      continue;
-    }
-    if (ch === '[') {
-      inCharClass = true;
-      hasAtom = false;
-      prevAtomQuantified = false;
-      continue;
-    }
-    if (ch === '(') {
-      if (groupStack.length >= 2) return false;
-      groupStack.push({ hasQuantifier: false, hasAlternation: false });
-      hasAtom = false;
-      prevAtomQuantified = false;
-      if (pattern[i + 1] === '?') {
-        if (pattern[i + 2] === ':') {
-          i += 2;
-        } else {
-          return false;
-        }
-      }
-      continue;
-    }
-    if (ch === ')') {
-      if (groupStack.length === 0) return false;
-      const closed = groupStack.pop();
-      const q = consumeQuantifier(i + 1);
-      if (q) {
-        if (closed.hasQuantifier || closed.hasAlternation) return false;
-        if (q.isUnbounded) {
-          unboundedCount += 1;
-          if (unboundedCount > 2) return false;
-        }
-        if (prevAtomQuantified) return false;
-        for (const g of groupStack) g.hasQuantifier = true;
-        prevAtomQuantified = true;
-        i += q.len;
-      } else {
-        if (closed.hasQuantifier) {
-          for (const g of groupStack) g.hasQuantifier = true;
-        }
-        prevAtomQuantified = false;
-      }
-      hasAtom = true;
-      continue;
-    }
-    if (ch === '|') {
-      for (const g of groupStack) g.hasAlternation = true;
-      hasAtom = false;
-      prevAtomQuantified = false;
-      continue;
-    }
+  const parsed = parseSequence(0, 0);
+  if (!parsed) return false;
 
-    const q = consumeQuantifier(i);
-    if (q) {
-      if (!hasAtom) return false;
-      if (prevAtomQuantified) return false;
-      if (q.isUnbounded) {
-        unboundedCount += 1;
-        if (unboundedCount > 2) return false;
-      }
-      for (const g of groupStack) g.hasQuantifier = true;
-      prevAtomQuantified = true;
-      i += q.len - 1;
-      continue;
-    }
+  const root = { kind: 'group', branches: parsed.branches, quant: null };
+  const rootSummary = summarizeCcrNode(root);
+  const maxBranchFactor = (state.unboundedCount > 0 || state.variableQuantCount > 0)
+    ? CCR_MAX_BRANCH_PRODUCT_WITH_QUANT
+    : CCR_MAX_BRANCH_PRODUCT;
+  if (rootSummary.branchFactor > maxBranchFactor) return false;
 
-    hasAtom = true;
-    prevAtomQuantified = false;
+  for (const branch of parsed.branches) {
+    if (!analyzeCcrSequenceOverlap(branch, [])) return false;
   }
-
-  return !inCharClass && groupStack.length === 0;
+  return true;
 }
 
 function asObj(val) {
@@ -893,9 +1309,9 @@ export class SqliteKnowledgeHub {
             this._prepare(db, `
               DELETE FROM victory_recipes
               WHERE ws_key = ? AND id NOT IN (
-                SELECT id FROM victory_recipes WHERE ws_key = ? ORDER BY updated_at DESC LIMIT ?
+                SELECT id FROM victory_recipes WHERE ws_key = ? ORDER BY updated_at DESC, (id = ?) DESC LIMIT ?
               )
-            `).run(wsKey, wsKey, this.maxRecipesPerWs);
+            `).run(wsKey, wsKey, id, this.maxRecipesPerWs);
           }
           db.exec('COMMIT;');
         } catch (err) {
@@ -940,7 +1356,10 @@ export class SqliteKnowledgeHub {
           updatedAt: now,
         });
       }
-      list.sort((a, b) => Number(b?.updatedAt || 0) - Number(a?.updatedAt || 0));
+      list.sort((a, b) =>
+        (Number(b?.updatedAt || 0) - Number(a?.updatedAt || 0))
+        || ((b?.id === outId ? 1 : 0) - (a?.id === outId ? 1 : 0))
+      );
       doc.victoryRecipes[wsKey] = list.slice(0, this.maxRecipesPerWs);
       return doc;
     });
@@ -1068,6 +1487,7 @@ export class SqliteKnowledgeHub {
   // --------------------------------------------------------------------------
 
   setFederatedWorkspaces(primaryWs = '', peerPaths = []) {
+    if (isUnsafeFederatedPath(primaryWs)) return { ok: false, peers: [] };
     const primaryKey = normWsKey(primaryWs);
     if (!primaryKey) return { ok: false, peers: [] };
 
@@ -1076,13 +1496,14 @@ export class SqliteKnowledgeHub {
     const cleanPeers = [];
     for (const p of rawPeers) {
       const s = asStr(p).trim();
-      if (!s || UNSAFE_KEYS.has(s) || /[\r\n\0]/.test(s)) continue;
+      if (isUnsafeFederatedPath(s)) continue;
       let absPeer = '';
       try {
         absPeer = isAbsolute(s) ? resolve(s) : (primaryWs ? resolve(primaryWs, s) : resolve(s));
       } catch {
         continue;
       }
+      if (isUnsafeFederatedPath(absPeer)) continue;
       const peerKey = normWsKey(absPeer);
       if (!peerKey || peerKey === primaryKey || seen.has(peerKey)) continue;
       try {
@@ -1132,6 +1553,7 @@ export class SqliteKnowledgeHub {
   }
 
   getFederatedWorkspaces(primaryWs = '') {
+    if (isUnsafeFederatedPath(primaryWs)) return [];
     const primaryKey = normWsKey(primaryWs);
     if (!primaryKey) return [];
 
@@ -1141,7 +1563,7 @@ export class SqliteKnowledgeHub {
         const rows = this._prepare(db, 'SELECT peer_ws_path, peer_label FROM repo_federation WHERE primary_ws_key = ? ORDER BY peer_label ASC')
           .all(primaryKey);
         return rows
-          .filter((r) => r.peer_ws_path && existsSync(String(r.peer_ws_path)))
+          .filter((r) => r.peer_ws_path && !isUnsafeFederatedPath(String(r.peer_ws_path)) && existsSync(String(r.peer_ws_path)))
           .map((r) => ({ path: String(r.peer_ws_path), label: String(r.peer_label || basename(String(r.peer_ws_path))) }));
       } catch {
         return [];
@@ -1153,13 +1575,13 @@ export class SqliteKnowledgeHub {
 
     const doc = this._readFallbackDoc();
     const arr = Array.isArray(doc.federation[primaryKey]) ? doc.federation[primaryKey] : [];
-    return arr.filter((p) => p?.path && existsSync(p.path));
+    return arr.filter((p) => p?.path && !isUnsafeFederatedPath(String(p.path)) && existsSync(p.path));
   }
 
   searchFederatedPeers(primaryWs = '', query = '', ramEngine = null, opts = {}) {
     const safeOpts = asObj(opts);
     const cleanQuery = asStr(query).trim();
-    if (!primaryWs || !cleanQuery || !ramEngine || typeof ramEngine.search !== 'function') {
+    if (!primaryWs || isUnsafeFederatedPath(primaryWs) || !cleanQuery || !ramEngine || typeof ramEngine.search !== 'function') {
       return { ok: true, peerCount: 0, results: [], formatted: '' };
     }
 
@@ -1172,13 +1594,14 @@ export class SqliteKnowledgeHub {
     }
     for (const ep of extraRaw) {
       const s = asStr(ep).trim();
-      if (!s || UNSAFE_KEYS.has(s) || /[\r\n\0]/.test(s)) continue;
+      if (isUnsafeFederatedPath(s)) continue;
       let absPeer = '';
       try {
         absPeer = isAbsolute(s) ? resolve(s) : resolve(primaryWs, s);
       } catch {
         continue;
       }
+      if (isUnsafeFederatedPath(absPeer)) continue;
       const k = normWsKey(absPeer);
       try {
         if (k && k !== primaryKey && existsSync(absPeer) && statSync(absPeer).isDirectory() && !peersMap.has(k)) {
@@ -1753,11 +2176,11 @@ export class SqliteKnowledgeHub {
 
           this._prepare(db, `
             DELETE FROM ccr_blobs WHERE hash NOT IN (
-              SELECT hash FROM ccr_blobs ORDER BY created_at DESC LIMIT ?
+              SELECT hash FROM ccr_blobs ORDER BY created_at DESC, (hash = ?) DESC LIMIT ?
             )
-          `).run(safeMaxEntries);
+          `).run(hash, safeMaxEntries);
 
-          const rowsByAge = this._prepare(db, 'SELECT hash, original_chars FROM ccr_blobs ORDER BY created_at DESC').all();
+          const rowsByAge = this._prepare(db, 'SELECT hash, original_chars FROM ccr_blobs ORDER BY created_at DESC, (hash = ?) DESC').all(hash);
           let accBytes = 0;
           const overQuotaHashes = [];
           for (const r of rowsByAge) {
@@ -1806,7 +2229,10 @@ export class SqliteKnowledgeHub {
         createdAt: now,
         expiresAt,
       };
-      const sorted = Object.values(map).sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+      const sorted = Object.values(map).sort((a, b) =>
+        (Number(b.createdAt || 0) - Number(a.createdAt || 0))
+        || ((b.hash === hash ? 1 : 0) - (a.hash === hash ? 1 : 0))
+      );
       const kept = {};
       let totalBytes = 0;
       for (const item of sorted) {
@@ -1903,7 +2329,7 @@ export class SqliteKnowledgeHub {
       let usingRegex = false;
       const lowerQ = cleanQuery.toLowerCase();
       const substrMatcher = (ln) => ln.toLowerCase().includes(lowerQ);
-      const rxLiteralMatch = /^\/(.+)\/([imsu]*)$/.exec(cleanQuery);
+      const rxLiteralMatch = /^\/(.+)\/([ims]*)$/.exec(cleanQuery);
       const rawRegexPattern = cleanQuery.startsWith('re:') ? cleanQuery.slice(3).trim() : (rxLiteralMatch ? rxLiteralMatch[1] : '');
       const rawRegexFlags = rxLiteralMatch ? rxLiteralMatch[2].replace(/g/g, '') : 'i';
       if (isSafeCcrRegex(rawRegexPattern)) {
@@ -1922,7 +2348,7 @@ export class SqliteKnowledgeHub {
       const selectedIdx = new Set();
       const regexDeadline = Date.now() + 40;
       for (let i = 0; i < totalLines; i++) {
-        if (usingRegex && (i & 3) === 0 && Date.now() > regexDeadline) {
+        if (usingRegex && i > 0 && Date.now() > regexDeadline) {
           truncated = true;
           break;
         }
@@ -1941,6 +2367,14 @@ export class SqliteKnowledgeHub {
         for (const idx of sortedIdx) {
           const gapLine = prev !== -1 && idx - prev > 1 ? `... (${idx - prev - 1} lines omitted) ...` : '';
           const fmtLine = `L${idx + 1}: ${lines[idx]}`;
+          if (outLines.length === 0 && fmtLine.length > safeMaxChars) {
+            const clipped = clipCcrFirstLine(fmtLine, safeMaxChars);
+            outLines.push(clipped);
+            charCount += clipped.length + 1;
+            returnedEndLine = idx + 1;
+            truncated = true;
+            break;
+          }
           const addLen = (gapLine ? gapLine.length + 1 : 0) + fmtLine.length + 1;
           if (charCount + addLen > safeMaxChars && outLines.length > 0) {
             truncated = true;
@@ -1967,6 +2401,14 @@ export class SqliteKnowledgeHub {
       let charCount = 0;
       for (let idx = s - 1; idx < requestedEnd; idx++) {
         const fmtLine = `L${idx + 1}: ${lines[idx]}`;
+        if (outLines.length === 0 && fmtLine.length > safeMaxChars) {
+          const clipped = clipCcrFirstLine(fmtLine, safeMaxChars);
+          outLines.push(clipped);
+          charCount += clipped.length + 1;
+          returnedEndLine = idx + 1;
+          truncated = true;
+          break;
+        }
         if (charCount + fmtLine.length + 1 > safeMaxChars && outLines.length > 0) {
           truncated = true;
           break;
@@ -2162,9 +2604,9 @@ export class SqliteKnowledgeHub {
             this._prepare(db, `
               DELETE FROM session_episodes
               WHERE ws_key = ? AND id NOT IN (
-                SELECT id FROM session_episodes WHERE ws_key = ? ORDER BY updated_at DESC LIMIT 120
+                SELECT id FROM session_episodes WHERE ws_key = ? ORDER BY updated_at DESC, (id = ?) DESC LIMIT 120
               )
-            `).run(wsKey, wsKey);
+            `).run(wsKey, wsKey, id);
             txOutcome = { ok: true, id, updated: false };
           }
           db.exec('COMMIT;');
@@ -2220,7 +2662,10 @@ export class SqliteKnowledgeHub {
         createdAt: now,
         updatedAt: now,
       });
-      list.sort((a, b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0));
+      list.sort((a, b) =>
+        (Number(b.updatedAt || 0) - Number(a.updatedAt || 0))
+        || ((b.id === id ? 1 : 0) - (a.id === id ? 1 : 0))
+      );
       doc.sessionEpisodes[wsKey] = list.slice(0, 120);
       outcome = { ok: true, id, updated: false };
       return doc;
