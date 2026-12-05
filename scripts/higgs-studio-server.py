@@ -13,6 +13,8 @@ import json
 import logging
 import math
 import os
+import re
+import stat
 import struct
 import threading
 from contextlib import asynccontextmanager
@@ -310,6 +312,32 @@ MODEL_NAME = os.environ.get("HIGGS_MODEL_NAME", "higgs-q8_0").strip() or "higgs-
 MODEL_DIR = Path(os.environ.get("HIGGS_MODEL_DIR", "").strip() or (STUDIO_ROOT / "models" / MODEL_NAME))
 WEIGHT_TYPE = os.environ.get("HIGGS_WEIGHT_TYPE", "").strip() or MODEL_NAME.replace("higgs-", "")
 REQUIRED_API_KEY = os.environ.get("HIGGS_API_KEY", "").strip()
+REF_AUDIO_DIR = os.environ.get("HIGGS_REF_AUDIO_DIR", "").strip()
+BIND_HOST = os.environ.get("HIGGS_HOST", "127.0.0.1").strip() or "127.0.0.1"
+
+ALLOWED_REF_AUDIO_EXTENSIONS = frozenset({".wav", ".mp3", ".flac", ".ogg", ".m4a"})
+_WINDOWS_RESERVED_DEVICE_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+_FILE_ATTRIBUTE_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
+_IO_REPARSE_TAG_SYMLINK = getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C)
+_IO_REPARSE_TAG_MOUNT_POINT = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+_IO_REPARSE_TAG_NAME_SURROGATE_MASK = 0x20000000
+_IO_REPARSE_TAG_REMOTE_BLOCKLIST = frozenset(
+    {
+        0x8000000A,  # IO_REPARSE_TAG_DFS
+        0x80000012,  # IO_REPARSE_TAG_DFSR
+        0x80000014,  # IO_REPARSE_TAG_NFS
+    }
+)
+_EXTENDED_LOCAL_DRIVE_RE = re.compile(r"^(?:\\\\\?\\|\\\?\?\\)([A-Za-z]:(?:[\\/].*)?)$")
+_NT_OBJECT_PREFIX_RE = re.compile(
+    r"^(?:[\\/]\?\?[\\/]|[\\/]device[\\/]|[\\/]global\?\?[\\/])",
+    re.IGNORECASE,
+)
+_MAX_SYMLINK_HOPS = 32
 
 RUNTIME = HiggsEngineRuntime(ENGINE_DIR, MODEL_DIR, WEIGHT_TYPE)
 
@@ -393,6 +421,269 @@ def validate_response_format(response_format: str) -> str:
     return fmt
 
 
+def _reject_ref_path(detail: str = "Invalid or inaccessible reference_audio_path") -> None:
+    raise HTTPException(status_code=400, detail=detail)
+
+
+def _validate_raw_path_syntax(raw_path: str) -> str:
+    if not isinstance(raw_path, str):
+        _reject_ref_path()
+    if "\x00" in raw_path or any(ord(ch) < 32 for ch in raw_path):
+        _reject_ref_path()
+    cleaned = raw_path.strip()
+    if not cleaned:
+        _reject_ref_path()
+    # Reject UNC (\\, //, \/, /\) and Windows device/extended prefixes (\\.\, \\?\)
+    if len(cleaned) >= 2 and cleaned[0] in ("\\", "/") and cleaned[1] in ("\\", "/"):
+        _reject_ref_path()
+    # Reject NT object namespace prefixes (\??\, \Device\, \Global??\)
+    if _NT_OBJECT_PREFIX_RE.match(cleaned):
+        _reject_ref_path()
+    # Allow ':' only as a Windows drive specifier at index 1 followed by a slash
+    if ":" in cleaned:
+        is_drive_abs = (
+            len(cleaned) >= 3
+            and cleaned[0].isalpha()
+            and cleaned[1] == ":"
+            and cleaned[2] in ("\\", "/")
+            and ":" not in cleaned[3:]
+        )
+        if not is_drive_abs:
+            _reject_ref_path()
+
+    segments = re.split(r"[\\/]+", cleaned)
+    start_idx = 1 if (segments and len(segments[0]) == 2 and segments[0][0].isalpha() and segments[0][1] == ":") else 0
+    for seg in segments[start_idx:]:
+        if not seg or seg in (".", ".."):
+            continue
+        if seg.endswith(".") or seg.endswith(" "):
+            _reject_ref_path()
+        stem = seg.split(".", 1)[0].rstrip(" ").upper()
+        if stem in _WINDOWS_RESERVED_DEVICE_NAMES:
+            _reject_ref_path()
+    return cleaned
+
+
+def _normalize_link_target(target: str) -> str:
+    if not isinstance(target, str) or not target.strip():
+        _reject_ref_path()
+    if "\x00" in target or any(ord(ch) < 32 for ch in target):
+        _reject_ref_path()
+    # os.readlink() on Windows NTFS junctions returns \\?\C:\... (or \??\C:\...).
+    # Unwrap ONLY explicit local drive prefixes; UNC (\\?\UNC\...) and Volume GUIDs remain rejected.
+    m = _EXTENDED_LOCAL_DRIVE_RE.match(target)
+    if m:
+        unwrapped = m.group(1)
+        if len(unwrapped) == 2:
+            unwrapped = unwrapped + "\\"
+        return _validate_raw_path_syntax(unwrapped)
+    return _validate_raw_path_syntax(target)
+
+
+def _inspect_lstat_reparse(path: Path, st: os.stat_result) -> str:
+    if stat.S_ISLNK(st.st_mode):
+        return "link"
+    reparse_tag = getattr(st, "st_reparse_tag", 0) or 0
+    file_attrs = getattr(st, "st_file_attributes", 0) or 0
+    is_reparse = bool(file_attrs & _FILE_ATTRIBUTE_REPARSE_POINT)
+
+    if reparse_tag in (_IO_REPARSE_TAG_SYMLINK, _IO_REPARSE_TAG_MOUNT_POINT):
+        return "link"
+    if reparse_tag in _IO_REPARSE_TAG_REMOTE_BLOCKLIST:
+        return "forbidden"
+    if reparse_tag & _IO_REPARSE_TAG_NAME_SURROGATE_MASK:
+        return "link"
+
+    isjunction_fn = getattr(os.path, "isjunction", None)
+    if callable(isjunction_fn):
+        try:
+            if isjunction_fn(path):
+                return "link"
+        except OSError:
+            return "forbidden"
+
+    if is_reparse and reparse_tag == 0:
+        return "link"
+    return "none"
+
+
+def _split_path_for_walk(cleaned_path: str, base_dir: Path) -> tuple[Path, list[str]]:
+    if os.name == "nt":
+        if len(cleaned_path) >= 3 and cleaned_path[0].isalpha() and cleaned_path[1] == ":" and cleaned_path[2] in ("\\", "/"):
+            anchor = Path(cleaned_path[:2].upper() + "\\")
+            parts = [seg for seg in re.split(r"[\\/]+", cleaned_path[3:]) if seg]
+            return anchor, parts
+        base_str = _validate_raw_path_syntax(str(base_dir))
+        if not (len(base_str) >= 3 and base_str[0].isalpha() and base_str[1] == ":" and base_str[2] in ("\\", "/")):
+            _reject_ref_path()
+        base_anchor = Path(base_str[:2].upper() + "\\")
+        if cleaned_path.startswith("\\") or cleaned_path.startswith("/"):
+            parts = [seg for seg in re.split(r"[\\/]+", cleaned_path[1:]) if seg]
+            return base_anchor, parts
+        base_parts = [seg for seg in re.split(r"[\\/]+", base_str[3:]) if seg]
+        rel_parts = [seg for seg in re.split(r"[\\/]+", cleaned_path) if seg]
+        return base_anchor, base_parts + rel_parts
+
+    if cleaned_path.startswith("/"):
+        return Path("/"), [seg for seg in cleaned_path.split("/") if seg]
+    base_str = _validate_raw_path_syntax(str(base_dir))
+    base_parts = [seg for seg in base_str.split("/") if seg]
+    rel_parts = [seg for seg in cleaned_path.split("/") if seg]
+    return Path("/"), base_parts + rel_parts
+
+
+def _safe_resolve_local_path(
+    raw_path: str,
+    base_dir: Optional[Path] = None,
+    expect_dir: bool = False,
+) -> Path:
+    cleaned = _validate_raw_path_syntax(raw_path)
+    effective_base = base_dir if base_dir is not None else Path(os.getcwd())
+    resolved, remaining = _split_path_for_walk(cleaned, effective_base)
+
+    hops = 0
+    last_st: Optional[os.stat_result] = None
+    # Walk top-down so parent symlinks/junctions are inspected before descending into children,
+    # preventing Windows from traversing a UNC junction and triggering outbound SMB.
+    while remaining:
+        part = remaining.pop(0)
+        if part in ("", "."):
+            continue
+        if part == "..":
+            resolved = resolved.parent
+            last_st = None
+            continue
+
+        next_path = resolved / part
+        try:
+            st = os.lstat(next_path)
+        except OSError:
+            _reject_ref_path()
+
+        kind = _inspect_lstat_reparse(next_path, st)
+        if kind == "forbidden":
+            _reject_ref_path()
+        if kind == "link":
+            hops += 1
+            if hops > _MAX_SYMLINK_HOPS:
+                _reject_ref_path()
+            try:
+                raw_target = os.readlink(next_path)
+            except (OSError, ValueError):
+                _reject_ref_path()
+            norm_target = _normalize_link_target(raw_target)
+            if os.name == "nt":
+                if len(norm_target) >= 3 and norm_target[0].isalpha() and norm_target[1] == ":" and norm_target[2] in ("\\", "/"):
+                    resolved = Path(norm_target[:2].upper() + "\\")
+                    target_parts = [seg for seg in re.split(r"[\\/]+", norm_target[3:]) if seg]
+                elif norm_target.startswith("\\") or norm_target.startswith("/"):
+                    drive = resolved.drive
+                    if not drive:
+                        _reject_ref_path()
+                    resolved = Path(drive.upper() + "\\")
+                    target_parts = [seg for seg in re.split(r"[\\/]+", norm_target[1:]) if seg]
+                else:
+                    target_parts = [seg for seg in re.split(r"[\\/]+", norm_target) if seg]
+            else:
+                if norm_target.startswith("/"):
+                    resolved = Path("/")
+                    target_parts = [seg for seg in norm_target.split("/") if seg]
+                else:
+                    target_parts = [seg for seg in norm_target.split("/") if seg]
+            remaining = target_parts + remaining
+            last_st = None
+            continue
+
+        resolved = next_path
+        last_st = st
+
+    if last_st is None:
+        try:
+            last_st = os.lstat(resolved)
+        except OSError:
+            _reject_ref_path()
+        if _inspect_lstat_reparse(resolved, last_st) != "none":
+            _reject_ref_path()
+
+    if expect_dir:
+        if not stat.S_ISDIR(last_st.st_mode):
+            _reject_ref_path()
+    else:
+        if not stat.S_ISREG(last_st.st_mode):
+            _reject_ref_path()
+
+    try:
+        canonical = resolved.resolve(strict=True)
+    except OSError:
+        _reject_ref_path()
+
+    _validate_raw_path_syntax(str(canonical))
+    return canonical
+
+
+def _is_path_within_root(candidate: Path, root: Path) -> bool:
+    cand_norm = os.path.normcase(os.path.normpath(str(candidate)))
+    root_norm = os.path.normcase(os.path.normpath(str(root)))
+    try:
+        return os.path.commonpath([cand_norm, root_norm]) == root_norm
+    except ValueError:
+        return False
+
+
+def validate_reference_audio_path(
+    raw_path: str,
+    allowed_root: Optional[str | Path] = None,
+    bind_host: Optional[str] = None,
+) -> Path:
+    if bind_host is None:
+        env_host = os.environ.get("HIGGS_HOST")
+        effective_host = (env_host if env_host is not None else BIND_HOST).strip() or "127.0.0.1"
+    else:
+        effective_host = bind_host.strip() or "127.0.0.1"
+
+    if allowed_root is None:
+        env_root = os.environ.get("HIGGS_REF_AUDIO_DIR")
+        effective_root_raw = (env_root if env_root is not None else REF_AUDIO_DIR).strip()
+    else:
+        effective_root_raw = str(allowed_root).strip()
+
+    if not effective_root_raw and not is_loopback_host(effective_host):
+        raise HTTPException(
+            status_code=400,
+            detail="HIGGS_REF_AUDIO_DIR must be configured for voice-clone on non-loopback hosts",
+        )
+
+    cleaned = _validate_raw_path_syntax(raw_path)
+    if cleaned.endswith("\\") or cleaned.endswith("/"):
+        _reject_ref_path()
+
+    # Check extension before any filesystem access to prevent non-audio file-existence probing
+    leaf = re.split(r"[\\/]+", cleaned)[-1]
+    if not leaf or leaf in (".", "..") or Path(leaf).suffix.lower() not in ALLOWED_REF_AUDIO_EXTENSIONS:
+        _reject_ref_path()
+
+    if effective_root_raw:
+        resolved_root = _safe_resolve_local_path(effective_root_raw, expect_dir=True)
+        if (
+            os.name == "nt"
+            and resolved_root.drive
+            and len(cleaned) >= 2
+            and cleaned[0].isalpha()
+            and cleaned[1] == ":"
+            and cleaned[:2].upper() != resolved_root.drive.upper()
+        ):
+            _reject_ref_path()
+        canonical = _safe_resolve_local_path(cleaned, base_dir=resolved_root, expect_dir=False)
+        if not _is_path_within_root(canonical, resolved_root):
+            _reject_ref_path()
+    else:
+        canonical = _safe_resolve_local_path(cleaned, expect_dir=False)
+
+    if canonical.suffix.lower() not in ALLOWED_REF_AUDIO_EXTENSIONS:
+        _reject_ref_path()
+    return canonical
+
+
 class SpeechRequest(BaseModel):
     model: str = "current"
     input: str
@@ -468,11 +759,10 @@ def voice_clone(req: VoiceCloneRequest, authorization: Optional[str] = Header(de
     verify_auth(authorization)
     validate_response_format(req.response_format)
     text = req.input.strip()
-    ref_path = req.reference_audio_path.strip()
-    if not text or not ref_path:
+    ref_path = req.reference_audio_path
+    if not text or not ref_path.strip():
         raise HTTPException(status_code=400, detail="input and reference_audio_path are required")
-    if not Path(ref_path).is_file():
-        raise HTTPException(status_code=400, detail=f"Reference audio file not found: {ref_path}")
+    resolved_ref = validate_reference_audio_path(ref_path)
     opts: dict[str, Any] = {
         "max_tokens": req.max_tokens,
         "temperature": req.temperature,
@@ -485,7 +775,7 @@ def voice_clone(req: VoiceCloneRequest, authorization: Optional[str] = Header(de
         wav_bytes = RUNTIME.synthesize(
             text=text,
             options=opts,
-            ref_audio_path=ref_path,
+            ref_audio_path=str(resolved_ref),
             ref_text=(req.reference_text or "").strip() or None,
         )
     except Exception as exc:
@@ -494,7 +784,8 @@ def voice_clone(req: VoiceCloneRequest, authorization: Optional[str] = Header(de
 
 
 if __name__ == "__main__":
-    host = os.environ.get("HIGGS_HOST", "127.0.0.1")
+    host = os.environ.get("HIGGS_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    BIND_HOST = host
     port = int(os.environ.get("HIGGS_PORT", "7077"))
     validate_bind_security(host, REQUIRED_API_KEY)
     uvicorn.run(app, host=host, port=port, log_level="info")

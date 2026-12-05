@@ -61,6 +61,29 @@ function Test-HiggsStudioApi {
   $cleanUrl = $BaseUrl.TrimEnd('/')
   try {
     $res = Invoke-RestMethod -Uri "$cleanUrl/health" -TimeoutSec 3
+    if ($null -eq $res -or -not ($res -is [pscustomobject] -or $res -is [System.Collections.IDictionary])) {
+      Write-Host "[API] Некорректный ответ /health на $cleanUrl/health (ожидался JSON-объект)." -ForegroundColor Yellow
+      return $false
+    }
+    $loadedVal = $null
+    $statusVal = $null
+    if ($res -is [System.Collections.IDictionary]) {
+      if ($res.Contains('loaded')) { $loadedVal = $res['loaded'] }
+      if ($res.Contains('status')) { $statusVal = $res['status'] }
+    } else {
+      $loadedProp = $res.PSObject.Properties['loaded']
+      if ($null -ne $loadedProp) { $loadedVal = $loadedProp.Value }
+      $statusProp = $res.PSObject.Properties['status']
+      if ($null -ne $statusProp) { $statusVal = $statusProp.Value }
+    }
+    if (($statusVal -is [string]) -and ($statusVal.Trim() -imatch '^(loading|starting|initializing|error|unhealthy)$')) {
+      Write-Host "[API] Сервер на $cleanUrl/health не готов (status=$($statusVal.Trim()))." -ForegroundColor Yellow
+      return $false
+    }
+    if (-not (($loadedVal -is [bool]) -and ($loadedVal -eq $true))) {
+      Write-Host "[API] Сервер на $cleanUrl/health ещё загружает модель в VRAM (loaded != true)." -ForegroundColor Yellow
+      return $false
+    }
     Write-Host "[API] Локальный сервер Higgs Audio v3 Studio отвечает на $cleanUrl/health" -ForegroundColor Green
     Write-Host ($res | ConvertTo-Json -Compress)
     return $true
@@ -70,48 +93,166 @@ function Test-HiggsStudioApi {
   }
 }
 
+function Resolve-SafeHttpsUrl {
+  param(
+    [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Url,
+    [string]$Label = 'URL'
+  )
+  if ([string]::IsNullOrWhiteSpace($Url)) {
+    throw "Недопустимый пустой $Label"
+  }
+  $trimmed = $Url.Trim()
+  if ($trimmed -match '[\x00-\x1f\s]') {
+    throw "Недопустимые символы в ${Label}: '$Url'"
+  }
+  $uri = $null
+  if (-not [System.Uri]::TryCreate($trimmed, [System.UriKind]::Absolute, [ref]$uri)) {
+    throw "Недопустимый формат ${Label}: '$Url'"
+  }
+  if ($uri.Scheme -ine 'https' -or [string]::IsNullOrWhiteSpace($uri.Host)) {
+    throw "Разрешён только HTTPS для ${Label}: '$Url'"
+  }
+  return $uri.AbsoluteUri
+}
+
+function Join-SafeManifestUrl {
+  param(
+    [Parameter(Mandatory = $true)][AllowEmptyString()][string]$BaseUrl,
+    [Parameter(Mandatory = $true)][AllowEmptyString()][string]$RelFile
+  )
+  $safeBase = (Resolve-SafeHttpsUrl -Url $BaseUrl -Label 'manifest.base_url').TrimEnd('/')
+  if ([string]::IsNullOrWhiteSpace($RelFile)) {
+    throw "Пустой путь файла в manifest.json"
+  }
+  $trimmedRel = $RelFile.Trim()
+  if ($trimmedRel -match '[\x00-\x1f\s]') {
+    throw "Недопустимые символы в пути файла manifest.json: '$RelFile'"
+  }
+  if ($trimmedRel.StartsWith('/') -or $trimmedRel.StartsWith('\') -or ($trimmedRel -match '^[a-zA-Z][a-zA-Z0-9+.\-]*:')) {
+    throw "Путь файла в manifest.json должен быть относительным: '$RelFile'"
+  }
+  $segments = $trimmedRel -split '[\\/]'
+  foreach ($seg in $segments) {
+    if ($seg -eq '..') {
+      throw "Запрещён сегмент '..' в пути файла manifest.json: '$RelFile'"
+    }
+  }
+  $joined = "$safeBase/$($trimmedRel -replace '\\', '/')"
+  return (Resolve-SafeHttpsUrl -Url $joined -Label 'URL ассета manifest.json')
+}
+
 function Invoke-ResumableDownload {
   param(
     [string]$Url,
     [string]$OutFile,
     [string]$ExpectedSha256 = ''
   )
+  $safeUrl = Resolve-SafeHttpsUrl -Url $Url -Label 'URL скачивания'
   $parentDir = Split-Path -Parent $OutFile
-  New-Item -ItemType Directory -Force -Path $parentDir | Out-Null
+  if ($parentDir) {
+    New-Item -ItemType Directory -Force -Path $parentDir | Out-Null
+  }
 
-  if ((Test-Path $OutFile) -and $ExpectedSha256) {
+  $expectedHashNorm = if ($ExpectedSha256) { $ExpectedSha256.Trim().ToLowerInvariant() } else { '' }
+  if ((Test-Path $OutFile) -and $expectedHashNorm) {
     $actual = (Get-FileHash -Path $OutFile -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($actual -eq $ExpectedSha256.ToLowerInvariant()) {
+    if ($actual -eq $expectedHashNorm) {
       Write-Host "  [OK] $(Split-Path -Leaf $OutFile) (SHA-256 совпал)" -ForegroundColor DarkGreen
       return
     }
   }
 
+  $partFile = "$OutFile.part"
   Write-Host "  [DL] $(Split-Path -Leaf $OutFile) ..." -ForegroundColor Cyan
-  & curl.exe -fL --retry 4 --retry-delay 2 -C - -o $OutFile $Url
-  if ($LASTEXITCODE -ne 0) {
-    & curl.exe -fL --retry 4 --retry-delay 2 -o $OutFile $Url
-    if ($LASTEXITCODE -ne 0) {
-      throw "Ошибка скачивания $Url (exit $LASTEXITCODE)"
+
+  $usedResume = Test-Path $partFile
+  $downloadOk = $false
+  if ($usedResume) {
+    $global:LASTEXITCODE = 0
+    & curl.exe -fL --proto =https --proto-redir =https --retry 4 --retry-delay 2 -C - -o $partFile -- $safeUrl
+    if ($LASTEXITCODE -eq 0 -and (Test-Path $partFile)) {
+      $downloadOk = $true
+    } else {
+      Remove-Item -Path $partFile -Force -ErrorAction SilentlyContinue
+      $usedResume = $false
     }
   }
 
-  if ($ExpectedSha256) {
-    $actual = (Get-FileHash -Path $OutFile -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($actual -ne $ExpectedSha256.ToLowerInvariant()) {
-      throw "SHA-256 не совпал для $OutFile (ожидалось $ExpectedSha256, получено $actual)"
+  if (-not $downloadOk) {
+    $global:LASTEXITCODE = 0
+    & curl.exe -fL --proto =https --proto-redir =https --retry 4 --retry-delay 2 -o $partFile -- $safeUrl
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $partFile)) {
+      Remove-Item -Path $partFile -Force -ErrorAction SilentlyContinue
+      throw "Ошибка скачивания $safeUrl (exit $LASTEXITCODE)"
+    }
+  }
+
+  if ($expectedHashNorm) {
+    $actual = (Get-FileHash -Path $partFile -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actual -ne $expectedHashNorm -and $usedResume) {
+      Write-Host "  [WARN] SHA-256 не совпал после докачки $(Split-Path -Leaf $OutFile) — перекачиваю с нуля..." -ForegroundColor Yellow
+      Remove-Item -Path $partFile -Force -ErrorAction SilentlyContinue
+      $global:LASTEXITCODE = 0
+      & curl.exe -fL --proto =https --proto-redir =https --retry 4 --retry-delay 2 -o $partFile -- $safeUrl
+      if ($LASTEXITCODE -ne 0 -or -not (Test-Path $partFile)) {
+        Remove-Item -Path $partFile -Force -ErrorAction SilentlyContinue
+        throw "Ошибка повторного скачивания $safeUrl (exit $LASTEXITCODE)"
+      }
+      $actual = (Get-FileHash -Path $partFile -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    if ($actual -ne $expectedHashNorm) {
+      Remove-Item -Path $partFile -Force -ErrorAction SilentlyContinue
+      throw "SHA-256 не совпал для $OutFile (ожидалось $expectedHashNorm, получено $actual)"
     }
     Write-Host "  [OK] $(Split-Path -Leaf $OutFile) проверен" -ForegroundColor Green
   }
+
+  Move-Item -Path $partFile -Destination $OutFile -Force
 }
 
 if ($StopServer) {
   if (Test-Path $PidFile) {
     $rawPid = Get-Content $PidFile -ErrorAction SilentlyContinue | Select-Object -First 1
     $savedPid = if ($null -ne $rawPid) { "$rawPid".Trim() } else { '' }
-    if ($savedPid -match '^\d+$') {
-      Stop-Process -Id ([int]$savedPid) -Force -ErrorAction SilentlyContinue
-      Write-Host "[Server] Остановлен процесс PID=$savedPid" -ForegroundColor Yellow
+    $parsedPid = 0
+    if (($savedPid -match '^\d+$') -and [int]::TryParse($savedPid, [ref]$parsedPid) -and ($parsedPid -gt 0)) {
+      $expectedVenvPy = [System.IO.Path]::GetFullPath((Join-Path $VenvDir 'Scripts\python.exe'))
+      $procInfo = $null
+      $cimFailed = $false
+      try {
+        $procInfo = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$parsedPid" -ErrorAction Stop
+      } catch {
+        $cimFailed = $true
+      }
+      if ($cimFailed) {
+        Write-Host "[Server] Не удалось проверить процесс PID=$parsedPid через Win32_Process — остановка отменена ради безопасности." -ForegroundColor Yellow
+      } elseif ($null -eq $procInfo) {
+        Write-Host "[Server] Процесс PID=$parsedPid уже не запущен (устаревший PID-файл очищен)." -ForegroundColor DarkGray
+      } else {
+        $cmdLine = if ($null -ne $procInfo.CommandLine) { [string]$procInfo.CommandLine } else { '' }
+        $exePath = if ($null -ne $procInfo.ExecutablePath) { [string]$procInfo.ExecutablePath } else { '' }
+        $isHiggsCmd = $cmdLine -imatch 'higgs-studio-server\.py'
+        $isHiggsExe = $false
+        if (-not [string]::IsNullOrWhiteSpace($exePath)) {
+          try {
+            $isHiggsExe = ([System.IO.Path]::GetFullPath($exePath) -ieq $expectedVenvPy)
+          } catch {
+            $isHiggsExe = $false
+          }
+        }
+        if ($isHiggsCmd -or $isHiggsExe) {
+          try {
+            Stop-Process -Id $parsedPid -Force -ErrorAction Stop
+            Write-Host "[Server] Остановлен процесс сервера Higgs PID=$parsedPid" -ForegroundColor Yellow
+          } catch {
+            Write-Host "[Server] Не удалось остановить процесс PID=${parsedPid}: $($_.Exception.Message)" -ForegroundColor Yellow
+          }
+        } else {
+          Write-Host "[Server] Пропущен PID=$parsedPid ($($procInfo.Name)): не является сервером Higgs Audio v3 (устаревший PID-файл очищен)." -ForegroundColor Yellow
+        }
+      }
+    } else {
+      Write-Host "[Server] Пустой или некорректный PID-файл ($PidFile) — очищаю." -ForegroundColor DarkGray
     }
     Remove-Item $PidFile -Force -ErrorAction SilentlyContinue
   } else {
@@ -205,12 +346,16 @@ function Resolve-SafeAssetPath {
 
 if ($DownloadAssets) {
   Write-Host "[Manifest] Загружаю манифест весов и движка..." -ForegroundColor Cyan
-  $manifest = Invoke-RestMethod -Uri $ManifestUrl -TimeoutSec 20
-  $baseUrl = $manifest.base_url.TrimEnd('/')
+  $safeManifestUrl = Resolve-SafeHttpsUrl -Url $ManifestUrl -Label 'ManifestUrl'
+  $manifest = Invoke-RestMethod -Uri $safeManifestUrl -TimeoutSec 20
+  if ($null -eq $manifest -or [string]::IsNullOrWhiteSpace([string]$manifest.base_url)) {
+    throw "В manifest.json отсутствует обязательное поле base_url"
+  }
+  $baseUrl = (Resolve-SafeHttpsUrl -Url ([string]$manifest.base_url) -Label 'manifest.base_url').TrimEnd('/')
 
   Write-Host "[Engine] Скачиваю CUDA 13 DLL-движок в $EngineDir ..." -ForegroundColor Cyan
   foreach ($f in $manifest.engine.package_files) {
-    $fileUrl = "$baseUrl/$($f.file)"
+    $fileUrl = Join-SafeManifestUrl -BaseUrl $baseUrl -RelFile ([string]$f.file)
     $destPath = Resolve-SafeAssetPath -BaseDir $EngineDir -RelName $f.filename
     Invoke-ResumableDownload -Url $fileUrl -OutFile $destPath -ExpectedSha256 $f.sha256
   }
@@ -221,7 +366,7 @@ if ($DownloadAssets) {
   }
   Write-Host "[Model] Скачиваю модель $($modelSpec.name) в $TargetModelDir ..." -ForegroundColor Cyan
   foreach ($f in $modelSpec.package_files) {
-    $fileUrl = "$baseUrl/$($f.file)"
+    $fileUrl = Join-SafeManifestUrl -BaseUrl $baseUrl -RelFile ([string]$f.file)
     $destPath = Resolve-SafeAssetPath -BaseDir $TargetModelDir -RelName $f.filename
     Invoke-ResumableDownload -Url $fileUrl -OutFile $destPath -ExpectedSha256 $f.sha256
   }
@@ -298,6 +443,7 @@ if ($StartServer) {
     for ($i = 0; $i -lt 90; $i++) {
       Start-Sleep -Seconds 2
       if ($proc.HasExited) {
+        Remove-Item $PidFile -Force -ErrorAction SilentlyContinue
         $errTail = (Get-Content $LogErr -ErrorAction SilentlyContinue | Select-Object -Last 30) -join "`n"
         throw "Сервер завершился при старте (exit=$($proc.ExitCode)):`n$errTail"
       }
