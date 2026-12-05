@@ -5,20 +5,199 @@
  * При синтаксической ошибке регистрирует алерт в cascade-state.json для автоматической эскалации на модель Pro.
  */
 
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import * as nodeModule from 'node:module';
 import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import vm from 'node:vm';
 import { safeReadJsonSync, updateJsonAtomicSync } from './safe-json.mjs';
 import { resolveTunnelCacheDir } from './cache-dir.mjs';
 import { beginCpuLiveWork, endCpuLiveWork, loadCpuConfig, resolveCpuThreadBudget } from './cpu-worker-pool.mjs';
 import { localizeFaultWithV8Sbfl } from './cpu-sbfl-healer.mjs';
 
-const execFileAsync = promisify(execFile);
+function terminateAutoVerifierChildTreeAsync(child) {
+  if (!child) return Promise.resolve();
+  const pid = Number(child.pid);
+  if (process.platform === 'win32') {
+    if (Number.isInteger(pid) && pid > 0) {
+      return new Promise((resolveKill) => {
+        try {
+          execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 2500 }, () => {
+            try { child.kill('SIGKILL'); } catch {}
+            resolveKill();
+          });
+        } catch {
+          try { child.kill('SIGKILL'); } catch {}
+          resolveKill();
+        }
+      });
+    }
+    try { child.kill('SIGKILL'); } catch {}
+    return Promise.resolve();
+  }
+  if (Number.isInteger(pid) && pid > 1 && pid !== process.pid && pid !== process.ppid) {
+    try {
+      process.kill(-pid, 'SIGKILL');
+      return Promise.resolve();
+    } catch {}
+  }
+  try { child.kill('SIGKILL'); } catch {}
+  return Promise.resolve();
+}
+
+function execFileAsync(bin, args = [], opts = {}) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const signal = safeOpts.signal || null;
+    if (signal?.aborted) {
+      const abortErr = new Error('The operation was aborted');
+      abortErr.name = 'AbortError';
+      abortErr.code = 'ABORT_ERR';
+      rejectPromise(abortErr);
+      return;
+    }
+
+    let child = null;
+    let settled = false;
+    let aborted = false;
+    let timedOut = false;
+    let stdout = '';
+    let stderr = '';
+    let timeoutTimer = null;
+    let closeGraceTimer = null;
+    let killPromise = null;
+    const MAX_CAPTURE_BYTES = 262144;
+
+    const cleanup = () => {
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = null;
+      }
+      if (closeGraceTimer) {
+        clearTimeout(closeGraceTimer);
+        closeGraceTimer = null;
+      }
+      if (signal && typeof signal.removeEventListener === 'function') {
+        try { signal.removeEventListener('abort', onAbort); } catch {}
+      }
+    };
+
+    const settleReject = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      rejectPromise(err);
+    };
+
+    const settleResolve = (val) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolvePromise(val);
+    };
+
+    const triggerKill = (reason) => {
+      if (reason === 'abort') aborted = true;
+      if (reason === 'timeout') timedOut = true;
+      if (!killPromise) {
+        killPromise = terminateAutoVerifierChildTreeAsync(child);
+      }
+      if (!closeGraceTimer) {
+        closeGraceTimer = setTimeout(() => {
+          const err = aborted
+            ? Object.assign(new Error('The operation was aborted'), { name: 'AbortError', code: 'ABORT_ERR', stdout, stderr })
+            : Object.assign(new Error(`Command timed out after ${safeOpts.timeout}ms`), { killed: true, signal: 'SIGKILL', code: 'ETIMEDOUT', stdout, stderr });
+          settleReject(err);
+        }, 1500);
+      }
+    };
+
+    const onAbort = () => triggerKill('abort');
+
+    try {
+      child = spawn(bin, Array.isArray(args) ? args : [], {
+        cwd: safeOpts.cwd,
+        env: safeOpts.env,
+        windowsHide: safeOpts.windowsHide !== false,
+        windowsVerbatimArguments: Boolean(safeOpts.windowsVerbatimArguments),
+        detached: process.platform !== 'win32',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (spawnErr) {
+      settleReject(spawnErr);
+      return;
+    }
+
+    if (signal && typeof signal.addEventListener === 'function') {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    if (Number.isFinite(Number(safeOpts.timeout)) && Number(safeOpts.timeout) > 0) {
+      timeoutTimer = setTimeout(() => triggerKill('timeout'), Number(safeOpts.timeout));
+    }
+
+    child.stdout?.on('data', (chunk) => {
+      if (stdout.length < MAX_CAPTURE_BYTES) {
+        stdout += chunk.toString('utf8').slice(0, MAX_CAPTURE_BYTES - stdout.length);
+      }
+    });
+    child.stderr?.on('data', (chunk) => {
+      if (stderr.length < MAX_CAPTURE_BYTES) {
+        stderr += chunk.toString('utf8').slice(0, MAX_CAPTURE_BYTES - stderr.length);
+      }
+    });
+
+    child.once('error', (err) => {
+      if (err && typeof err === 'object') {
+        err.stdout = stdout;
+        err.stderr = stderr;
+      }
+      settleReject(err);
+    });
+
+    child.once('close', (code, sig) => {
+      const finalize = () => {
+        if (aborted || signal?.aborted) {
+          const abortErr = new Error('The operation was aborted');
+          abortErr.name = 'AbortError';
+          abortErr.code = 'ABORT_ERR';
+          abortErr.stdout = stdout;
+          abortErr.stderr = stderr;
+          settleReject(abortErr);
+          return;
+        }
+        if (timedOut) {
+          const toErr = new Error(`Command timed out after ${safeOpts.timeout}ms`);
+          toErr.killed = true;
+          toErr.signal = sig || 'SIGKILL';
+          toErr.code = 'ETIMEDOUT';
+          toErr.stdout = stdout;
+          toErr.stderr = stderr;
+          settleReject(toErr);
+          return;
+        }
+        if (code === 0 && !sig) {
+          settleResolve({ stdout, stderr });
+          return;
+        }
+        const failErr = new Error(`Command failed: ${bin} (code=${code ?? 'null'}, signal=${sig ?? 'null'})`);
+        failErr.code = code ?? 1;
+        failErr.status = code ?? 1;
+        failErr.signal = sig || null;
+        failErr.killed = Boolean(sig);
+        failErr.stdout = stdout;
+        failErr.stderr = stderr;
+        settleReject(failErr);
+      };
+      if (killPromise) {
+        killPromise.then(finalize, finalize);
+      } else {
+        finalize();
+      }
+    });
+  });
+}
 const fastLinterDetectCache = new Map();
 const FAST_LINTER_CACHE_TTL_MS = 60_000;
 const MAX_FAST_LINTER_CACHE = 64;

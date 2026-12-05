@@ -879,7 +879,7 @@ test('Wave 2D.1 (AUD-091, AUD-092, AUD-093, AUD-277): auto-verifier stderr/stdou
     assert.equal(tRes.timedOut, true);
     assert.equal(tRes.ran, false);
   } finally {
-    fs.rmSync(tmpWs, { recursive: true, force: true });
+    try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 10, retryDelay: 80 }); } catch {}
   }
 });
 
