@@ -165,25 +165,74 @@ function resolveRelativeTarget(rootDir, importerAbs, specifier, relMap, dirEntri
   return null;
 }
 
-function resolvePythonTarget(rootDir, importerAbs, specifier, relMap) {
-  if (!specifier.startsWith('.')) return null;
+function resolveAbsFile(rootDir, filePath) {
+  if (!filePath) return '';
+  return isAbsolute(filePath) ? filePath : resolve(rootDir, filePath);
+}
+
+function probePythonCandidate(rootDir, cand, relMap, dirEntriesCache) {
+  const relPosix = toPosixRel(rootDir, cand);
+  if (relMap.has(relPosix) || isExistingFile(cand)) {
+    const caseRes = checkCaseExactPath(rootDir, cand, dirEntriesCache);
+    const canonicalRel = caseRes.canonicalRel || relPosix;
+    return {
+      resolvedAbs: resolve(rootDir, canonicalRel),
+      resolvedRel: canonicalRel,
+      caseMismatch: caseRes.exact ? null : { exact: false, expected: caseRes.expected, actual: caseRes.actual },
+    };
+  }
+  return null;
+}
+
+function resolvePythonTarget(rootDir, importerAbs, specifier, relMap, dirEntriesCache, namedImports = []) {
+  if (!specifier.startsWith('.')) return [];
   const dots = specifier.match(/^\.+/)?.[0].length || 1;
   const modPart = specifier.slice(dots).replace(/\./g, '/');
   const absImporter = importerAbs && isAbsolute(importerAbs) ? importerAbs : resolve(rootDir, importerAbs || '');
   let baseDir = dirname(absImporter);
   for (let i = 1; i < dots; i++) baseDir = dirname(baseDir);
 
-  const candidates = modPart
-    ? [join(baseDir, `${modPart}.py`), join(baseDir, modPart, '__init__.py')]
-    : [join(baseDir, '__init__.py')];
-
-  for (const cand of candidates) {
-    const relPosix = toPosixRel(rootDir, cand);
-    if (relMap.has(relPosix) || isExistingFile(cand)) {
-      return { resolvedAbs: cand, resolvedRel: relPosix, caseMismatch: null };
+  const hits = [];
+  const seenRel = new Set();
+  const pushHit = (hit) => {
+    if (!hit || seenRel.has(hit.resolvedRel)) return;
+    seenRel.add(hit.resolvedRel);
+    hits.push(hit);
+  };
+  const tryCandidates = (cands) => {
+    for (const cand of cands) {
+      const hit = probePythonCandidate(rootDir, cand, relMap, dirEntriesCache);
+      if (hit) {
+        pushHit(hit);
+        return true;
+      }
     }
+    return false;
+  };
+
+  const importedNames = Array.isArray(namedImports)
+    ? namedImports.map((ni) => String(ni?.imported || '').trim()).filter(Boolean)
+    : [];
+
+  if (modPart) {
+    if (!tryCandidates([join(baseDir, `${modPart}.py`), join(baseDir, modPart, '__init__.py')])) {
+      // PEP 420 namespace subpackage without __init__.py: e.g. `from .subpkg import helper`
+      for (const name of importedNames) {
+        tryCandidates([join(baseDir, modPart, `${name}.py`), join(baseDir, modPart, name, '__init__.py')]);
+      }
+    }
+    return hits;
   }
-  return null;
+
+  let needsInitFallback = importedNames.length === 0;
+  for (const name of importedNames) {
+    const matchedSubmodule = tryCandidates([join(baseDir, `${name}.py`), join(baseDir, name, '__init__.py')]);
+    if (!matchedSubmodule) needsInitFallback = true;
+  }
+  if (needsInitFallback) {
+    tryCandidates([join(baseDir, '__init__.py')]);
+  }
+  return hits;
 }
 
 function collectPackageJsonTargets(pkg, pkgDir) {
@@ -390,6 +439,7 @@ function matchBackendRoute(frontRoute, backendEntries) {
  * Runs cross-file verification across all audited file summaries.
  */
 export function analyzeCrossFileAndContracts({ rootDir, dirEntriesCache, manifests, rootPkg, fileResults }) {
+  const safeDirCache = dirEntriesCache instanceof Map ? dirEntriesCache : new Map();
   const findings = [];
   const relMap = new Map();
   for (const fr of fileResults) {
@@ -407,6 +457,7 @@ export function analyzeCrossFileAndContracts({ rootDir, dirEntriesCache, manifes
     } catch {
       continue;
     }
+    if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) continue;
     for (const depMap of [pkg.dependencies, pkg.devDependencies, pkg.peerDependencies, pkg.optionalDependencies]) {
       if (depMap && typeof depMap === 'object') {
         for (const k of Object.keys(depMap)) declaredPkgDeps.add(k);
@@ -472,8 +523,8 @@ export function analyzeCrossFileAndContracts({ rootDir, dirEntriesCache, manifes
 
       if (imp.kind === 'py') {
         if (spec.startsWith('.')) {
-          const hit = resolvePythonTarget(rootDir, fr.file, spec, relMap);
-          if (!hit) {
+          const hits = resolvePythonTarget(rootDir, fr.file, spec, relMap, safeDirCache, imp.namedImports);
+          if (hits.length === 0) {
             findings.push({
               tier: 'T2',
               ruleId: 'BROKEN_RELATIVE_IMPORT',
@@ -486,10 +537,25 @@ export function analyzeCrossFileAndContracts({ rootDir, dirEntriesCache, manifes
               evidence: spec,
             });
           } else {
-            outSet.add(hit.resolvedRel);
-            if (!reverseDeps.has(hit.resolvedRel)) reverseDeps.set(hit.resolvedRel, new Set());
-            reverseDeps.get(hit.resolvedRel).add(fr.relPath);
-            resolvedEdges.get(fr.relPath).set(spec, hit.resolvedRel);
+            for (const hit of hits) {
+              if (hit.caseMismatch) {
+                findings.push({
+                  tier: 'T1',
+                  ruleId: 'IMPORT_CASE_MISMATCH',
+                  severity: 'HIGH',
+                  cwe: 'CWE-178',
+                  confidence: 0.97,
+                  file: fr.relPath,
+                  line: imp.line,
+                  message: `Import path casing mismatch: '${hit.caseMismatch.actual}' vs disk '${hit.caseMismatch.expected}' (breaks Linux CI)`,
+                  evidence: spec,
+                });
+              }
+              outSet.add(hit.resolvedRel);
+              if (!reverseDeps.has(hit.resolvedRel)) reverseDeps.set(hit.resolvedRel, new Set());
+              reverseDeps.get(hit.resolvedRel).add(fr.relPath);
+              resolvedEdges.get(fr.relPath).set(spec, hit.resolvedRel);
+            }
           }
         }
         continue;
@@ -497,7 +563,7 @@ export function analyzeCrossFileAndContracts({ rootDir, dirEntriesCache, manifes
 
       if (spec.startsWith('.') || spec.startsWith('/')) {
         if (spec.startsWith('/')) continue; // web public asset path
-        const hit = resolveRelativeTarget(rootDir, fr.file, spec, relMap, dirEntriesCache);
+        const hit = resolveRelativeTarget(rootDir, fr.file, spec, relMap, safeDirCache);
         if (!hit) {
           findings.push({
             tier: 'T2',
@@ -681,7 +747,8 @@ export function analyzeCrossFileAndContracts({ rootDir, dirEntriesCache, manifes
     .filter((f) => f.ext === '.html' || f.ext === '.htm')
     .map((f) => {
       try {
-        const content = f.file && existsSync(f.file) ? readFileSync(f.file, 'utf8') : '';
+        const absHtml = resolveAbsFile(rootDir, f.file);
+        const content = absHtml && existsSync(absHtml) ? readFileSync(absHtml, 'utf8') : '';
         return `${f.relPath}\n${content}`;
       } catch {
         return `${f.relPath} `;
@@ -714,9 +781,10 @@ export function analyzeCrossFileAndContracts({ rootDir, dirEntriesCache, manifes
         evidence: `exports: ${(fr.exports?.namedExports || []).slice(0, 4).join(', ') || 'default'}`,
       });
     }
-    if ((fr.language === 'javascript' || fr.language === 'typescript') && fr.file && existsSync(fr.file)) {
+    const absSrc = resolveAbsFile(rootDir, fr.file);
+    if ((fr.language === 'javascript' || fr.language === 'typescript') && absSrc && existsSync(absSrc)) {
       try {
-        const srcText = readFileSync(fr.file, 'utf8');
+        const srcText = readFileSync(absSrc, 'utf8');
         const shallowRes = detectShallowPassThroughModule(srcText, fr.relPath);
         if (shallowRes.isShallow) {
           findings.push({
@@ -874,6 +942,155 @@ export function analyzeCrossFileAndContracts({ rootDir, dirEntriesCache, manifes
   return { findings, blastRadiusHubs, adjMap };
 }
 
+function stripJsCommentsAndMaskStrings(src = '') {
+  const commentOut = [];
+  const codeOut = [];
+  const len = src.length;
+  let i = 0;
+  const tplBraceStack = [];
+
+  while (i < len) {
+    const ch = src[i];
+    const next = i + 1 < len ? src[i + 1] : '';
+
+    // Line comment
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < len && src[i] !== '\n') {
+        commentOut.push(' ');
+        codeOut.push(' ');
+        i++;
+      }
+      continue;
+    }
+
+    // Block comment
+    if (ch === '/' && next === '*') {
+      commentOut.push(' ', ' ');
+      codeOut.push(' ', ' ');
+      i += 2;
+      while (i < len) {
+        if (src[i] === '*' && i + 1 < len && src[i + 1] === '/') {
+          commentOut.push(' ', ' ');
+          codeOut.push(' ', ' ');
+          i += 2;
+          break;
+        }
+        const keep = src[i] === '\n' ? '\n' : ' ';
+        commentOut.push(keep);
+        codeOut.push(keep);
+        i++;
+      }
+      continue;
+    }
+
+    // Single or double quoted string
+    if (ch === '\'' || ch === '"') {
+      const quote = ch;
+      commentOut.push(quote);
+      codeOut.push(quote);
+      i++;
+      while (i < len) {
+        const c = src[i];
+        if (c === '\\' && i + 1 < len) {
+          commentOut.push(c, src[i + 1]);
+          codeOut.push(' ', src[i + 1] === '\n' ? '\n' : ' ');
+          i += 2;
+          continue;
+        }
+        commentOut.push(c);
+        if (c === quote) {
+          codeOut.push(quote);
+          i++;
+          break;
+        }
+        codeOut.push(c === '\n' ? '\n' : ' ');
+        i++;
+      }
+      continue;
+    }
+
+    // Template literal
+    if (ch === '`') {
+      commentOut.push('`');
+      codeOut.push('`');
+      i++;
+      while (i < len) {
+        const c = src[i];
+        if (c === '\\' && i + 1 < len) {
+          commentOut.push(c, src[i + 1]);
+          codeOut.push(' ', src[i + 1] === '\n' ? '\n' : ' ');
+          i += 2;
+          continue;
+        }
+        if (c === '$' && i + 1 < len && src[i + 1] === '{') {
+          commentOut.push('$', '{');
+          codeOut.push('$', '{');
+          tplBraceStack.push(1);
+          i += 2;
+          break;
+        }
+        commentOut.push(c);
+        if (c === '`') {
+          codeOut.push('`');
+          i++;
+          break;
+        }
+        codeOut.push(c === '\n' ? '\n' : ' ');
+        i++;
+      }
+      continue;
+    }
+
+    // Track braces inside active template expression ${ ... }
+    if (tplBraceStack.length > 0) {
+      if (ch === '{') {
+        tplBraceStack[tplBraceStack.length - 1]++;
+      } else if (ch === '}') {
+        tplBraceStack[tplBraceStack.length - 1]--;
+        if (tplBraceStack[tplBraceStack.length - 1] === 0) {
+          tplBraceStack.pop();
+          commentOut.push('}');
+          codeOut.push('}');
+          i++;
+          // Resume scanning template literal tail until next `${` or closing `` ` ``
+          while (i < len) {
+            const c = src[i];
+            if (c === '\\' && i + 1 < len) {
+              commentOut.push(c, src[i + 1]);
+              codeOut.push(' ', src[i + 1] === '\n' ? '\n' : ' ');
+              i += 2;
+              continue;
+            }
+            if (c === '$' && i + 1 < len && src[i + 1] === '{') {
+              commentOut.push('$', '{');
+              codeOut.push('$', '{');
+              tplBraceStack.push(1);
+              i += 2;
+              break;
+            }
+            commentOut.push(c);
+            if (c === '`') {
+              codeOut.push('`');
+              i++;
+              break;
+            }
+            codeOut.push(c === '\n' ? '\n' : ' ');
+            i++;
+          }
+          continue;
+        }
+      }
+    }
+
+    commentOut.push(ch);
+    codeOut.push(ch);
+    i++;
+  }
+
+  return { commentStripped: commentOut.join(''), codeOnly: codeOut.join('') };
+}
+
 /**
  * Detects Ousterhout shallow pass-through wrapper modules (all exports merely forward identical args 1:1).
  * Ignores barrel re-exports, entry/server/types/constants files, and modules outside 12..60 non-empty lines.
@@ -893,18 +1110,19 @@ export function detectShallowPassThroughModule(content = '', relPath = '') {
   }
 
   const text = typeof content === 'string' ? content : String(content || '');
-  if (/\bexport\s+(?:\*|\{[^}]+\})\s+from\b/.test(text)) {
+  const { commentStripped, codeOnly } = stripJsCommentsAndMaskStrings(text);
+  if (/\bexport\s+(?:\*|\{[^}]+\})\s+from\b/.test(codeOnly)) {
     return { isShallow: false, wrapperCount: 0, exports: [] };
   }
 
-  const nonEmptyLines = text
+  const nonEmptyLines = commentStripped
     .split(/\r?\n/)
     .map((l) => l.trim())
-    .filter((l) => l && !l.startsWith('//') && !l.startsWith('*') && !l.startsWith('/*'));
+    .filter(Boolean);
   if (nonEmptyLines.length < 12 || nonEmptyLines.length > 60) {
     return { isShallow: false, wrapperCount: 0, exports: [] };
   }
-  if (/\b(?:class|switch|for|while)\b/.test(text)) {
+  if (/\b(?:class|switch|for|while)\b/.test(codeOnly)) {
     return { isShallow: false, wrapperCount: 0, exports: [] };
   }
 
@@ -918,7 +1136,9 @@ export function detectShallowPassThroughModule(content = '', relPath = '') {
       .map((p) => p.trim().replace(/\s*=.*$/, '').replace(/:.*$/, '').trim())
       .filter(Boolean);
     const body = String(bodyRaw || '').trim().replace(/;\s*$/, '');
-    const callExpr = isExprArrow ? body : (body.match(/^return\s+(?:await\s+)?(.+)$/)?.[1] || '');
+    const callExpr = isExprArrow
+      ? body.replace(/^await\s+/, '')
+      : (body.match(/^return\s+(?:await\s+)?(.+)$/)?.[1] || '');
     const callMatch = /^([A-Za-z_$][\w$.]*)\s*\(([^()]*)\)$/.exec(callExpr.trim());
     if (!callMatch) return false;
     const passedArgs = String(callMatch[2] || '')
@@ -930,35 +1150,35 @@ export function detectShallowPassThroughModule(content = '', relPath = '') {
   };
 
   let m;
-  while ((m = fnExportRe.exec(text)) !== null) {
+  while ((m = fnExportRe.exec(codeOnly)) !== null) {
     parsedExports.push({ name: m[1], isPassThrough: checkPassThroughBody(m[2], m[3], false) });
   }
-  while ((m = arrowExportRe.exec(text)) !== null) {
+  while ((m = arrowExportRe.exec(codeOnly)) !== null) {
     const body = m[3] !== undefined ? m[3] : m[4];
     parsedExports.push({ name: m[1], isPassThrough: checkPassThroughBody(m[2], body, m[3] === undefined) });
   }
 
   const matchedNames = new Set(parsedExports.map((e) => e.name));
-  if (/\bexport\s+default\b/.test(text) && !matchedNames.has('default')) {
+  if (/\bexport\s+default\b/.test(codeOnly) && !matchedNames.has('default')) {
     matchedNames.add('default');
     parsedExports.push({ name: 'default', isPassThrough: false });
   }
   const anyExportFnRe = /\bexport\s+(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\b/g;
-  while ((m = anyExportFnRe.exec(text)) !== null) {
+  while ((m = anyExportFnRe.exec(codeOnly)) !== null) {
     if (!matchedNames.has(m[1])) {
       matchedNames.add(m[1]);
       parsedExports.push({ name: m[1], isPassThrough: false });
     }
   }
   const anyExportVarRe = /\bexport\s+(?:const|let|var)\s+([A-Za-z_$][\w$]*)\b/g;
-  while ((m = anyExportVarRe.exec(text)) !== null) {
+  while ((m = anyExportVarRe.exec(codeOnly)) !== null) {
     if (!matchedNames.has(m[1])) {
       matchedNames.add(m[1]);
       parsedExports.push({ name: m[1], isPassThrough: false });
     }
   }
   const namedExportListRe = /\bexport\s*\{([^}]+)\}(?!\s*from\b)/g;
-  while ((m = namedExportListRe.exec(text)) !== null) {
+  while ((m = namedExportListRe.exec(codeOnly)) !== null) {
     for (const part of m[1].split(',')) {
       const cleanPart = part.trim();
       if (!cleanPart) continue;

@@ -133,9 +133,9 @@ const JS_FRAMEWORK_DEPS = [
   ['vite', 'vite'],
 ];
 const PY_FRAMEWORK_DEPS = [
-  [/^\s*["']?fastapi\b|(?:^|[\s"',=\[<])fastapi(?:[\s"',=\]>~^!]|$)/m, 'fastapi'],
-  [/^\s*["']?flask\b|(?:^|[\s"',=\[<])flask(?:[\s"',=\]>~^!]|$)/m, 'flask'],
-  [/^\s*["']?django\b|(?:^|[\s"',=\[<])django(?:[\s"',=\]>~^!]|$)/m, 'django'],
+  [/^\s*["']?fastapi\b|(?:^|[\s"',=\[<])fastapi(?:[\s"',=\[\]<>~^!]|$)/m, 'fastapi'],
+  [/^\s*["']?flask\b|(?:^|[\s"',=\[<])flask(?:[\s"',=\[\]<>~^!]|$)/m, 'flask'],
+  [/^\s*["']?django\b|(?:^|[\s"',=\[<])django(?:[\s"',=\[\]<>~^!]|$)/m, 'django'],
 ];
 const GO_FRAMEWORK_DEPS = [
   ['github.com/gin-gonic/gin', 'gin'],
@@ -152,15 +152,16 @@ function parseSimpleGitignore(rootDir) {
   if (!existsSync(giPath)) return [];
   const rules = [];
   try {
-    const raw = readFileSync(giPath, 'utf8');
+    const raw = inspectBufferEncoding(readFileSync(giPath)).text;
     for (const rawLine of raw.split(/\r?\n/)) {
       const line = rawLine.trim();
       if (!line || line.startsWith('#') || line.startsWith('!')) continue;
-      const clean = line.replace(/^\.\//, '').replace(/\/+$/, '');
+      const anchored = line.startsWith('/') || line.startsWith('./');
+      const clean = line.replace(/^(?:\.\/|\/+)+/, '').replace(/\/+$/, '');
       if (!clean) continue;
       rules.push({
         raw: clean,
-        anchored: line.startsWith('/'),
+        anchored,
         dirOnly: line.endsWith('/'),
       });
     }
@@ -172,7 +173,7 @@ function matchesGitignore(relPosix, baseName, isDir, rules) {
   if (!rules || rules.length === 0) return false;
   for (const r of rules) {
     if (r.dirOnly && !isDir) continue;
-    const pat = r.anchored ? r.raw.slice(1) : r.raw;
+    const pat = r.raw;
     if (!pat) continue;
     if (!pat.includes('/') && !pat.includes('*')) {
       if (r.anchored) {
@@ -445,7 +446,12 @@ export function collectAndDetectStack(targetDir, options = {}) {
     truncatedByCap = true;
   }
 
-  const parseJsonStripBom = (filePath) => JSON.parse(readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
+  const readManifestText = (filePath) => inspectBufferEncoding(readFileSync(filePath)).text;
+  const parseJsonStripBom = (filePath) => JSON.parse(readManifestText(filePath).replace(/^\uFEFF/, ''));
+  const NON_PROD_MANIFEST_DIR_RE = /(?:^|\/)(?:docs?|docs_src|examples?|playground|fixtures?|__fixtures__|test-fixtures)\//i;
+  const MAX_MANIFESTS_PER_ECOSYSTEM = 25;
+  const isNonProdManifest = (manifestPath) =>
+    NON_PROD_MANIFEST_DIR_RE.test(relative(absRoot, manifestPath).replace(/\\/g, '/'));
 
   const rootPkgJson = join(absRoot, 'package.json');
   let rootPkg = null;
@@ -473,10 +479,9 @@ export function collectAndDetectStack(targetDir, options = {}) {
 
   let subPkgChecked = 0;
   for (const pkgPath of manifests.packageJsonPaths) {
-    if (subPkgChecked >= 25) break;
+    if (subPkgChecked >= MAX_MANIFESTS_PER_ECOSYSTEM) break;
     if (pkgPath === rootPkgJson) continue;
-    const relPkg = relative(absRoot, pkgPath).replace(/\\/g, '/').toLowerCase();
-    if (/^(?:docs?|docs_src|examples?|playground|__fixtures__|test-fixtures)\//.test(relPkg)) continue;
+    if (isNonProdManifest(pkgPath)) continue;
     subPkgChecked++;
     try {
       const subPkg = parseJsonStripBom(pkgPath);
@@ -485,33 +490,45 @@ export function collectAndDetectStack(targetDir, options = {}) {
     } catch {}
   }
 
+  let pyChecked = 0;
   for (const pyPath of [...manifests.pyprojectPaths, ...manifests.requirementsPaths]) {
+    if (pyChecked >= MAX_MANIFESTS_PER_ECOSYSTEM) break;
+    if (isNonProdManifest(pyPath)) continue;
+    pyChecked++;
     try {
-      const txt = readFileSync(pyPath, 'utf8').toLowerCase();
+      const txt = readManifestText(pyPath).toLowerCase();
       for (const [rx, fw] of PY_FRAMEWORK_DEPS) {
         if (rx.test(txt)) frameworks.add(fw);
       }
     } catch {}
   }
+
+  let goChecked = 0;
   for (const gmPath of manifests.goModPaths) {
+    if (goChecked >= MAX_MANIFESTS_PER_ECOSYSTEM) break;
+    if (isNonProdManifest(gmPath)) continue;
+    goChecked++;
     traits.add('go-mod');
     try {
-      const txt = readFileSync(gmPath, 'utf8').toLowerCase();
+      const txt = readManifestText(gmPath).toLowerCase();
       for (const [needle, fw] of GO_FRAMEWORK_DEPS) {
         if (txt.includes(needle)) frameworks.add(fw);
       }
     } catch {}
   }
-  if (manifests.cargoTomlPaths.length > 0) {
+
+  let cargoChecked = 0;
+  for (const cPath of manifests.cargoTomlPaths) {
+    if (cargoChecked >= MAX_MANIFESTS_PER_ECOSYSTEM) break;
+    if (isNonProdManifest(cPath)) continue;
+    cargoChecked++;
     traits.add('cargo');
-    for (const cPath of manifests.cargoTomlPaths.slice(0, 12)) {
-      try {
-        const txt = readFileSync(cPath, 'utf8').toLowerCase();
-        for (const [rx, fw] of RUST_FRAMEWORK_DEPS) {
-          if (rx.test(txt)) frameworks.add(fw);
-        }
-      } catch {}
-    }
+    try {
+      const txt = readManifestText(cPath).toLowerCase();
+      for (const [rx, fw] of RUST_FRAMEWORK_DEPS) {
+        if (rx.test(txt)) frameworks.add(fw);
+      }
+    } catch {}
   }
 
   const languages = Object.entries(languageCounts)

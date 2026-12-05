@@ -110,10 +110,14 @@ export async function runSubprocessSyntaxChecks(
 const VALID_FAIL_ON_VALUES = new Set(['critical', 'high', 'medium', 'none']);
 
 function requireCliFlagValue(safeArgv, index, flagName) {
-  if (index + 1 >= safeArgv.length || safeArgv[index + 1].startsWith('-')) {
+  if (index + 1 >= safeArgv.length) {
     throw new Error(`Missing value for ${flagName}`);
   }
-  return safeArgv[index + 1];
+  const next = safeArgv[index + 1];
+  if (typeof next !== 'string' || !next.trim() || next.startsWith('-')) {
+    throw new Error(`Missing value for ${flagName}`);
+  }
+  return next;
 }
 
 export function parseAuditCliArgs(argv = []) {
@@ -136,7 +140,7 @@ export function parseAuditCliArgs(argv = []) {
 
   for (let i = 0; i < safeArgv.length; i++) {
     const arg = safeArgv[i];
-    if (!arg) continue;
+    if (typeof arg !== 'string' || !arg) continue;
     if (arg === '--help' || arg === '-h') help = true;
     else if (arg === '--fuzz') fuzz = true;
     else if (arg === '--deslop') deslop = true;
@@ -145,7 +149,7 @@ export function parseAuditCliArgs(argv = []) {
       deslop = true;
     } else if (arg.startsWith('--allow=')) {
       const val = arg.slice('--allow='.length);
-      if (!val) throw new Error('Missing value for --allow=');
+      if (!val.trim()) throw new Error('Missing value for --allow=');
       allowPath = resolve(val);
       deslop = true;
     } else if (arg === '--allow') {
@@ -162,7 +166,7 @@ export function parseAuditCliArgs(argv = []) {
     else if (arg === '--update-ratchet') updateRatchet = true;
     else if (arg.startsWith('--ratchet=')) {
       const val = arg.slice('--ratchet='.length);
-      if (!val) throw new Error('Missing value for --ratchet=');
+      if (!val.trim()) throw new Error('Missing value for --ratchet=');
       ratchetPath = resolve(val);
     } else if (arg === '--ratchet') {
       ratchetPath = resolve(requireCliFlagValue(safeArgv, i, '--ratchet'));
@@ -183,7 +187,7 @@ export function parseAuditCliArgs(argv = []) {
     } else if (arg.startsWith('--max-files=')) {
       const raw = arg.slice('--max-files='.length);
       const n = Number(raw);
-      if (!raw || !Number.isFinite(n) || n <= 0) {
+      if (!raw.trim() || !Number.isFinite(n) || n <= 0) {
         throw new Error(`Invalid --max-files value "${raw}". Expected a positive integer`);
       }
       maxFiles = Math.max(100, Math.min(50000, Math.floor(n)));
@@ -197,7 +201,7 @@ export function parseAuditCliArgs(argv = []) {
       maxFiles = Math.max(100, Math.min(50000, Math.floor(n)));
     } else if (arg.startsWith('--output=')) {
       const val = arg.slice('--output='.length);
-      if (!val) throw new Error('Missing value for --output=');
+      if (!val.trim()) throw new Error('Missing value for --output=');
       output = resolve(val);
     } else if (arg === '--output' || arg === '-o') {
       output = resolve(requireCliFlagValue(safeArgv, i, arg));
@@ -398,13 +402,39 @@ export async function runStressAudit(targetDir, options = {}) {
       Number.isFinite(Number(options.workerTimeoutMs)) && Number(options.workerTimeoutMs) > 0
         ? Math.floor(Number(options.workerTimeoutMs))
         : Math.max(25_000, Math.min(180_000, batchPayload.length * 40));
+    const auditFileItemFn = typeof options._auditFileItem === 'function' ? options._auditFileItem : auditFileItem;
     const fileResults = batchPayload.length >= 20
       ? await runCpuBatchFn('auditFileBatch', batchPayload, { minItemsForWorkers: 20, skipTelemetry: true, timeoutMs: workerTimeoutMs })
-      : batchPayload.map((item) => auditFileItem(item));
+      : batchPayload.map((item) => {
+          try {
+            return auditFileItemFn(item);
+          } catch (err) {
+            return {
+              relPath: item?.relPath || '',
+              file: item?.file || item?.relPath || '',
+              ok: false,
+              error: String(err?.message || err).slice(0, 180),
+              findings: [],
+            };
+          }
+        });
 
     const allFindings = [];
     for (const fr of fileResults) {
       if (Array.isArray(fr?.findings)) allFindings.push(...fr.findings);
+      if (fr?.ok === false && fr?.error && (!Array.isArray(fr.findings) || fr.findings.length === 0)) {
+        allFindings.push({
+          tier: 'T1',
+          ruleId: 'FILE_AUDIT_ERROR',
+          severity: 'HIGH',
+          cwe: 'CWE-755',
+          confidence: 0.99,
+          file: fr.relPath || fr.file || '<unknown>',
+          line: 1,
+          message: `Per-file audit crashed: ${String(fr.error).slice(0, 180)}`,
+          evidence: String(fr.error).slice(0, 180),
+        });
+      }
     }
     const subprocFindings = await runSubprocessSyntaxChecks(fileResults, {
       ...(typeof options._execFileFn === 'function' ? { execFileFn: options._execFileFn } : {}),
