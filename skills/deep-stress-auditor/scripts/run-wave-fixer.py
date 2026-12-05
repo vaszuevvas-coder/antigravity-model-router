@@ -446,12 +446,14 @@ def build_fixer_prompt(wave, lease_token, allowed_files=None, rules=None):
     finding_lines = []
     for item in wave.get("findings") or []:
         rng = f"{item.get('lineStart', 0)}-{item.get('lineEnd', item.get('lineStart', 0))}"
+        verify_note = str(item.get("verifyNote") or "").strip()
+        note_line = f"\n  Prior critic/verify note: {verify_note}" if verify_note else ""
         finding_lines.append(
             f"- [{item['id']}] ({item['priority']} / {item['category']}) {item['file']}:{rng}\n"
             f"  Title: {item.get('title', '')}\n"
             f"  Scenario: {item.get('scenario', '')}\n"
             f"  Fix hint: {item.get('fixHint', '')}\n"
-            f"  Evidence: {item.get('evidence', '')}"
+            f"  Evidence: {item.get('evidence', '')}{note_line}"
         )
 
     companion_rule_block = ""
