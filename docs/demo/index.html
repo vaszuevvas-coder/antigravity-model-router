@@ -59,10 +59,10 @@
     /* Shared Scene Layer */
     .scene {
       position: absolute; inset: 54px 0 6px 0;
-      opacity: 0; pointer-events: none;
+      opacity: 0; visibility: hidden; pointer-events: none;
       display: flex; flex-direction: column; padding: 38px 56px 36px 56px;
     }
-    .scene.active { pointer-events: auto; }
+    .scene.active { visibility: visible; pointer-events: auto; }
 
     /* Bilingual Header Pattern: Bold EN + smaller quoted «RU» */
     .bilingual-head { margin-bottom: 24px; }
@@ -554,13 +554,16 @@
 
       let manualLensOverride = -1;
       let currentTime = 0;
+      let isScrubbing = false;
 
       function fitStage() {
         if (isCapture) return;
         const shell = document.getElementById('root');
+        if (!shell) return;
         const sx = (window.innerWidth - 20) / 1920;
         const sy = (window.innerHeight - 92) / 1080;
-        const sc = Math.min(sx, sy, 1);
+        const rawSc = Math.min(sx, sy, 1);
+        const sc = Number.isFinite(rawSc) ? clamp(rawSc, 0.05, 1) : 0.05;
         shell.style.transform = 'scale(' + sc.toFixed(4) + ')';
       }
       window.addEventListener('resize', fitStage);
@@ -577,7 +580,7 @@
         const ctlT = document.getElementById('ctlTime');
         if (ctlT) ctlT.textContent = t.toFixed(1).padStart(4, '0') + ' / 30.0s';
         const scrub = document.getElementById('timeScrub');
-        if (scrub && document.activeElement !== scrub) scrub.value = t.toFixed(2);
+        if (scrub && !isScrubbing) scrub.value = t.toFixed(2);
 
         // Chapter visibility with crisp 0.24s crossfade
         let activeLabel = CHAPTERS[0].label;
@@ -590,6 +593,8 @@
           const op = inRange ? Math.min(fadeIn, fadeOut) : 0;
           el.style.opacity = op.toFixed(4);
           el.classList.toggle('active', inRange);
+          el.inert = !inRange;
+          el.setAttribute('aria-hidden', inRange ? 'false' : 'true');
           if (inRange) activeLabel = ch.label;
         }
         const lblEl = document.getElementById('hudChapterLabel');
@@ -804,11 +809,18 @@
           if (!soundOn) return null;
           if (!audioCtx) {
             const Ctx = window.AudioContext || window.webkitAudioContext;
-            if (!Ctx) { soundOn = false; return null; }
+            if (!Ctx) {
+              soundOn = false;
+              const btn = typeof document !== 'undefined' ? document.getElementById('btnSound') : null;
+              if (btn) btn.textContent = '🔇 Muted';
+              return null;
+            }
             try {
               audioCtx = new Ctx();
             } catch {
               soundOn = false;
+              const btn = typeof document !== 'undefined' ? document.getElementById('btnSound') : null;
+              if (btn) btn.textContent = '🔇 Muted';
               return null;
             }
           }
@@ -865,9 +877,12 @@
 
         function spawnRipple(ev) {
           const shell = document.getElementById('root');
+          if (!shell) return;
           const rect = shell.getBoundingClientRect();
+          if (!rect || rect.width <= 0 || rect.height <= 0) return;
           const x = ((ev.clientX - rect.left) / rect.width) * 1920;
           const y = ((ev.clientY - rect.top) / rect.height) * 1080;
+          if (!Number.isFinite(x) || !Number.isFinite(y)) return;
           const r = document.createElement('div');
           r.className = 'click-ripple';
           r.style.left = x + 'px';
@@ -883,6 +898,8 @@
 
         for (let i = 0; i < 4; i++) {
           document.getElementById('lensBtn' + i).addEventListener('click', (ev) => {
+            const scene4 = document.getElementById('scene4');
+            if (!scene4 || !scene4.classList.contains('active')) return;
             ev.stopPropagation();
             manualLensOverride = i;
             applyTime(currentTime);
@@ -891,6 +908,13 @@
         }
 
         let rafId = 0;
+        function syncPlayPauseButton() {
+          const btn = document.getElementById('btnPlayPause');
+          if (!btn) return;
+          if (playing) btn.textContent = '⏸ Pause';
+          else if (currentTime >= DURATION - 0.1) btn.textContent = '↻ Replay';
+          else btn.textContent = '▶ Play';
+        }
         function stopRaf() {
           if (rafId) {
             window.cancelAnimationFrame(rafId);
@@ -913,7 +937,7 @@
             applyTime(DURATION);
             playing = false;
             stopRaf();
-            document.getElementById('btnPlayPause').textContent = '↻ Replay';
+            syncPlayPauseButton();
             return;
           }
           for (let i = 0; i < CUES.length; i++) {
@@ -928,13 +952,13 @@
 
         document.getElementById('btnPlayPause').addEventListener('click', () => {
           ensureAudio();
-          if (currentTime >= DURATION - 0.1) {
-            currentTime = 0;
+          if (!playing && currentTime >= DURATION - 0.1) {
             firedCueSet.clear();
             manualLensOverride = -1;
+            applyTime(0);
           }
           playing = !playing;
-          document.getElementById('btnPlayPause').textContent = playing ? '⏸ Pause' : '▶ Play';
+          syncPlayPauseButton();
           if (playing) {
             stopRaf();
             lastFrameTs = 0;
@@ -947,14 +971,30 @@
 
         document.getElementById('btnSound').addEventListener('click', (ev) => {
           soundOn = !soundOn;
-          ev.currentTarget.textContent = soundOn ? '🔊 SFX ON' : '🔇 Muted';
           if (soundOn) playWebSfx('chime');
+          ev.currentTarget.textContent = soundOn ? '🔊 SFX ON' : '🔇 Muted';
         });
 
-        document.getElementById('timeScrub').addEventListener('input', (ev) => {
+        const scrubEl = document.getElementById('timeScrub');
+        const startScrub = () => { isScrubbing = true; };
+        const endScrub = () => { isScrubbing = false; };
+        scrubEl.addEventListener('pointerdown', startScrub);
+        scrubEl.addEventListener('mousedown', startScrub);
+        scrubEl.addEventListener('touchstart', startScrub);
+        scrubEl.addEventListener('pointerup', endScrub);
+        scrubEl.addEventListener('pointercancel', endScrub);
+        scrubEl.addEventListener('mouseup', endScrub);
+        scrubEl.addEventListener('touchend', endScrub);
+        scrubEl.addEventListener('touchcancel', endScrub);
+        scrubEl.addEventListener('change', endScrub);
+        scrubEl.addEventListener('blur', endScrub);
+        window.addEventListener('pointerup', endScrub);
+        window.addEventListener('mouseup', endScrub);
+        scrubEl.addEventListener('input', (ev) => {
           manualLensOverride = -1;
           firedCueSet.clear();
           applyTime(Number(ev.target.value));
+          syncPlayPauseButton();
         });
 
         document.querySelectorAll('[data-jump]').forEach((btn) => {
@@ -962,6 +1002,7 @@
             manualLensOverride = -1;
             firedCueSet.clear();
             applyTime(Number(btn.getAttribute('data-jump')));
+            syncPlayPauseButton();
             playWebSfx('whoosh');
           });
         });

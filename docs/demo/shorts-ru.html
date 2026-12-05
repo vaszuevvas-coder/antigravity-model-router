@@ -229,7 +229,8 @@
       transform-origin: center center;
     }
     .sub-word.spoken { color: #f8fafc; }
-    .sub-word.active { color: #ffffff; background: #ef4444; transform: scale(1.07); }
+    .sub-word.active { color: #ffffff; background: var(--accent); transform: scale(1.07); }
+    .sub-word.active.pain { background: #ef4444; }
     .sub-word.active.teal { background: #0f766e; }
     .sub-word.active.amber { background: #d97706; }
 
@@ -466,13 +467,16 @@
       ];
 
       let currentTime = 0;
+      let isScrubbing = false;
 
       function fitStage() {
         if (isCapture) return;
         const shell = document.getElementById('root');
+        if (!shell) return;
         const sx = (window.innerWidth - 20) / 1080;
         const sy = (window.innerHeight - 86) / 1920;
-        const sc = Math.min(sx, sy, 1);
+        const rawSc = Math.min(sx, sy, 1);
+        const sc = Number.isFinite(rawSc) ? clamp(rawSc, 0.05, 1) : 0.05;
         shell.style.transform = 'scale(' + sc.toFixed(4) + ')';
       }
       window.addEventListener('resize', fitStage);
@@ -493,9 +497,14 @@
         pill.style.opacity = '1';
         const accentCls = activeGrp.accent ? (' ' + activeGrp.accent) : '';
         let html = '';
-        for (const w of activeGrp.words) {
-          const isAct = tMs >= w.startMs && tMs <= w.endMs;
-          const isSpoken = tMs > w.endMs;
+        const words = activeGrp.words;
+        for (let wi = 0; wi < words.length; wi++) {
+          const w = words[wi];
+          const isLast = wi === words.length - 1;
+          const isAct = isLast
+            ? (tMs >= w.startMs && tMs <= w.endMs)
+            : (tMs >= w.startMs && tMs < w.endMs);
+          const isSpoken = isLast ? (tMs > w.endMs) : (tMs >= w.endMs);
           const cls = isAct ? ('sub-word active' + accentCls) : (isSpoken ? 'sub-word spoken' : 'sub-word');
           html += '<span class="' + cls + '">' + w.text + '</span>';
         }
@@ -538,7 +547,7 @@
         const ctlT = document.getElementById('ctlTime');
         if (ctlT) ctlT.textContent = t.toFixed(1).padStart(4, '0') + ' / 20.0s';
         const scrub = document.getElementById('timeScrub');
-        if (scrub && document.activeElement !== scrub) scrub.value = t.toFixed(2);
+        if (scrub && !isScrubbing) scrub.value = t.toFixed(2);
 
         let activeIdx = 0;
         let scanOp = 0;
@@ -774,6 +783,27 @@
         }
       }
 
+      let playing = false;
+      let lastTs = 0;
+      let rafId = 0;
+
+      function syncPlayPauseButton() {
+        const btn = document.getElementById('btnPlayPause');
+        if (!btn) return;
+        if (playing) btn.textContent = '⏸ Pause';
+        else if (currentTime >= DURATION - 0.1) btn.textContent = '↻ Replay';
+        else btn.textContent = '▶ Play';
+      }
+
+      function stopPlayback() {
+        playing = false;
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        syncPlayPauseButton();
+      }
+
       window.__seek = applyTime;
       window.__seekAsync = async function (tSec) {
         applyTime(tSec);
@@ -783,15 +813,16 @@
       window.__timelines = window.__timelines || {};
       window.__timelines['the-tunnel-shorts-ru'] = {
         seek: applyTime,
-        pause(tSec) { if (tSec !== undefined) applyTime(tSec); },
+        pause(tSec) {
+          stopPlayback();
+          if (tSec !== undefined) applyTime(tSec);
+          syncPlayPauseButton();
+        },
         duration: () => DURATION,
       };
       applyTime(0);
 
       if (!isCapture) {
-        let playing = false;
-        let lastTs = 0;
-        let rafId = 0;
         const tick = (ts) => {
           rafId = 0;
           if (!playing) return;
@@ -801,25 +832,42 @@
           const next = currentTime + dt;
           if (next >= DURATION) {
             applyTime(DURATION);
-            playing = false;
-            document.getElementById('btnPlayPause').textContent = '↻ Replay';
+            stopPlayback();
             return;
           }
           applyTime(next);
           rafId = window.requestAnimationFrame(tick);
         };
         document.getElementById('btnPlayPause').addEventListener('click', () => {
-          if (currentTime >= DURATION - 0.1) currentTime = 0;
+          if (!playing && currentTime >= DURATION - 0.1) {
+            applyTime(0);
+          }
           playing = !playing;
           if (rafId) {
             window.cancelAnimationFrame(rafId);
             rafId = 0;
           }
-          document.getElementById('btnPlayPause').textContent = playing ? '⏸ Pause' : '▶ Play';
+          syncPlayPauseButton();
           if (playing) { lastTs = 0; rafId = window.requestAnimationFrame(tick); }
         });
-        document.getElementById('timeScrub').addEventListener('input', (ev) => {
+        const scrubEl = document.getElementById('timeScrub');
+        const startScrub = () => { isScrubbing = true; };
+        const endScrub = () => { isScrubbing = false; };
+        scrubEl.addEventListener('pointerdown', startScrub);
+        scrubEl.addEventListener('mousedown', startScrub);
+        scrubEl.addEventListener('touchstart', startScrub);
+        scrubEl.addEventListener('pointerup', endScrub);
+        scrubEl.addEventListener('pointercancel', endScrub);
+        scrubEl.addEventListener('mouseup', endScrub);
+        scrubEl.addEventListener('touchend', endScrub);
+        scrubEl.addEventListener('touchcancel', endScrub);
+        scrubEl.addEventListener('change', endScrub);
+        scrubEl.addEventListener('blur', endScrub);
+        window.addEventListener('pointerup', endScrub);
+        window.addEventListener('mouseup', endScrub);
+        scrubEl.addEventListener('input', (ev) => {
           applyTime(Number(ev.target.value));
+          syncPlayPauseButton();
         });
       }
     })();
