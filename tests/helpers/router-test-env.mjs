@@ -74,9 +74,9 @@ process.once('exit', cleanupCreatedTempDirs);
 export function makeTempDir(prefix = 'amr-test-') {
   const rawDir = fs.mkdtempSync(path.join(resolveTunnelTempDir(), prefix));
   let dir = rawDir;
-  if (process.platform === 'win32' && typeof fs.realpathSync.native === 'function') {
+  if (process.platform === 'win32' || process.platform === 'darwin') {
     try {
-      dir = fs.realpathSync.native(rawDir);
+      dir = typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(rawDir) : fs.realpathSync(rawDir);
     } catch {}
   }
   createdTempDirs.add(dir);

@@ -8,7 +8,7 @@
  */
 
 import { execFile, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expandQueryBilingualStems } from './cpu-reranker.mjs';
@@ -100,10 +100,21 @@ function runTestProcessWithTimeout(args, { cwd, env, timeoutMs }) {
   });
 }
 
+function canonicalizeExistingPath(p) {
+  const abs = path.resolve(p || '.');
+  try {
+    return realpathSync(abs);
+  } catch {
+    return abs;
+  }
+}
+
 function toPosixRelSafe(absRoot, filePath) {
   if (!filePath) return '';
   try {
-    const rel = path.relative(path.resolve(absRoot || '.'), path.resolve(filePath));
+    const rootNorm = canonicalizeExistingPath(absRoot || '.');
+    const targetNorm = canonicalizeExistingPath(filePath);
+    const rel = path.relative(rootNorm, targetNorm);
     return rel.replace(/\\/g, '/').replace(/^\.\//, '');
   } catch {
     return String(filePath).replace(/\\/g, '/');

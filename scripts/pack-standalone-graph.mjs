@@ -449,8 +449,12 @@ async function main() {
 
 const isMain = (() => {
   if (!process.argv[1]) return false;
-  const a = path.resolve(__filename);
-  const b = path.resolve(process.argv[1]);
+  const canon = (p) => {
+    const abs = path.resolve(p);
+    try { return fs.realpathSync(abs); } catch { return abs; }
+  };
+  const a = canon(__filename);
+  const b = canon(process.argv[1]);
   return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 })();
 
@@ -685,8 +689,12 @@ export function buildStandaloneGraphArchive(options = {}) {
 
 const isMain = (() => {
   if (!process.argv[1]) return false;
-  const a = path.resolve(__filename);
-  const b = path.resolve(process.argv[1]);
+  const canon = (p) => {
+    const abs = path.resolve(p);
+    try { return fs.realpathSync(abs); } catch { return abs; }
+  };
+  const a = canon(__filename);
+  const b = canon(process.argv[1]);
   return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 })();
 

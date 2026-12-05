@@ -225,7 +225,7 @@ export function withFileLockSync(targetPath, fn, options = {}) {
         acquired = true;
         break;
       } catch (writeErr) {
-        if (writeErr && (writeErr.code === 'EEXIST' || writeErr.code === 'ENOENT')) {
+        if (writeErr && (writeErr.code === 'EEXIST' || writeErr.code === 'ENOENT' || writeErr.code === 'EINVAL')) {
           if (writeErr.code === 'EEXIST' || existsSync(dir)) {
             sleepSync(3 + Math.floor(Math.random() * 5));
             continue;

@@ -583,15 +583,16 @@ export function checkFileSecurity(opts = {}) {
         ? rawRealInside.replace(/[. ]+$/, '')
         : rawRealInside;
 
+      const cleanRelInsideWs = (!cleanRelPath.startsWith('..') && !isAbsolute(cleanRelPath)) ? cleanRelPath : '';
       for (const pat of patterns) {
         if (
-          matchesPattern(cleanRelPath, base, pat) ||
+          (cleanRelInsideWs && matchesPattern(cleanRelInsideWs, base, pat)) ||
           (realRelInsideWs && matchesPattern(realRelInsideWs, realProps.base, pat))
         ) {
           return {
             allow: false,
             category: 'agentignore',
-            reason: `🔒 [Security Guard] File '${cleanRelPath || filePath}' is protected by .agentignore/.rooignore.`
+            reason: `🔒 [Security Guard] File '${cleanRelInsideWs || realRelInsideWs || filePath}' is protected by .agentignore/.rooignore.`
           };
         }
       }

@@ -224,8 +224,14 @@ test('AUD-093: probeNvidiaGpu does not poison global cache on custom execFn, for
       throw new Error('ENOENT mocked');
     });
     assert.ok(invokedCommands.includes('nvidia-smi'));
-    assert.equal(customMiss.vendor, 'none');
-    assert.equal(customMiss.available, false);
+    const isAppleSilicon = process.platform === 'darwin' && process.arch === 'arm64';
+    if (isAppleSilicon) {
+      assert.equal(customMiss.vendor, 'apple');
+      assert.equal(customMiss.available, true);
+    } else {
+      assert.equal(customMiss.vendor, 'none');
+      assert.equal(customMiss.available, false);
+    }
     assert.equal(gpuRuntime.nvidiaProbeCache.data.name, 'Sentinel GPU');
 
     // 3) Cached non-NVIDIA probe remains fresh beyond 2s (up to 60s) without re-spawning nvidia-smi

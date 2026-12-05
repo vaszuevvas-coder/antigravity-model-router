@@ -67,9 +67,10 @@ function clampInt(val, min, max, fallback) {
 
 function classifyCpuVendor(modelStr = '', arch = '') {
   const lower = String(modelStr || '').toLowerCase();
-  if (lower.includes('apple') || (arch === 'arm64' && process.platform === 'darwin')) return 'apple';
+  if (lower.includes('apple')) return 'apple';
   if (lower.includes('intel')) return 'intel';
   if (lower.includes('amd') || lower.includes('ryzen') || lower.includes('epyc') || lower.includes('threadripper')) return 'amd';
+  if (arch === 'arm64' && process.platform === 'darwin') return 'apple';
   if (arch.startsWith('arm') || arch === 'aarch64') return 'arm';
   return 'other';
 }

@@ -929,7 +929,7 @@ export class RamMemoryEngine {
 
     const secCheck = checkFileSecurity({ filePath: absPath, workspaceRoot: ws.absRoot, toolName: 'ram_memory' });
     const realSecCheck = realInfo.realTarget !== absPath
-      ? checkFileSecurity({ filePath: realInfo.realTarget, workspaceRoot: ws.absRoot, toolName: 'ram_memory' })
+      ? checkFileSecurity({ filePath: realInfo.realTarget, workspaceRoot: realInfo.realWs || ws.absRoot, toolName: 'ram_memory' })
       : { allow: true };
     if (!secCheck.allow || !realSecCheck.allow) {
       this.removeEntry(ws, relPath, { rebuildDeps: Boolean(rebuildDeps) });
