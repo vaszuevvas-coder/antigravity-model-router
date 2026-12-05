@@ -651,6 +651,7 @@ test('AUD-070..AUD-074: obs-masker fault pin >40L, negative maxErrorLines, CLI B
       gpuAutoStart: false,
       gpuEndpoint: `http://127.0.0.1:${ollamaPort}`,
       gpuChatModel: 'qwen3.5:9b',
+      gpuMaxVramMb: 16384,
       obsMasking: true,
     }),
     'utf8'

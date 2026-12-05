@@ -1,10 +1,9 @@
-import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
+import { closeServerSafely, makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import '../core/hook-runner.mjs';
@@ -13,10 +12,6 @@ registerSuiteLifecycle(test);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
-
-function makeTempDir(prefix = 'amr-mega-e2e-') {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
 
 function extractHookText(res) {
   if (!res || typeof res !== 'object') return '';
@@ -124,34 +119,54 @@ function createTestSidecarAppClass() {
       const srv = this._server;
       this._server = null;
       if (!srv) return Promise.resolve();
-      if (typeof srv.closeAllConnections === 'function') {
-        try { srv.closeAllConnections(); } catch {}
-      }
-      return new Promise((resolveClose) => {
-        srv.close(() => resolveClose());
-      });
+      return closeServerSafely(srv, 2000);
     }
   };
 }
 
 async function apiJson(originUrl, route, method = 'GET', body = null) {
-  const res = await fetch(`${originUrl}${route}`, {
-    method,
-    headers: {
-      Origin: originUrl,
-      'x-router-panel': 'antigravity-v38',
-      ...(body !== null ? { 'Content-Type': 'application/json' } : {}),
-    },
-    body: body !== null ? JSON.stringify(body) : undefined,
+  const target = new URL(route, originUrl);
+  const payload = body !== null ? Buffer.from(JSON.stringify(body), 'utf8') : null;
+  return new Promise((resolveReq, rejectReq) => {
+    const req = http.request(
+      target,
+      {
+        method,
+        agent: false,
+        headers: {
+          Origin: originUrl,
+          Connection: 'close',
+          'x-router-panel': 'antigravity-v38',
+          ...(payload
+            ? {
+                'Content-Type': 'application/json',
+                'Content-Length': String(payload.length),
+              }
+            : {}),
+        },
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          let parsed = null;
+          try {
+            parsed = JSON.parse(text);
+          } catch {
+            parsed = { raw: text };
+          }
+          resolveReq({ status: res.statusCode || 0, data: parsed });
+        });
+      }
+    );
+    req.setTimeout(15000, () => {
+      req.destroy(new Error(`apiJson timeout on ${method} ${route}`));
+    });
+    req.on('error', rejectReq);
+    if (payload) req.write(payload);
+    req.end();
   });
-  const text = await res.text();
-  let parsed = null;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    parsed = { raw: text };
-  }
-  return { status: res.status, data: parsed };
 }
 
 function initGitRepo(wsDir) {

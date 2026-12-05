@@ -313,6 +313,17 @@ test('AUD-752: minimizeFailingStringPayload caps worker RPC timeout to remaining
     ].join('\n')
   );
 
+  // Pre-warm isolated fuzz worker thread so 2-core CI cold-boot latency does not consume the 350ms ddmin budget
+  const warmFile = writeFixture(dir, 'src/warmNoop.mjs', 'export function noop(s) { return typeof s === "string" ? s.length : 0; }\n');
+  await runSandboxedPropertyFuzz([
+    {
+      file: warmFile,
+      relPath: 'src/warmNoop.mjs',
+      syntaxOk: true,
+      fuzzMeta: { safeToImportInSandbox: true, fuzzCandidates: ['noop'] },
+    },
+  ], { totalTimeoutMs: 5000 });
+
   const totalTimeoutMs = 350;
   const t0 = performance.now();
   const findings = await runSandboxedPropertyFuzz([

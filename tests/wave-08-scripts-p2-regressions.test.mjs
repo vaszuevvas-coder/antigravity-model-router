@@ -43,7 +43,8 @@ const HIGGS_SERVER_PY = path.join(REPO_ROOT, 'scripts', 'higgs-studio-server.py'
 const HIGGS_INSTALL_PS1 = path.join(REPO_ROOT, 'scripts', 'install-higgs-v3-studio.ps1');
 
 function mkTempDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const raw = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return process.platform === 'win32' && typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(raw) : raw;
 }
 
 function rmTempDir(dir) {

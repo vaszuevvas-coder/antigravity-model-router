@@ -859,7 +859,6 @@ test('Smart Chat Queue (Queue class, limit 100, TTL expiry, processNext, Promise
     ({ signal }) =>
       new Promise((resolve) => {
         const t = setTimeout(() => resolve('too-late'), 250);
-        t.unref?.();
         signal?.addEventListener('abort', () => {
           clearTimeout(t);
           traceOrder.push('step-3-aborted');

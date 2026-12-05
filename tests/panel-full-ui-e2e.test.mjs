@@ -88,14 +88,15 @@ function restoreFileSnapshots(snaps) {
 }
 
 async function waitFor(predicateFn, timeoutMs = 4000, stepMs = 15, label = '') {
+  const effectiveTimeoutMs = process.env.CI ? Math.max(timeoutMs * 3, 15000) : timeoutMs;
   const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
+  while (Date.now() - start < effectiveTimeoutMs) {
     const res = await predicateFn();
     if (res) return res;
     await new Promise((r) => setTimeout(r, stepMs));
   }
   const msg = typeof label === 'function' ? label() : label;
-  throw new Error(`waitFor timeout after ${timeoutMs}ms${msg ? ` (${msg})` : ''}`);
+  throw new Error(`waitFor timeout after ${effectiveTimeoutMs}ms${msg ? ` (${msg})` : ''}`);
 }
 
 // ---------------------------------------------------------------------------

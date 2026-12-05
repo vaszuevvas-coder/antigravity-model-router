@@ -168,7 +168,10 @@ describe('Wave 1 Skills & Scripts Security Regressions (HIGH-10..HIGH-13)', () =
       const fnMatch = src.match(/function Resolve-SafeAssetPath\s*\{[\s\S]*?\n\}/);
       assert.ok(fnMatch, 'Could not extract Resolve-SafeAssetPath function from ps1');
 
-      const baseDir = path.join(os.tmpdir(), 'higgs-safe-base');
+      const rawTmp = process.platform === 'win32' && typeof fs.realpathSync.native === 'function'
+        ? fs.realpathSync.native(os.tmpdir())
+        : os.tmpdir();
+      const baseDir = path.join(rawTmp, 'higgs-safe-base');
       const psHarness = `
 $ErrorActionPreference = 'Stop'
 ${fnMatch[0]}

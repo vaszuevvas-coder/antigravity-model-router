@@ -50,7 +50,7 @@ export function killProcessTree(
         // Fallback to child.kill below
       }
     }
-  } else {
+  } else if (Number.isInteger(child.pid) && child.pid > 1 && child.pid !== process.pid && child.pid !== process.ppid) {
     try {
       process.kill(-child.pid, 'SIGKILL');
       return true;
@@ -147,7 +147,6 @@ function runOracleProcess(cmd, timeoutMs, signal) {
         timedOut = true;
         killProcessTree(child);
       }, timeoutMs);
-      if (typeof timer.unref === 'function') timer.unref();
     }
 
     child.once('error', (err) => {

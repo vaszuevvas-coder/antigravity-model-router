@@ -420,8 +420,9 @@ test('AUD-174, AUD-175, AUD-176, AUD-178, AUD-179: session-handoff normalization
   assert.notEqual(mirrorAfter.workspaceRoot, ephWs);
   assert.equal(path.resolve(mirrorAfter.workspaceRoot).toLowerCase(), path.resolve(realWs2).toLowerCase());
 
-  // AUD-175: mixed-case / backslash comparison in getSessionHandoff
-  const readUpper = getSessionHandoff(realWs2.toUpperCase());
+  // AUD-175: mixed-case / backslash comparison on Win32 (trailing slash normalization on POSIX)
+  const lookupVariant = process.platform === 'win32' ? realWs2.toUpperCase() : `${realWs2}/`;
+  const readUpper = getSessionHandoff(lookupVariant);
   assert.deepEqual(readUpper.recentGoals, ['fresh goal']);
 });
 

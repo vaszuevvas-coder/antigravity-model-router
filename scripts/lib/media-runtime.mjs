@@ -203,7 +203,6 @@ export function createFfmpegPipeController(
           fatalErr = fatalErr || timeoutErr;
           reject(timeoutErr);
         }, writeTimeoutMs);
-        drainTimer.unref?.();
       }
       drainWaiters.add(waiter);
       ff.stdin.once('drain', onDrain);
@@ -234,7 +233,6 @@ export function createFfmpegPipeController(
               fatalErr = fatalErr || timeoutErr;
               reject(timeoutErr);
             }, finishTimeoutMs);
-            finishTimer.unref?.();
           }),
         ]);
       } finally {

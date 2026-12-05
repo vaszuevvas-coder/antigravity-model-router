@@ -715,7 +715,13 @@ export function loadGpuConfig(override = {}) {
     }
   }
   const merged = { ...DEFAULT_GPU_CONFIG, ...st, ...override };
-  const enforceHwVramCap = !hasFullRouterState && !(override && Object.hasOwn(override, 'gpuMaxVramMb'));
+  const hasExplicitTestVram =
+    Boolean(typeof process.env.TUNNEL_TEST_STATE_PATH === 'string' && process.env.TUNNEL_TEST_STATE_PATH.trim()) &&
+    Boolean(st && typeof st === 'object' && Object.hasOwn(st, 'gpuMaxVramMb'));
+  const enforceHwVramCap =
+    !hasFullRouterState &&
+    !(override && Object.hasOwn(override, 'gpuMaxVramMb')) &&
+    !hasExplicitTestVram;
   let maxVramCapMb = 32768;
   if (enforceHwVramCap) {
     try {

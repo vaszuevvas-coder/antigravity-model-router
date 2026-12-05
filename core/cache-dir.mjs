@@ -3,7 +3,7 @@
  * @description Shared cache path resolver (`TUNNEL_CACHE_DIR` override) and bounded LRU/TTL pruning helpers.
  */
 
-import { chmodSync, lstatSync, mkdirSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -116,10 +116,20 @@ export function ensureTunnelCacheDir(cacheDir) {
  * and falls back to a UID-scoped directory when the default shared name is unsafe.
  * @returns {string}
  */
+function tryWinRealpathNative(dir, platform = process.platform, hasCustomFs = false) {
+  if (platform !== 'win32' || hasCustomFs) return dir;
+  try {
+    return typeof realpathSync.native === 'function' ? realpathSync.native(dir) : realpathSync(dir);
+  } catch {
+    return dir;
+  }
+}
+
 export function resolveTunnelTempDir(options = {}) {
   const opts = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
   const isPosix = platform !== 'win32';
+  const hasCustomFs = Boolean(opts.lstatSync || opts.mkdirSync || opts.chmodSync);
   const uidFn = typeof opts.getuid === 'function'
     ? opts.getuid
     : (typeof process.getuid === 'function' ? () => process.getuid() : null);
@@ -130,7 +140,8 @@ export function resolveTunnelTempDir(options = {}) {
     mkdirSync: typeof opts.mkdirSync === 'function' ? opts.mkdirSync : mkdirSync,
     chmodSync: typeof opts.chmodSync === 'function' ? opts.chmodSync : chmodSync,
   };
-  const baseTmp = typeof opts.tmpdir === 'string' && opts.tmpdir.trim() ? opts.tmpdir.trim() : tmpdir();
+  const rawBaseTmp = typeof opts.tmpdir === 'string' && opts.tmpdir.trim() ? opts.tmpdir.trim() : tmpdir();
+  const baseTmp = opts.tmpdir ? rawBaseTmp : tryWinRealpathNative(rawBaseTmp, platform, hasCustomFs);
   const override = typeof opts.override === 'string'
     ? opts.override.trim()
     : (typeof process.env.TUNNEL_TEMP_DIR === 'string' ? process.env.TUNNEL_TEMP_DIR.trim() : '');
@@ -145,13 +156,13 @@ export function resolveTunnelTempDir(options = {}) {
   } catch (err) {
     primaryErr = err;
   }
-  if (primarySafe) return primaryDir;
+  if (primarySafe) return opts.override ? primaryDir : tryWinRealpathNative(primaryDir, platform, hasCustomFs);
 
   if (!override) {
     const uidSuffix = uid !== null ? String(uid) : String(process.pid);
     const fallbackDir = join(baseTmp, `antigravity-model-router-${uidSuffix}`);
     if (ensureVerifiedTempDir(fallbackDir, { isPosix, uid, fsOps })) {
-      return fallbackDir;
+      return tryWinRealpathNative(fallbackDir, platform, hasCustomFs);
     }
     throw new Error(`Refusing to use unsafe temp directory: ${fallbackDir}`);
   }

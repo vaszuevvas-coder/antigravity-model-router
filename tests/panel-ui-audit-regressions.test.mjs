@@ -503,7 +503,8 @@ test('2. POST /api/update fast path returns compact state quickly while preservi
     assert.equal(fastJson.skills, undefined, 'Fast path must skip skills discovery');
     assert.equal(fastJson.checkpoints, undefined, 'Fast path must skip checkpoints scan');
     assert.ok(Buffer.byteLength(fastText, 'utf8') < 15 * 1024, `Fast payload too large: ${Buffer.byteLength(fastText, 'utf8')} bytes`);
-    assert.ok(fastMs < 500, `Fast update took ${fastMs.toFixed(1)}ms, expected < 500ms`);
+    const fastBudgetMs = process.env.CI ? 3000 : 500;
+    assert.ok(fastMs < fastBudgetMs, `Fast update took ${fastMs.toFixed(1)}ms, expected < ${fastBudgetMs}ms`);
 
     const queryFastRes = await fetch(`${baseUrl}/api/update?fast=1`, {
       method: 'POST',

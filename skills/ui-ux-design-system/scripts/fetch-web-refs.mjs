@@ -619,7 +619,6 @@ export async function readResponseBufferLimited(res, maxBytes, opts = {}) {
       }
       if (timeoutMs > 0) {
         timer = setTimeout(onTimeout, timeoutMs);
-        if (typeof timer.unref === 'function') timer.unref();
       }
       while (true) {
         const { done, value } = await reader.read();
@@ -689,7 +688,6 @@ export async function readResponseBufferLimited(res, maxBytes, opts = {}) {
           err.name = 'AbortError';
           reject(err);
         }, timeoutMs);
-        if (typeof timer.unref === 'function') timer.unref();
       })
     );
   }
@@ -740,7 +738,6 @@ export async function readResponseJsonLimited(res, maxBytes = 2 * 1024 * 1024, o
             err.name = 'AbortError';
             reject(err);
           }, timeoutMs);
-          if (typeof timer.unref === 'function') timer.unref();
         })
       );
     }
@@ -779,7 +776,6 @@ async function verifyResolvedHostIsPublic(rawUrl, lookupFn, remainingMs) {
       lookupPromise,
       new Promise((_, rej) => {
         timer = setTimeout(() => rej(new Error('dns_timeout')), Math.max(100, Math.min(3000, remainingMs)));
-        if (typeof timer.unref === 'function') timer.unref();
       }),
     ]);
     const list = Array.isArray(records) ? records : (records ? [records] : []);
@@ -832,7 +828,6 @@ export async function safeFetchWithRedirectGuard(rawUrl, rawOpts = {}) {
     const fetchRemainingMs = Math.max(1, overallDeadline - Date.now());
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), fetchRemainingMs);
-    if (typeof timer.unref === 'function') timer.unref();
     let res;
     try {
       res = await fetchImpl(v.url, {
@@ -991,7 +986,6 @@ export async function tryCaptureHeadlessScreenshot(targetUrl, outPngPath, opts =
       Promise.resolve(lookupFn(cleanHost)),
       new Promise((_, rej) => {
         dnsTimer = setTimeout(() => rej(new Error('dns_timeout')), Math.max(100, Math.min(3000, safeTimeoutMs)));
-        if (typeof dnsTimer.unref === 'function') dnsTimer.unref();
       }),
     ]);
     const list = Array.isArray(records) ? records : [records];
@@ -1072,11 +1066,13 @@ export async function tryCaptureHeadlessScreenshot(targetUrl, outPngPath, opts =
           return;
         }
         let groupSignalled = false;
-        try {
-          killPidFn(-proc.pid, signal);
-          groupSignalled = true;
-        } catch {
-          // Process group may already be gone; fall back to direct child signal below.
+        if (Number.isInteger(proc.pid) && proc.pid > 1 && proc.pid !== process.pid && proc.pid !== process.ppid) {
+          try {
+            killPidFn(-proc.pid, signal);
+            groupSignalled = true;
+          } catch {
+            // Process group may already be gone; fall back to direct child signal below.
+          }
         }
         if (!groupSignalled && !isProcEnded()) {
           try { proc.kill(signal); } catch {}
@@ -1099,7 +1095,6 @@ export async function tryCaptureHeadlessScreenshot(targetUrl, outPngPath, opts =
           postKillTimer = null;
           finish(false);
         }, postKillGraceMs);
-        if (typeof postKillTimer.unref === 'function') postKillTimer.unref();
       };
 
       timer = setTimeout(() => {
@@ -1123,7 +1118,6 @@ export async function tryCaptureHeadlessScreenshot(targetUrl, outPngPath, opts =
           killProcessTree('SIGKILL');
           waitAfterKill();
         }, sigtermGraceMs);
-        if (typeof sigkillTimer.unref === 'function') sigkillTimer.unref();
       }, safeTimeoutMs);
 
       const onTerminate = (code) => {

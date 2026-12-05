@@ -242,7 +242,7 @@ function matchesPattern(relPath, base, pattern) {
   return false;
 }
 
-const SAFE_FILE_TEMPLATES = new Set(['.env.example', '.env.sample', '.env.template', '.env.test']);
+const SAFE_FILE_TEMPLATES = new Set(['.env.example', '.env.sample', '.env.template', '.env.test', 'example.env', 'sample.env', 'template.env']);
 const CLOUD_CRED_RE = /(?:^|\/)(?:\.aws\/credentials|\.kube\/config|\.docker\/config\.json)$/;
 const LOCAL_LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
@@ -289,7 +289,7 @@ function normalizePathInspectionProps(rawPathInput = '') {
   const isWinStyle = process.platform === 'win32' || /^[a-zA-Z]:[/\\]/.test(dePrefixedPath) || /^\\\\/.test(dePrefixedPath);
   const adsStrippedBase = isWinStyle
     ? rawBaseSeg.replace(/:.*$/, '').replace(/[. ]+$/, '')
-    : rawBaseSeg.replace(/:(?:\$DATA|Zone\.Identifier.*)$/i, '').replace(/[. ]+$/, '');
+    : rawBaseSeg.replace(/:+(?:\$DATA|Zone\.Identifier.*)$/i, '').replace(/[. ]+$/, '');
   const baseCandidates = adsStrippedBase && adsStrippedBase !== rawBaseSeg ? [rawBaseSeg, adsStrippedBase] : [rawBaseSeg];
   const base = adsStrippedBase || rawBaseSeg;
   const slashStrippedPath = (adsStrippedBase && adsStrippedBase !== rawBaseSeg)
@@ -318,7 +318,7 @@ function matchSecretFileProps(props) {
   for (const candBase of props.baseCandidates) {
     const lowerCand = candBase.toLowerCase();
     if (SAFE_FILE_TEMPLATES.has(lowerCand)) continue;
-    const isEnv = /^\.env(?:\..+)?$/i.test(candBase);
+    const isEnv = /^(?:\.env(?:\..+)?|[A-Za-z0-9_.-]+\.env)$/i.test(candBase);
     const isKeyOrConfig = /^(?:id_rsa|id_ed25519|id_ecdsa|id_dsa|authorized_keys|known_hosts|\.npmrc|\.pypirc|\.netrc|\.git-credentials|kubeconfig|credentials\.json)$/i.test(candBase);
     const isCloudCredPath = CLOUD_CRED_RE.test(props.normFullLower) || CLOUD_CRED_RE.test(props.normFullStrippedLower);
     const isCertExt = /\.(?:pem|key|pfx|p12|kdbx|tfstate)$/i.test(candBase);
@@ -484,6 +484,19 @@ export function checkFileSecurity(opts = {}) {
   }
 
   if (/^file:\/\//i.test(rawPath)) {
+    const afterScheme = rawPath.replace(/^file:\/\/(?:localhost)?/i, '');
+    const multiSlashUncMatch = /^[\\/]{2,}([^\\/]+)(?:[\\/]|$)/.exec(afterScheme);
+    if (
+      multiSlashUncMatch &&
+      !/^[A-Za-z]:$/.test(multiSlashUncMatch[1]) &&
+      !LOCAL_LOOPBACK_HOSTS.has(multiSlashUncMatch[1].toLowerCase())
+    ) {
+      return {
+        allow: false,
+        category: 'unc_path',
+        reason: `🔒 [Security Guard] Remote UNC/SMB path '${filePath}' is blocked to prevent SSRF and NTLM credential leakage.`
+      };
+    }
     try {
       rawPath = fileURLToPath(rawPath);
     } catch {

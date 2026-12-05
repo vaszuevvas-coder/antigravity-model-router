@@ -1309,7 +1309,6 @@ export class Queue {
     } else {
       this._nextTickIsImmediate = false;
       this._nextTickHandle = setTimeout(runStep, 0);
-      this._nextTickHandle.unref?.();
     }
   }
 
@@ -1507,7 +1506,6 @@ export class Queue {
         timeoutErr.timedOut = true;
         rejectTimeout(timeoutErr);
       }, entry.timeoutMs);
-      timeoutTimer.unref?.();
     });
     timeoutPromise.catch(() => {});
     const disposePromise = new Promise((_, rejectDispose) => {
@@ -1702,8 +1700,7 @@ export class Queue {
             if (typeof setImmediate === 'function') {
               setImmediate(resolveYield);
             } else {
-              const t = setTimeout(resolveYield, 0);
-              t.unref?.();
+              setTimeout(resolveYield, 0);
             }
           });
         }

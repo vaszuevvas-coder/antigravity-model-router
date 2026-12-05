@@ -6,7 +6,8 @@
   "type": "module",
   "description": "The Tunnel · Intelligent 3D AI autopilot and model router v4.12.9 for Google Antigravity (Gemini 4 Hydrogen/Neon/Carbon/Orchestrator, CPU worker pool, In-RAM MCP, Ollama Int8 GPU)",
   "scripts": {
-    "test": "node --test --test-concurrency=8 tests/*.test.mjs",
+    "test": "node --test --test-concurrency=4 --test-timeout=120000 tests/*.test.mjs",
+    "test:ci": "node --test --test-concurrency=4 --test-timeout=120000 --test-reporter=spec tests/*.test.mjs",
     "build:ui": "node scripts/build-panel-ui.mjs",
     "check:ui": "node scripts/build-panel-ui.mjs --check",
     "audit": "node skills/deep-stress-auditor/scripts/run-stress-audit.mjs --fuzz",

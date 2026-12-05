@@ -1161,7 +1161,6 @@ export async function enrichCompactionDigestWithGpu(digestRes, { timeoutMs = 450
         timedOut = true;
         resolveTimeout(digestRes);
       }, budgetMs);
-      timer?.unref?.();
     });
     return await Promise.race([workPromise, timeoutPromise]);
   } catch {

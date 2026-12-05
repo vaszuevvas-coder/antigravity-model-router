@@ -1234,10 +1234,7 @@ async function ensureOllamaRunningImpl(cfgInput = null) {
   }
 
   for (let i = 0; i < 12; i++) {
-    await new Promise((r) => {
-      const t = setTimeout(r, 350);
-      if (typeof t.unref === 'function') t.unref();
-    });
+    await new Promise((r) => setTimeout(r, 350));
     if (spawnErr) {
       return { ok: false, running: false, error: `Failed to start ollama serve: ${spawnErr.message}` };
     }
@@ -1559,7 +1556,6 @@ export async function unloadModelsOnAppExit({
       unloadPromise,
       new Promise((resolve) => {
         timer = setTimeout(() => resolve({ ok: false, timedOut: true, unloaded: [] }), waitMs);
-        if (typeof timer.unref === 'function') timer.unref();
       }),
     ]);
     return res || { ok: true, unloaded: [] };
@@ -3675,7 +3671,6 @@ export function defaultDownloadFileWithRedirects(
           finalizeFail();
         };
         const closeWait = setTimeout(onceDone, 300);
-        if (typeof closeWait.unref === 'function') closeWait.unref();
         fileStream.once('close', () => {
           clearTimeout(closeWait);
           onceDone();
@@ -3690,7 +3685,6 @@ export function defaultDownloadFileWithRedirects(
       try { req?.destroy(new Error('OllamaSetup.exe download deadline exceeded')); } catch {}
       finish({ ok: false, error: 'OllamaSetup.exe download deadline exceeded' });
     }, totalTimeoutMs);
-    if (typeof hardTimer.unref === 'function') hardTimer.unref();
 
     const idleTimeoutMs = Math.min(30000, totalTimeoutMs);
     req = mod.get(parsed, { timeout: idleTimeoutMs }, (res) => {

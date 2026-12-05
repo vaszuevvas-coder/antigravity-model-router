@@ -245,7 +245,6 @@ test('AUD-489: tryCaptureHeadlessScreenshot cleans up full process tree on POSIX
             }, 45);
           }
         }, 5);
-        if (typeof checkInterval.unref === 'function') checkInterval.unref();
         return child;
       },
     });

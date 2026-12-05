@@ -30,7 +30,8 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 
 function makeTempDir(prefix = 'amr-w02p2-') {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const raw = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return process.platform === 'win32' && typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(raw) : raw;
 }
 
 function makePcm16WavBuffer({ sampleRate = 24000, durationMs = 500, activeStartMs = 0, activeEndMs = durationMs } = {}) {

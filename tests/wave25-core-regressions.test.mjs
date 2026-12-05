@@ -251,7 +251,7 @@ test('AUD-910: ag-cli run safely executes multi-token commands with metacharacte
       'safe\u201B;Write-Output INJECTED_201B;\u201B',
       'safe\u2019;Write-Output INJECTED_MIXED;\u2018',
     ];
-    const rUnicode = runAg(['echo', ...unicodePayloads]);
+    const rUnicode = runAg(['Write-Output', ...unicodePayloads]);
     assert.equal(rUnicode.status, 0, `Windows PowerShell Unicode quote test failed:\nSTDOUT:\n${rUnicode.stdout}\nSTDERR:\n${rUnicode.stderr}`);
     const outLines = (rUnicode.stdout || '').replace(/\r\n/g, '\n').trim().split('\n');
     for (const expectedLine of unicodePayloads) {

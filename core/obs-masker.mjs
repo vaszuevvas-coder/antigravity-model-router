@@ -401,7 +401,7 @@ function cleanTerminalRawText(rawOutput) {
   return redactSecretsInText(normalizedRaw);
 }
 
-const LINE_FRAME_RE = /(?:^|[\s(])(file:\/\/\/(?:[A-Za-z]:\/)?[^():\r\n/][^():\r\n]{0,259}|[A-Za-z]:[\\/][^():\r\n]{1,220}|[^\s:()]{1,220}\.(?:[cm]?[jt]sx?|py)):(\d{1,6})(?::\d{1,5})?/;
+const LINE_FRAME_RE = /(?:^|[\s(])(file:\/\/\/(?:[A-Za-z]:\/)?[^():\r\n/][^():\r\n]{0,259}|[A-Za-z]:[\\/][^():\r\n]{1,220}|\/(?![\\/])[^():\r\n]{1,220}\.(?:[cm]?[jt]sx?|py)|[^\s:()]{1,220}\.(?:[cm]?[jt]sx?|py)):(\d{1,6})(?::\d{1,5})?/;
 
 /**
  * Zero-Turn Fault Frame Pinning: locates the first user-code stack frame (skipping node_modules / node:)

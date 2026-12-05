@@ -2881,9 +2881,6 @@ export class BackgroundSentinel {
         const res = this.warmSpeculativeContextNow(wsState.absRoot, draftQuery, ramEngine || this.ramEngineRef);
         resolvePromise(res);
       }, waitMs);
-      if (typeof wsState.specDebounceTimer.unref === 'function') {
-        wsState.specDebounceTimer.unref();
-      }
     });
   }
 

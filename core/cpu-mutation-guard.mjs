@@ -571,8 +571,8 @@ export function runSemanticMutationGuard(opts = {}) {
 
   const relTestArg = relTest.startsWith('./') ? relTest : `./${relTest}`;
   const testRunArgs = TEST_ISOLATION_NONE_FLAG
-    ? ['--test', TEST_ISOLATION_NONE_FLAG, '--', relTestArg]
-    : ['--test', '--', relTestArg];
+    ? ['--test', TEST_ISOLATION_NONE_FLAG, relTestArg]
+    : ['--test', relTestArg];
 
   let sandboxParent = '';
   try {

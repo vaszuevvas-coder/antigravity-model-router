@@ -294,7 +294,8 @@ test('AUD-016: RamMemoryEngine.upsertFile preserves canonical Windows disk casin
 
   const ws = eng.getOrCreateWorkspace(tmpWs);
   assert.ok(ws.files.has('src/AlphaItem.mjs'));
-  const entry = eng.upsertFile(tmpWs, 'src/alphaitem.mjs', { rebuildDeps: true });
+  const lookupRel = process.platform === 'win32' ? 'src/alphaitem.mjs' : 'src/AlphaItem.mjs';
+  const entry = eng.upsertFile(tmpWs, lookupRel, { rebuildDeps: true });
   assert.ok(entry);
   assert.equal(entry.relPath, 'src/AlphaItem.mjs');
   assert.ok(ws.files.has('src/AlphaItem.mjs'));

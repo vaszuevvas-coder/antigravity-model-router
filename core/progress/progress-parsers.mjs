@@ -63,7 +63,7 @@ export function sanitizeFileBasename(filePath = '') {
   }
   const clean = raw.trim().replace(/^["'\s]+|["'\s]+$/g, '');
   if (!clean || clean.includes('[object ')) return '';
-  return basename(clean).replace(/["']+$/g, '');
+  return basename(clean.replace(/\\/g, '/')).replace(/["']+$/g, '');
 }
 
 const UNSAFE_PROTO_CID_KEYS = new Set(['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty']);

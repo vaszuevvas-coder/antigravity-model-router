@@ -33,9 +33,13 @@ function terminateChildTreeAsync(child) {
       });
     });
   }
-  try {
-    process.kill(-child.pid, 'SIGKILL');
-  } catch {
+  if (Number.isInteger(child.pid) && child.pid > 1 && child.pid !== process.pid && child.pid !== process.ppid) {
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch {
+      try { child.kill('SIGKILL'); } catch {}
+    }
+  } else {
     try { child.kill('SIGKILL'); } catch {}
   }
   return Promise.resolve();
@@ -90,11 +94,9 @@ function runTestProcessWithTimeout(args, { cwd, env, timeoutMs }) {
           finish(false);
         } else {
           closeGraceTimer = setTimeout(() => finish(false), 1500);
-          if (typeof closeGraceTimer.unref === 'function') closeGraceTimer.unref();
         }
       });
     }, Math.max(500, Number(timeoutMs) || 2400));
-    if (typeof timer.unref === 'function') timer.unref();
   });
 }
 

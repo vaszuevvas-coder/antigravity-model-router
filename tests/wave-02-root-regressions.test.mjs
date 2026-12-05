@@ -80,11 +80,16 @@ test('AUD-908: install.sh preserves LF-only / no-BOM formatting, valid bash synt
   assert.equal(syntax.status, 0, `install.sh failed bash -n: ${syntax.stderr}`);
 });
 
+function mkTmpRoot(prefix) {
+  const raw = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return process.platform === 'win32' && typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(raw) : raw;
+}
+
 test('AUD-908: invoking install.sh through a symlinked directory passes canonical physical path so install.js isMain executes', () => {
   const bash = resolveBashRuntime();
   assert.ok(bash, 'GNU bash runtime must be available for AUD-908 regression test');
 
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-aud908-dirlink-'));
+  const tmpRoot = mkTmpRoot('amr-aud908-dirlink-');
   try {
     const linkedRepo = path.join(tmpRoot, 'linked-repo');
     fs.symlinkSync(ROOT_DIR, linkedRepo, process.platform === 'win32' ? 'junction' : 'dir');
@@ -115,7 +120,7 @@ test('AUD-908: exported CDPATH does not corrupt SCRIPT_DIR or hijack relative re
   const bash = resolveBashRuntime();
   assert.ok(bash, 'GNU bash runtime must be available for AUD-908 CDPATH regression test');
 
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-aud908-cdpath-'));
+  const tmpRoot = mkTmpRoot('amr-aud908-cdpath-');
   try {
     const realRepo = path.join(tmpRoot, 'repo');
     const decoyParent = path.join(tmpRoot, 'decoy');
@@ -179,7 +184,7 @@ test('AUD-908: _resolve_script_dir follows relative, chained, and absolute symli
   const bash = resolveBashRuntime();
   assert.ok(bash, 'GNU bash runtime must be available for AUD-908 symlink loop test');
 
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-aud908-symlink-'));
+  const tmpRoot = mkTmpRoot('amr-aud908-symlink-');
   try {
     const realRepo = path.join(tmpRoot, 'real-repo');
     const binDir = path.join(tmpRoot, 'bin');

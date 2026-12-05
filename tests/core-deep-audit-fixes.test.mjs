@@ -701,9 +701,11 @@ test('18. AUD-379 & AUD-380: extractFaultFrame supports spaces/Cyrillic paths an
     const cyrFrame = extractFaultFrame('src/модуль.mjs:1:1', ws);
     assert.match(cyrFrame, /export const ц = 10;/);
 
-    // AUD-380: case-variant failedFiles vs edited recovery on Windows
+    // AUD-380: case-variant failedFiles vs edited recovery on Windows (exact path on case-sensitive POSIX)
     const providerUpper = path.join(ws, 'Core', 'Provider.mjs');
-    const providerLower = path.join(ws, 'core', 'provider.mjs');
+    const providerRecoveryPath = process.platform === 'win32'
+      ? path.join(ws, 'core', 'provider.mjs')
+      : providerUpper;
     fs.mkdirSync(path.dirname(providerUpper), { recursive: true });
     fs.writeFileSync(providerUpper, 'export const p = 1;\n', 'utf8');
     recordTaskStep({
@@ -716,7 +718,7 @@ test('18. AUD-379 & AUD-380: extractFaultFrame supports spaces/Cyrillic paths an
     recordTaskStep({
       workspaceRoot: ws,
       conversationId: 'conv-case-rec',
-      filePath: providerLower,
+      filePath: providerRecoveryPath,
       verifyOk: true,
     });
     const sig = getTaskCrystallizationSignals({ workspaceRoot: ws, conversationId: 'conv-case-rec', consume: false });

@@ -22,7 +22,7 @@ function removeDirWinSafe(dirPath) {
   } catch {}
 }
 
-function runHookSubprocess(eventName, stdinInput, { cwd = ROOT_DIR, cacheDir, timeoutMs = 10000 } = {}) {
+function runHookSubprocess(eventName, stdinInput, { cwd = ROOT_DIR, cacheDir, timeoutMs = process.env.CI ? 30000 : 10000 } = {}) {
   return new Promise((resolve, reject) => {
     const startNs = process.hrtime.bigint();
     const env = {

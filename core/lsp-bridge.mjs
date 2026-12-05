@@ -807,7 +807,6 @@ class LspSession {
       promise,
       new Promise((resolveRace) => {
         timer = setTimeout(() => resolveRace(fallbackVal), Math.max(10, Number(ms) || 50));
-        if (typeof timer.unref === 'function') timer.unref();
       }),
     ]).finally(() => {
       if (timer) clearTimeout(timer);
@@ -925,7 +924,6 @@ class LspSession {
         this.pending.delete(id);
         rejectReq(new Error(`LSP timeout: ${method}`));
       }, Math.max(15, Number(timeoutMs) || 450));
-      if (typeof timer.unref === 'function') timer.unref();
 
       this.pending.set(id, { resolve: resolveReq, reject: rejectReq, timer });
       if (!this._writeFrame({ jsonrpc: '2.0', id, method, params }, { allowDuringShutdown })) {
@@ -1002,7 +1000,6 @@ class LspSession {
         const cached = this.openDocs.get(uriKey)?.diagnostics || this.unopenedDiagnostics.get(uriKey)?.diagnostics || [];
         resolveWait({ fresh: false, diagnostics: cached });
       }, Math.max(10, Number(waitMs) || 45));
-      if (typeof timer.unref === 'function') timer.unref();
 
       waiter = {
         timer,
@@ -1044,7 +1041,6 @@ class LspSession {
               try { proc.removeListener?.('exit', onExit); } catch {}
               resolveExit();
             }, maxWaitMs);
-            if (typeof t.unref === 'function') t.unref();
             proc.once('exit', onExit);
           });
         };

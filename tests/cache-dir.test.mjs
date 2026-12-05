@@ -30,11 +30,14 @@ test('resolveTunnelCacheDir handles null/empty and TUNNEL_CACHE_DIR override saf
 
 test('resolveTunnelTempDir uses dedicated antigravity-model-router subdir and respects TUNNEL_TEMP_DIR', () => {
   const prev = process.env.TUNNEL_TEMP_DIR;
-  const customParent = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-temp-override-'));
+  const canonicalTmp = process.platform === 'win32' && typeof fs.realpathSync.native === 'function'
+    ? fs.realpathSync.native(os.tmpdir())
+    : os.tmpdir();
+  const customParent = fs.mkdtempSync(path.join(canonicalTmp, 'amr-temp-override-'));
   try {
     delete process.env.TUNNEL_TEMP_DIR;
     const defaultDir = resolveTunnelTempDir();
-    assert.equal(defaultDir, path.join(os.tmpdir(), 'antigravity-model-router'));
+    assert.equal(defaultDir, path.join(canonicalTmp, 'antigravity-model-router'));
     assert.equal(fs.existsSync(defaultDir), true);
 
     const customTarget = path.join(customParent, 'nested-sandbox');

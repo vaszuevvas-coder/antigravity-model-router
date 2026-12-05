@@ -39,7 +39,8 @@ const HIGGS_SERVER_PY = path.join(REPO_ROOT, 'scripts', 'higgs-studio-server.py'
 const HIGGS_INSTALL_PS1 = path.join(REPO_ROOT, 'scripts', 'install-higgs-v3-studio.ps1');
 
 function mkTempDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const raw = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return process.platform === 'win32' && typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(raw) : raw;
 }
 
 function rmTempDir(dir) {
@@ -674,7 +675,8 @@ Invoke-ResumableDownload -Url 'https://huggingface.co/org/repo/resolve/main/engi
 # --proto =https --proto-redir =https and -- option terminator before the URL
 $astTokens = $null
 $astErrors = $null
-$scriptAst = [System.Management.Automation.Language.Parser]::ParseFile(${psSingleQuote(HIGGS_INSTALL_PS1)}, [ref]$astTokens, [ref]$astErrors)
+$scriptTextUtf8 = [System.IO.File]::ReadAllText(${psSingleQuote(HIGGS_INSTALL_PS1)}, [System.Text.Encoding]::UTF8)
+$scriptAst = [System.Management.Automation.Language.Parser]::ParseInput($scriptTextUtf8, [ref]$astTokens, [ref]$astErrors)
 $curlAsts = @($scriptAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'curl.exe' }, $true))
 $allCurlHaveProtoAndDashDash = ($curlAsts.Count -ge 2)
 foreach ($ca in $curlAsts) {

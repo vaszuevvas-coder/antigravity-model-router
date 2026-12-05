@@ -286,7 +286,6 @@ test('AUD-325: Windows cmd.exe-wrapped LSP sessions terminate process tree via t
             killer.emit('exit', 0);
           }
         }, taskkillDelayMs);
-        if (typeof t.unref === 'function') t.unref();
         return killer;
       }
       const proc = new EventEmitter();

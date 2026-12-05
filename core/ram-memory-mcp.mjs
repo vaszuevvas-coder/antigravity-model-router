@@ -1316,7 +1316,6 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
             }),
             new Promise((resolveRace) => {
               triTimer = setTimeout(() => resolveRace({ semanticTriage: null }), 135);
-              if (typeof triTimer.unref === 'function') triTimer.unref();
             }),
           ]);
           if (triBundle?.semanticTriage?.ok) specTriage = triBundle.semanticTriage;
@@ -1349,7 +1348,6 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
             }),
             new Promise((resolveRace) => {
               skillTimer = setTimeout(() => resolveRace({ semanticSkills: [], skillIndexWarm: false, semanticTriage: null }), 195);
-              if (typeof skillTimer.unref === 'function') skillTimer.unref();
             }),
           ]);
       return {
@@ -1374,7 +1372,6 @@ export async function dispatchIpcRoute(method, url, body = {}, opts = {}) {
           }),
           new Promise((resolveRace) => {
             raceTimer = setTimeout(() => resolveRace({ semanticFiles: [], semanticSkills: [], skillIndexWarm: false, semanticTriage: null }), 235);
-            if (typeof raceTimer.unref === 'function') raceTimer.unref();
           }),
         ]);
     const semanticFiles = mergeSymbolCards(Array.isArray(bundle?.semanticFiles) ? bundle.semanticFiles : []);
@@ -2142,7 +2139,7 @@ function killAsyncJobChildTree(entry) {
       const killer = spawnFn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
       try { killer?.on?.('error', noopErr); } catch {}
       if (typeof killer?.unref === 'function') killer.unref();
-    } else if (isPosix && child.pid) {
+    } else if (isPosix && Number.isInteger(child.pid) && child.pid > 1 && child.pid !== process.pid && child.pid !== process.ppid) {
       try {
         killFn(-child.pid, 'SIGKILL');
       } catch {
@@ -2780,7 +2777,6 @@ export function runMcpAsyncJobSubprocess(jobName, payload, overallTimeoutMs = 90
         error: `${jobName} exceeded overall timeout (${timeoutBudgetMs}ms)`,
       });
     }, timeoutBudgetMs);
-    if (typeof killTimer.unref === 'function') killTimer.unref();
 
     child.stdout?.on('data', (chunk) => {
       stdoutBuf += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk || '');

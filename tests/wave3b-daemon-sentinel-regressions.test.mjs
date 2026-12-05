@@ -38,11 +38,10 @@ function makeMockWorker({ terminateDelayMs = 0, onTerminate = null } = {}) {
     emitter.terminateCalls += 1;
     if (onTerminate) onTerminate();
     return new Promise((resolve) => {
-      const t = setTimeout(() => {
+      setTimeout(() => {
         emitter.terminated = true;
         resolve(0);
       }, terminateDelayMs);
-      t.unref?.();
     });
   };
   return emitter;

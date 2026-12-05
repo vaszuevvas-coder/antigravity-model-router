@@ -776,9 +776,6 @@ export class CpuWorkerPool {
       if (job.batchState) void this.cancelBatch(job.batchState, timeoutErr);
       this.drainQueue();
     }, effectiveTimeoutMs);
-    if (typeof slot.jobTimer.unref === 'function') {
-      slot.jobTimer.unref();
-    }
     try {
       slot.worker.postMessage({ id: job.id, type: job.type, payload: job.payload });
     } catch (err) {

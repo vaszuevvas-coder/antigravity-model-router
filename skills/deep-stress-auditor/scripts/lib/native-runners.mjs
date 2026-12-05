@@ -192,7 +192,7 @@ function normRel(rootDir, filePath) {
 
 function resolveDiagPath(rootDir, baseDir, rawFile) {
   if (!rawFile) return '';
-  const trimmed = stripWinVerbatimPrefix(String(rawFile).trim());
+  const trimmed = stripWinVerbatimPrefix(String(rawFile).trim()).replace(/\\/g, '/');
   if (isAbsolute(trimmed)) return normRel(rootDir, trimmed);
   const absBase = resolve(stripWinVerbatimPrefix(baseDir || rootDir || '.'));
   return normRel(rootDir, resolve(absBase, trimmed));

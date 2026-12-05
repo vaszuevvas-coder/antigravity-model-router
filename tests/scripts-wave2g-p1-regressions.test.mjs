@@ -352,7 +352,8 @@ test('AUD-382, AUD-383, AUD-384, AUD-385: pack-release C# helpers handle trailin
   ].find((p) => fs.existsSync(p));
   assert.ok(cscPath, 'Expected .NET 4.x csc.exe on Windows');
 
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-wave2g-cs-'));
+  const rawTmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-wave2g-cs-'));
+  const tmpRoot = typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(rawTmpRoot) : rawTmpRoot;
   try {
     const csFile = path.join(tmpRoot, 'Installer.cs');
     const driverFile = path.join(tmpRoot, 'Driver.cs');

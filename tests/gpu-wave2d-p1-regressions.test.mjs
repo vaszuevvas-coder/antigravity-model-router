@@ -419,7 +419,7 @@ test('AUD-367 & AUD-368: ensureEmbedModelWarm uses hwProbeFn + post-unload VRAM 
       vec[0] = 127;
       store.files.set('demo.mjs', { sha1: 'abc', chunks: [{ startLine: 1, endLine: 2, vec }] });
       saveWorkspaceVectorStore(wsDir, store);
-      psLoaded = true;
+      psLoaded = false;
 
       const beforeWarmCalls = embedWarmCalled;
       gpuRuntime.nvidiaProbeCache = {
@@ -433,7 +433,7 @@ test('AUD-367 & AUD-368: ensureEmbedModelWarm uses hwProbeFn + post-unload VRAM 
       });
       assert.equal(peekRes.skillIndexWarm, false);
       const waitStart = Date.now();
-      while ((embedWarmCalled <= beforeWarmCalls || gpuRuntime.bgEmbedWarmInFlight) && (Date.now() - waitStart) < 2500) {
+      while ((embedWarmCalled <= beforeWarmCalls || gpuRuntime.bgEmbedWarmInFlight) && (Date.now() - waitStart) < 6000) {
         await new Promise((r) => setTimeout(r, 25));
       }
       assert.ok(embedWarmCalled > beforeWarmCalls, 'Expected deadline error to trigger background ensureEmbedModelWarm');

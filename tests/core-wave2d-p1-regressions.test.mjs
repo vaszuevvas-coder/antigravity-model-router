@@ -1136,7 +1136,7 @@ test('Wave 2D.2 (AUD-072..AUD-076, AUD-147): obs-masker disabled/null/TAP/WinSpa
 
     fs.writeFileSync(path.join(outsideDir, 'leak.mjs'), 'const secretOutside = "LEAK_OUTSIDE_WS";\n', 'utf8');
     const linkedSub = path.join(wsSpaced, 'linked-out');
-    fs.symlinkSync(outsideDir, linkedSub, 'junction');
+    fs.symlinkSync(outsideDir, linkedSub, process.platform === 'win32' ? 'junction' : 'dir');
     const blockedPin = extractTopFaultCodePin(`Error: leak\n    at fn (${path.join(linkedSub, 'leak.mjs')}:1:1)\n`, wsSpaced);
     assert.equal(blockedPin, '');
   } finally {
@@ -1155,7 +1155,7 @@ test('Wave 2D.3 (AUD-043, AUD-276, AUD-440..443, AUD-258, AUD-259, AUD-275): ag-
   const tmpDir = makeTempDir('amr-2d3-cli-');
   const cacheDir = makeTempDir('amr-2d3-cli-cache-');
   try {
-    const agCliAltCase = path.join(process.cwd(), 'Core', 'ag-cli.mjs');
+    const agCliAltCase = path.join(process.cwd(), process.platform === 'win32' ? 'Core' : 'core', 'ag-cli.mjs');
     const routerCli = path.join(process.cwd(), 'core', 'router-cli.mjs');
     const proState = path.join(tmpDir, 'pro-state.json');
     const ultraState = path.join(tmpDir, 'ultra-state.json');
@@ -1317,7 +1317,10 @@ test('Wave 2D.3 (AUD-313, AUD-314, AUD-315, AUD-265): skill-crystallizer overflo
     fs.writeFileSync(path.join(existingSkillDir, 'SKILL.md'), 'ORIGINAL_INTACT\n', 'utf8');
     const lockedPath = path.join(existingSkillDir, 'locked.txt');
     fs.writeFileSync(lockedPath, 'lock', 'utf8');
-    const fd = fs.openSync(lockedPath, 'r+');
+    const fd = process.platform === 'win32' ? fs.openSync(lockedPath, 'r+') : null;
+    if (process.platform !== 'win32') {
+      fs.chmodSync(targetSkillsDir, 0o555);
+    }
     const demoMd = [
       '---',
       'name: demo-skill',
@@ -1328,21 +1331,26 @@ test('Wave 2D.3 (AUD-313, AUD-314, AUD-315, AUD-265): skill-crystallizer overflo
       '1. Run `node --test`.',
     ].join('\n');
     try {
-      assert.throws(() => {
-        installQuarantinedSkill({
-          slug: 'demo-skill',
-          skillMarkdown: demoMd,
-          targetSkillsDir,
-          existingSkillsRoot: targetSkillsDir,
-          cacheDir,
-          force: true,
-          lang: 'en',
+      if (process.platform === 'win32' || (typeof process.getuid === 'function' && process.getuid() !== 0)) {
+        assert.throws(() => {
+          installQuarantinedSkill({
+            slug: 'demo-skill',
+            skillMarkdown: demoMd,
+            targetSkillsDir,
+            existingSkillsRoot: targetSkillsDir,
+            cacheDir,
+            force: true,
+            lang: 'en',
+          });
         });
-      });
+        assert.equal(fs.readFileSync(path.join(existingSkillDir, 'SKILL.md'), 'utf8'), 'ORIGINAL_INTACT\n');
+      }
     } finally {
-      fs.closeSync(fd);
+      if (fd !== null) fs.closeSync(fd);
+      if (process.platform !== 'win32') {
+        try { fs.chmodSync(targetSkillsDir, 0o755); } catch {}
+      }
     }
-    assert.equal(fs.readFileSync(path.join(existingSkillDir, 'SKILL.md'), 'utf8'), 'ORIGINAL_INTACT\n');
     const regSrc = fs.readFileSync(path.join(process.cwd(), 'core', 'skill-registry-bridge.mjs'), 'utf8');
     assert.match(regSrc, /withFileLockSync\(destDir/);
     assert.doesNotMatch(regSrc, /copyFileSync\(srcPath,\s*dstPath\);\s*\}\s*catch\s*\{\s*\}/);

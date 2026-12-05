@@ -614,6 +614,18 @@ test('AUD-462: findBrowserExecutable never probes CWD-relative paths when LOCALA
 
     const moduleUrl = new URL('../scripts/lib/media-runtime.mjs', import.meta.url).href;
     const probeInChild = (envOverrides) => {
+      const cleanEnv = {};
+      const blockedLowerKeys = new Set([
+        'cdp_browser_path',
+        'chrome_path',
+        'edge_path',
+        'programfiles',
+        'programfiles(x86)',
+        'localappdata',
+      ]);
+      for (const [k, v] of Object.entries(process.env)) {
+        if (!blockedLowerKeys.has(k.toLowerCase())) cleanEnv[k] = v;
+      }
       const out = execFileSync(
         process.execPath,
         ['-e', `import(${JSON.stringify(moduleUrl)}).then((m) => process.stdout.write(JSON.stringify(m.findBrowserExecutable())))`],
@@ -623,7 +635,7 @@ test('AUD-462: findBrowserExecutable never probes CWD-relative paths when LOCALA
           windowsHide: true,
           timeout: 15000,
           env: {
-            ...process.env,
+            ...cleanEnv,
             CDP_BROWSER_PATH: '',
             CHROME_PATH: '',
             EDGE_PATH: '',

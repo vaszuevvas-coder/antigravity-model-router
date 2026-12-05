@@ -72,7 +72,13 @@ function cleanupCreatedTempDirs() {
 process.once('exit', cleanupCreatedTempDirs);
 
 export function makeTempDir(prefix = 'amr-test-') {
-  const dir = fs.mkdtempSync(path.join(resolveTunnelTempDir(), prefix));
+  const rawDir = fs.mkdtempSync(path.join(resolveTunnelTempDir(), prefix));
+  let dir = rawDir;
+  if (process.platform === 'win32' && typeof fs.realpathSync.native === 'function') {
+    try {
+      dir = fs.realpathSync.native(rawDir);
+    } catch {}
+  }
   createdTempDirs.add(dir);
   return dir;
 }
