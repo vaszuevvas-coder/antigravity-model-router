@@ -254,7 +254,7 @@ test('AUD-446 & AUD-447: docs/demo/index.html cleans image listeners with timeou
 
 test('AUD-737: docs/demo/showcase-pilot-40s-ru.html cancels previous requestAnimationFrame on pause/restart', () => {
   const html = readRepo('docs/demo/showcase-pilot-40s-ru.html');
-  const block = extractBlock(html, /\/\/ Interactive player mode controls/, /document\.getElementById\('timeScrub'\)/);
+  const block = extractBlock(html, /\/\/ Interactive player mode controls/, /(?:const\s+scrubEl\s*=\s*)?document\.getElementById\('timeScrub'\)/);
   let nextId = 1;
   const scheduled = new Map();
   const cancelled = [];
