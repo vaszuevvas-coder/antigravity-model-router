@@ -141,10 +141,9 @@ export function getContextPackImpl(
       matchedResults = hybridRes.results;
       let renderedSlices = hybridRes.formatted;
       if (usePrefixStable && matchedResults.length > 1) {
-        const stabilized = orderSlicesPrefixStable(matchedResults, { pinnedFiles });
-        if (stabilized.some((item, idx) => item !== matchedResults[idx])) {
-          matchedResults = stabilized;
-          renderedSlices = matchedResults.map((item) => {
+        const renderedSlicesOrder = orderSlicesPrefixStable(matchedResults, { pinnedFiles });
+        if (renderedSlicesOrder.some((item, idx) => item !== matchedResults[idx])) {
+          renderedSlices = renderedSlicesOrder.map((item) => {
             const entry = ws.files.get(item.file);
             const buf = entry?.buf;
             if (!entry || !buf || !entry.lineOffsets) return '';
@@ -169,10 +168,9 @@ export function getContextPackImpl(
       matchedResults = searchRes.results;
       let renderedSlices = searchRes.formatted;
       if (usePrefixStable && matchedResults.length > 1) {
-        const stabilized = orderSlicesPrefixStable(matchedResults, { pinnedFiles });
-        if (stabilized.some((item, idx) => item !== matchedResults[idx])) {
-          matchedResults = stabilized;
-          renderedSlices = matchedResults.map((item) => {
+        const renderedSlicesOrder = orderSlicesPrefixStable(matchedResults, { pinnedFiles });
+        if (renderedSlicesOrder.some((item, idx) => item !== matchedResults[idx])) {
+          renderedSlices = renderedSlicesOrder.map((item) => {
             const entry = ws.files.get(item.file);
             const buf = entry?.buf;
             if (!entry || !buf || !entry.lineOffsets) return '';
@@ -533,14 +531,21 @@ export function searchComposerContextFastImpl(engine, rootDir, draft = '', { max
   const cpuCfg = loadCpuConfig();
   const reranked = cpuCfg.cpuCrossRerank
     ? rerankCandidates(cleanDraft, candidates, {
-        topK: Math.min(candidateCap, Math.max(capFiles, 8, explicitCandidates.length)),
-        maxCandidates: candidateCap,
+        topK: candidates.length,
+        maxCandidates: candidates.length,
         skipTelemetry: true,
       })
     : null;
-  const rankedPool = Array.isArray(reranked?.results) && reranked.results.length > 0
+  let rankedPool = Array.isArray(reranked?.results) && reranked.results.length > 0
     ? reranked.results
     : candidates;
+  if (explicitCandidates.length > 0 && rankedPool !== candidates) {
+    const rankedFiles = new Set(rankedPool.map((c) => c.file));
+    const droppedExplicit = explicitCandidates.filter((c) => !rankedFiles.has(c.file));
+    if (droppedExplicit.length > 0) {
+      rankedPool = [...rankedPool, ...droppedExplicit];
+    }
+  }
 
   const passed = rankedPool.filter((c) => {
     const entry = c.entry || ws.files.get(c.file);
@@ -865,16 +870,31 @@ export function buildGroundedChatPackImpl(
 
         let nearbyEntryKey = '';
         for (const [mKey, mVal] of mergedMap.entries()) {
-          if (mVal.file === entry.relPath && Math.abs((mVal.startLine || 1) - symStart) <= 35) {
+          if (
+            mKey.includes('#sym:') ||
+            explicitSymSliceKeys.has(mKey) ||
+            contextSymSliceKeys.has(mKey)
+          ) {
+            continue;
+          }
+          if (mVal.file !== entry.relPath) continue;
+          const mStart = Number(mVal.startLine || mVal.line || 1) || 1;
+          const mEnd = Math.max(mStart, Number(mVal.endLine || mStart) || mStart);
+          if (mStart <= symEnd && mEnd >= symStart) {
             nearbyEntryKey = mKey;
             break;
           }
         }
 
         if (nearbyEntryKey) {
-          if (targetStart > symStart + 15 && !updatedNearbyKeys.has(nearbyEntryKey)) {
-            const existingVal = mergedMap.get(nearbyEntryKey);
-            if (existingVal) {
+          const existingVal = mergedMap.get(nearbyEntryKey);
+          if (existingVal && !updatedNearbyKeys.has(nearbyEntryKey)) {
+            const exStart = Number(existingVal.startLine || existingVal.line || 1) || 1;
+            const exEnd = Math.max(exStart, Number(existingVal.endLine || exStart) || exStart);
+            const exLine = Number(existingVal.line || exStart) || exStart;
+            const coversTarget = exStart <= targetStart && exEnd >= targetEnd;
+            const focusInsideSym = exLine >= symStart && exLine <= symEnd;
+            if (targetStart > symStart + 15 || !coversTarget || !focusInsideSym) {
               updatedNearbyKeys.add(nearbyEntryKey);
               existingVal.startLine = targetStart;
               existingVal.endLine = targetEnd;

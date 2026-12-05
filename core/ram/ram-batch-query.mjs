@@ -45,17 +45,195 @@ function isTargetAllowed(wsRoot, targetPath) {
   return Boolean(res?.allow);
 }
 
-function stripGraphSymbolFragment(rawVal = '') {
+function splitGraphEndpoint(rawVal = '') {
   const s = String(rawVal || '').trim();
-  if (!s) return '';
+  if (!s) return { filePart: '', symPart: '', hasHash: false };
   const hashIdx = s.indexOf('#');
-  return (hashIdx >= 0 ? s.slice(0, hashIdx) : s).trim();
+  if (hashIdx < 0) {
+    return { filePart: s, symPart: '', hasHash: false };
+  }
+  return {
+    filePart: s.slice(0, hashIdx).trim(),
+    symPart: s.slice(hashIdx + 1).trim(),
+    hasHash: true,
+  };
 }
 
-function isGraphEndpointAllowed(wsRoot, rawVal = '') {
-  const filePart = stripGraphSymbolFragment(rawVal);
-  if (!filePart) return true;
-  return isTargetAllowed(wsRoot, filePart);
+function stripGraphSymbolFragment(rawVal = '') {
+  return splitGraphEndpoint(rawVal).filePart;
+}
+
+function resolveGraphFileCandidatesInWs(ws, rawFilePart = '') {
+  let clean = String(rawFilePart || '').trim();
+  if (/^module:/i.test(clean)) clean = clean.slice(7).trim();
+  if (!clean || !ws?.files || ws.files.size === 0) {
+    return { kind: 'none', candidates: [] };
+  }
+  let candidate = clean.replace(/\\/g, '/').replace(/^\.\//, '');
+  if (path.isAbsolute(clean) && ws.absRoot) {
+    const rel = path.relative(ws.absRoot, path.resolve(clean)).replace(/\\/g, '/');
+    if (!rel || rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) {
+      return { kind: 'none', candidates: [] };
+    }
+    candidate = rel;
+  }
+  const low = candidate.toLowerCase();
+  const exactMatches = [];
+  const suffixMatches = [];
+  const baseMatches = [];
+  for (const k of ws.files.keys()) {
+    const kLow = k.toLowerCase();
+    if (kLow === low) {
+      exactMatches.push(k);
+    } else if (kLow.endsWith(`/${low}`)) {
+      suffixMatches.push(k);
+    } else if (path.posix.basename(kLow) === low) {
+      baseMatches.push(k);
+    }
+  }
+  if (exactMatches.length > 0) {
+    return { kind: 'exact', candidates: exactMatches };
+  }
+  const byDeterministicOrder = (a, b) => a.length - b.length || a.localeCompare(b);
+  if (suffixMatches.length > 0) {
+    suffixMatches.sort(byDeterministicOrder);
+    return { kind: 'suffix', candidates: suffixMatches };
+  }
+  if (baseMatches.length > 0) {
+    baseMatches.sort(byDeterministicOrder);
+    return { kind: 'base', candidates: baseMatches };
+  }
+  return { kind: 'none', candidates: [] };
+}
+
+function collectSymbolDefFilesInWs(ws, rawSym = '') {
+  const symClean = String(rawSym || '').trim().replace(/\(\)$/, '');
+  if (!symClean || !ws) return [];
+  const symLow = symClean.toLowerCase();
+  const defFiles = new Set();
+
+  // Only inspect actual definition sources (NEVER callersOf / calleesOf, which hold caller files).
+  const definedSymbols = ws.symbolGraph?.definedSymbols;
+  if (definedSymbols instanceof Map) {
+    const exactDefs = definedSymbols.get(symClean);
+    if (Array.isArray(exactDefs)) {
+      for (const d of exactDefs) {
+        if (d?.file) defFiles.add(String(d.file));
+      }
+    }
+    const lowerNames = ws.symbolGraph?.symbolNamesLower?.get(symLow);
+    if (lowerNames) {
+      for (const name of lowerNames) {
+        const defs = definedSymbols.get(name);
+        if (Array.isArray(defs)) {
+          for (const d of defs) {
+            if (d?.file) defFiles.add(String(d.file));
+          }
+        }
+      }
+    }
+  }
+
+  if (ws.files instanceof Map) {
+    for (const [rel, entry] of ws.files.entries()) {
+      if (!entry || typeof entry !== 'object') continue;
+      const lists = [
+        Array.isArray(entry.symbols) ? entry.symbols : null,
+        Array.isArray(entry.symbolsWithRanges) ? entry.symbolsWithRanges : null,
+        Array.isArray(entry.exportedSymbols) ? entry.exportedSymbols : null,
+      ];
+      let matched = false;
+      for (const list of lists) {
+        if (!list) continue;
+        for (const s of list) {
+          const name = typeof s === 'string' ? s : s?.name;
+          if (!name) continue;
+          const nLow = String(name).trim().toLowerCase();
+          if (nLow === symLow) {
+            matched = true;
+            break;
+          }
+          const dotIdx = nLow.lastIndexOf('.');
+          if (dotIdx > 0 && nLow.slice(dotIdx + 1) === symLow) {
+            matched = true;
+            break;
+          }
+        }
+        if (matched) break;
+      }
+      if (matched) defFiles.add(rel);
+    }
+  }
+
+  return Array.from(defFiles);
+}
+
+function isGraphEndpointAllowed(wsRoot, ws, rawVal = '') {
+  const { filePart, symPart, hasHash } = splitGraphEndpoint(rawVal);
+  if (!filePart) {
+    if (!symPart) return true;
+    const defFiles = collectSymbolDefFilesInWs(ws, symPart);
+    if (defFiles.length > 0 && defFiles.every((f) => !isTargetAllowed(wsRoot, f))) {
+      return false;
+    }
+    return true;
+  }
+
+  if (!isTargetAllowed(wsRoot, filePart)) return false;
+  if (/^module:/i.test(filePart)) {
+    const modTarget = filePart.slice(7).trim();
+    if (modTarget && !isTargetAllowed(wsRoot, modTarget)) return false;
+  }
+
+  const fileMatch = resolveGraphFileCandidatesInWs(ws, filePart);
+  if (fileMatch.kind === 'exact') {
+    if (fileMatch.candidates.some((rel) => !isTargetAllowed(wsRoot, rel))) {
+      return false;
+    }
+  } else if (fileMatch.candidates.length > 0) {
+    if (!isTargetAllowed(wsRoot, fileMatch.candidates[0])) {
+      return false;
+    }
+  } else if (!hasHash) {
+    const defFiles = collectSymbolDefFilesInWs(ws, filePart);
+    if (defFiles.length > 0 && defFiles.every((f) => !isTargetAllowed(wsRoot, f))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function getDisallowedGraphResultRef(wsRoot, ws, engine, gRes) {
+  if (!gRes || typeof gRes !== 'object') return '';
+  if (gRes.seedFile && !isTargetAllowed(wsRoot, gRes.seedFile)) {
+    return String(gRes.seedFile);
+  }
+  if (gRes.target) {
+    const tgtStr = String(gRes.target).trim();
+    const { filePart, symPart } = splitGraphEndpoint(tgtStr);
+    const resolvedTgt =
+      resolveIndexedFileInWs(ws, engine, tgtStr) ||
+      resolveGraphFileCandidatesInWs(ws, filePart).candidates[0] ||
+      '';
+    if (resolvedTgt && !isTargetAllowed(wsRoot, resolvedTgt)) {
+      return resolvedTgt;
+    }
+    if (gRes.mode === 'explain' && gRes.found && !resolvedTgt) {
+      const symCandidate = symPart || filePart;
+      const defFiles = collectSymbolDefFilesInWs(ws, symCandidate);
+      if (defFiles.length > 0 && defFiles.every((f) => !isTargetAllowed(wsRoot, f))) {
+        return defFiles[0];
+      }
+    }
+  }
+  if (Array.isArray(gRes.path)) {
+    for (const node of gRes.path) {
+      if (node?.file && !isTargetAllowed(wsRoot, node.file)) {
+        return String(node.file);
+      }
+    }
+  }
+  return '';
 }
 
 function resolveIndexedFileInWs(ws, engine, rawRef = '') {
@@ -294,7 +472,7 @@ export function executeRamBatchQuery(engine, wsRoot, args = {}, opts = {}) {
         const matchLine = chained.matchesByFile.get(target) || 1;
         const startLine = hasExplicitRange ? (explicitStart ?? 1) : Math.max(1, matchLine - 15);
         const endLine = hasExplicitRange ? explicitEnd : (matchLine + 35);
-        const sliceRes = engine.slice(wsRoot, target, {
+        const sliceOpts = {
           symbol: step.symbol ? String(step.symbol) : '',
           section: step.section ? String(step.section) : '',
           startLine,
@@ -303,7 +481,23 @@ export function executeRamBatchQuery(engine, wsRoot, args = {}, opts = {}) {
           callGraph: Boolean(step.callGraph),
           query: step.query ? String(step.query) : '',
           maxChars: clampInt(step.maxChars, 256, 4000, 2000),
-        });
+          startWatcher,
+        };
+        let sliceRes;
+        const canSuppressDefaultWatcher =
+          !startWatcher &&
+          engine.defaultStartWatcher === true &&
+          Object.getOwnPropertyDescriptor(engine, 'defaultStartWatcher')?.writable !== false;
+        if (canSuppressDefaultWatcher) {
+          engine.defaultStartWatcher = false;
+          try {
+            sliceRes = engine.slice(wsRoot, target, sliceOpts);
+          } finally {
+            engine.defaultStartWatcher = true;
+          }
+        } else {
+          sliceRes = engine.slice(wsRoot, target, sliceOpts);
+        }
         if (sliceRes?.ok && sliceRes.file) outFiles.push(sliceRes.file);
         blocks.push(redactSecretsInText(String(sliceRes?.formatted || '')));
       }
@@ -328,20 +522,24 @@ export function executeRamBatchQuery(engine, wsRoot, args = {}, opts = {}) {
       if (hasFromStep && !step.target) {
         const rawFrom = step.from ? String(step.from) : '';
         const rawTo = step.to ? String(step.to) : '';
-        if (rawFrom && !isGraphEndpointAllowed(wsRoot, rawFrom)) {
+        if (rawFrom && !isGraphEndpointAllowed(wsRoot, ws, rawFrom)) {
           blocks.push(`[blocked by security/.agentignore: ${rawFrom}]`);
-        } else if (rawTo && !isGraphEndpointAllowed(wsRoot, rawTo)) {
+        } else if (rawTo && !isGraphEndpointAllowed(wsRoot, ws, rawTo)) {
           blocks.push(`[blocked by security/.agentignore: ${rawTo}]`);
         } else if (chained.files.length === 0) {
           blocks.push('No target files resolved from previous step.');
         } else {
           for (const targetFile of chained.files) {
-            if (!isGraphEndpointAllowed(wsRoot, targetFile)) {
+            if (!isGraphEndpointAllowed(wsRoot, ws, targetFile)) {
               blocks.push(`[blocked by security/.agentignore: ${targetFile}]`);
               continue;
             }
+            const queryFrom = mode === 'path' ? (rawFrom || targetFile) : rawFrom;
+            const queryTo = mode === 'path' ? (rawTo || (rawFrom ? targetFile : '')) : rawTo;
             const gRes = engine.queryKnowledgeGraph(wsRoot, {
               mode,
+              from: queryFrom,
+              to: queryTo,
               target: targetFile,
               maxDepth: clampInt(step.maxDepth, 1, 8, 5),
               direction: step.direction ? String(step.direction) : 'both',
@@ -349,6 +547,11 @@ export function executeRamBatchQuery(engine, wsRoot, args = {}, opts = {}) {
               maxGodNodes: step.maxGodNodes,
               startWatcher,
             });
+            const blockedResultRef = getDisallowedGraphResultRef(wsRoot, ws, engine, gRes);
+            if (blockedResultRef) {
+              blocks.push(`[blocked by security/.agentignore: ${blockedResultRef}]`);
+              continue;
+            }
             const indexedFile =
               resolveIndexedFileInWs(ws, engine, gRes?.target) ||
               resolveIndexedFileInWs(ws, engine, gRes?.seedFile) ||
@@ -364,9 +567,9 @@ export function executeRamBatchQuery(engine, wsRoot, args = {}, opts = {}) {
         const rawFrom = step.from ? String(step.from) : '';
         const rawTo = step.to ? String(step.to) : '';
         const blockedRef =
-          (rawTarget && !isGraphEndpointAllowed(wsRoot, rawTarget) ? rawTarget : '') ||
-          (rawFrom && !isGraphEndpointAllowed(wsRoot, rawFrom) ? rawFrom : '') ||
-          (rawTo && !isGraphEndpointAllowed(wsRoot, rawTo) ? rawTo : '');
+          (rawTarget && !isGraphEndpointAllowed(wsRoot, ws, rawTarget) ? rawTarget : '') ||
+          (rawFrom && !isGraphEndpointAllowed(wsRoot, ws, rawFrom) ? rawFrom : '') ||
+          (rawTo && !isGraphEndpointAllowed(wsRoot, ws, rawTo) ? rawTo : '');
         if (blockedRef) {
           blocks.push(`[blocked by security/.agentignore: ${blockedRef}]`);
         } else {
@@ -381,15 +584,20 @@ export function executeRamBatchQuery(engine, wsRoot, args = {}, opts = {}) {
             maxGodNodes: step.maxGodNodes,
             startWatcher,
           });
-          const indexedTarget =
-            resolveIndexedFileInWs(ws, engine, gRes?.target) ||
-            resolveIndexedFileInWs(ws, engine, gRes?.seedFile) ||
-            resolveIndexedFileInWs(ws, engine, rawTarget) ||
-            resolveIndexedFileInWs(ws, engine, rawFrom);
-          if (gRes?.ok && indexedTarget && isTargetAllowed(wsRoot, indexedTarget)) {
-            outFiles.push(indexedTarget);
+          const blockedResultRef = getDisallowedGraphResultRef(wsRoot, ws, engine, gRes);
+          if (blockedResultRef) {
+            blocks.push(`[blocked by security/.agentignore: ${blockedResultRef}]`);
+          } else {
+            const indexedTarget =
+              resolveIndexedFileInWs(ws, engine, gRes?.target) ||
+              resolveIndexedFileInWs(ws, engine, gRes?.seedFile) ||
+              resolveIndexedFileInWs(ws, engine, rawTarget) ||
+              resolveIndexedFileInWs(ws, engine, rawFrom);
+            if (gRes?.ok && indexedTarget && isTargetAllowed(wsRoot, indexedTarget)) {
+              outFiles.push(indexedTarget);
+            }
+            blocks.push(redactSecretsInText(String(gRes?.formatted || '')));
           }
-          blocks.push(redactSecretsInText(String(gRes?.formatted || '')));
         }
       }
 
