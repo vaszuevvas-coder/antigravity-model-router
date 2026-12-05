@@ -127,22 +127,33 @@ class IsolatedFuzzWorker {
   }
 }
 
-async function minimizeFailingStringPayload(runner, file, fnName, rawStr, maxDurationMs = 1500) {
+async function minimizeFailingStringPayload(runner, file, fnName, rawStr, maxDurationMs = 1500, expectedKind = null) {
   if (typeof rawStr !== 'string' || rawStr.length <= 12) return null;
 
   // Phase A: line-level minimization if multi-line
+  const MIN_RPC_BUDGET_MS = 25;
   const lines = rawStr.split(/\r?\n/);
   let current = rawStr;
   let steps = 0;
   let aborted = false;
   let verifiedReduction = false;
   const startMs = performance.now();
-  const withinBudget = () => !aborted && steps < 48 && performance.now() - startMs < maxDurationMs;
+  const remainingBudgetMs = () => maxDurationMs - (performance.now() - startMs);
+  const withinBudget = () => !aborted && steps < 48 && remainingBudgetMs() > MIN_RPC_BUDGET_MS;
 
   const testSub = async (candidateStr) => {
-    if (!withinBudget()) return false;
+    const remMs = remainingBudgetMs();
+    if (aborted || steps >= 48 || remMs <= MIN_RPC_BUDGET_MS) {
+      if (remMs <= MIN_RPC_BUDGET_MS) aborted = true;
+      return false;
+    }
     steps += 1;
-    const resp = await runner.call('testSinglePayload', { file, fnName, payload: candidateStr }, 500);
+    const rpcTimeoutMs = Math.min(500, Math.floor(remMs));
+    const resp = await runner.call(
+      'testSinglePayload',
+      { file, fnName, payload: candidateStr, expectedKind },
+      rpcTimeoutMs
+    );
     if (resp?.timedOut || !resp?.ok) {
       aborted = true;
       return false;
@@ -194,8 +205,8 @@ async function minimizeFailingStringPayload(runner, file, fnName, rawStr, maxDur
     }
   }
 
-  // Phase B: char-chunk minimization when string is still > 24 chars
-  if (current.length > 24 && withinBudget()) {
+  // Phase B: char-chunk minimization when string is still > 12 chars
+  if (current.length > 12 && withinBudget()) {
     let chars = Array.from(current);
     let n = 2;
     let guard = 0;
@@ -317,7 +328,7 @@ export async function runSandboxedPropertyFuzz(fileResults, { maxModules = 80, t
         let minimalRepro = '';
         if (!budgetExhausted && typeof iss.payload === 'string' && iss.payload.length > 16) {
           const remainingMs = effectiveTotalTimeoutMs - (performance.now() - fuzzStartMs);
-          if (remainingMs <= 0) {
+          if (remainingMs <= 25) {
             budgetExhausted = true;
           } else {
             const shrunk = await minimizeFailingStringPayload(
@@ -325,7 +336,8 @@ export async function runSandboxedPropertyFuzz(fileResults, { maxModules = 80, t
               item.file,
               iss.fnName,
               iss.payload,
-              Math.min(1500, Math.max(1, Math.floor(remainingMs)))
+              Math.min(1500, Math.floor(remainingMs)),
+              iss.kind
             );
             if (shrunk) {
               minimalRepro = `ddmin: ${iss.payload.length}B -> ${shrunk.length}B (${JSON.stringify(shrunk.slice(0, 48))})`;

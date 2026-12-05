@@ -7,6 +7,7 @@
 import childProcess from 'node:child_process';
 import cluster from 'node:cluster';
 import dgram from 'node:dgram';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import http from 'node:http';
@@ -58,6 +59,68 @@ function denyCallback(...args) {
   if (typeof cb === 'function') {
     queueMicrotask(() => cb(err));
     return;
+  }
+  throw err;
+}
+
+function createBlockedStreamStub() {
+  const stream = new EventEmitter();
+  stream.write = (...args) => {
+    const cb = args.find((a) => typeof a === 'function');
+    if (cb) queueMicrotask(cb);
+    return true;
+  };
+  stream.end = (...args) => {
+    const cb = args.find((a) => typeof a === 'function');
+    if (cb) queueMicrotask(cb);
+    return stream;
+  };
+  stream.destroy = () => stream;
+  stream.setEncoding = () => stream;
+  stream.resume = () => stream;
+  stream.pause = () => stream;
+  stream.pipe = (dest) => dest;
+  stream.cork = () => {};
+  stream.uncork = () => {};
+  stream.unref = () => stream;
+  stream.ref = () => stream;
+  return stream;
+}
+
+function createBlockedChildProcessStub() {
+  const child = new EventEmitter();
+  const stdin = createBlockedStreamStub();
+  const stdout = createBlockedStreamStub();
+  const stderr = createBlockedStreamStub();
+  child.pid = 0;
+  child.killed = true;
+  child.exitCode = 1;
+  child.signalCode = null;
+  child.stdin = stdin;
+  child.stdout = stdout;
+  child.stderr = stderr;
+  child.stdio = [stdin, stdout, stderr];
+  child.kill = () => true;
+  child.unref = () => child;
+  child.ref = () => child;
+  child.disconnect = () => {};
+  return child;
+}
+
+function denyChildProcessCallback(...args) {
+  if (++blockedCallsInTurn > 16) virtualTimeOffsetMs += 500;
+  const err = new Error(BLOCKED_MSG);
+  err.code = 'ERR_SANDBOX_FS_MUTATION_BLOCKED';
+  let cb = null;
+  for (let i = args.length - 1; i >= 0; i--) {
+    if (typeof args[i] === 'function') {
+      cb = args[i];
+      break;
+    }
+  }
+  if (typeof cb === 'function') {
+    queueMicrotask(() => cb(err, '', ''));
+    return createBlockedChildProcessStub();
   }
   throw err;
 }
@@ -118,13 +181,23 @@ function installZeroMutationSandbox() {
   for (const m of ['readFileSync', 'statSync', 'lstatSync', 'readdirSync', 'realpathSync', 'accessSync']) {
     if (typeof fs[m] === 'function') {
       const origFn = fs[m].bind(fs);
-      fs[m] = (pathArg, ...rest) => {
+      const origNative = m === 'realpathSync' && typeof fs[m].native === 'function'
+        ? fs[m].native.bind(fs[m])
+        : null;
+      const wrapped = (pathArg, ...rest) => {
         if (m === 'readFileSync' && isValidFd(pathArg)) {
           return origFn(pathArg, ...rest);
         }
         assertValidFsPathArg(pathArg);
         return origFn(pathArg, ...rest);
       };
+      if (origNative) {
+        wrapped.native = (pathArg, ...rest) => {
+          assertValidFsPathArg(pathArg);
+          return origNative(pathArg, ...rest);
+        };
+      }
+      fs[m] = wrapped;
     }
   }
   if (typeof fs.existsSync === 'function') {
@@ -198,7 +271,7 @@ function installZeroMutationSandbox() {
     if (typeof childProcess[m] === 'function') childProcess[m] = denySync;
   }
   for (const m of ['exec', 'execFile']) {
-    if (typeof childProcess[m] === 'function') childProcess[m] = denyCallback;
+    if (typeof childProcess[m] === 'function') childProcess[m] = denyChildProcessCallback;
   }
   if (workerThreads && typeof workerThreads === 'object') {
     try {
@@ -465,13 +538,13 @@ async function runModuleFuzz({ file, relPath, candidates }) {
 
     // 200-step memory leak micro-benchmark on fast pure benign functions
     if ((acceptsString || acceptsObject) && baselineMs < 5 && performance.now() - modStart < 1200) {
-      const sampleInput = acceptsString ? 'steady_state_probe_payload' : { sample: true, key: 'value' };
       forceWorkerGc();
       const startHeap = process.memoryUsage().heapUsed;
       for (let step = 0; step < 200; step++) {
         if (performance.now() - modStart > 1600) break;
         try {
-          await invokeWithTimeoutCheck(fn, sampleInput);
+          const iterInput = acceptsString ? 'steady_state_probe_payload' : { sample: true, key: 'value' };
+          await invokeWithTimeoutCheck(fn, iterInput);
         } catch {}
       }
       forceWorkerGc();
@@ -491,8 +564,14 @@ async function runModuleFuzz({ file, relPath, candidates }) {
   return { ok: true, relPath, issues };
 }
 
-async function testSinglePayload({ file, fnName, payload }) {
+async function testSinglePayload({ file, fnName, payload, expectedKind = null }) {
   delete Object.prototype.__auditPolluted__;
+  const matchesCrashKind = (crashKind) => {
+    if (!crashKind) return false;
+    if (!expectedKind) return true;
+    if (expectedKind === 'NULLISH_GUARD_MISSING') return crashKind === 'UNHANDLED_TYPE_ERROR';
+    return crashKind === expectedKind;
+  };
   try {
     const mod = await loadTargetModule(file);
     const fn = mod?.[fnName];
@@ -500,18 +579,22 @@ async function testSinglePayload({ file, fnName, payload }) {
     await invokeWithTimeoutCheck(fn, payload);
     if (Object.prototype.__auditPolluted__ === true) {
       delete Object.prototype.__auditPolluted__;
-      return { reproduced: true };
+      return { reproduced: !expectedKind || expectedKind === 'PROTOTYPE_POLLUTION' };
     }
     return { reproduced: false };
   } catch (err) {
     if (Object.prototype.__auditPolluted__ === true) {
       delete Object.prototype.__auditPolluted__;
-      return { reproduced: true };
+      return { reproduced: !expectedKind || expectedKind === 'PROTOTYPE_POLLUTION' };
     }
-    if (err?.code === 'ERR_SANDBOX_FS_MUTATION_BLOCKED' || err?.code === 'ERR_SANDBOX_EXIT_BLOCKED') {
+    if (
+      err?.code === 'ERR_SANDBOX_FS_MUTATION_BLOCKED' ||
+      err?.code === 'ERR_SANDBOX_EXIT_BLOCKED' ||
+      err?.code === 'ERR_SANDBOX_ASYNC_TIMEOUT'
+    ) {
       return { reproduced: false };
     }
-    return { reproduced: Boolean(isEngineTypeCrash(err)) };
+    return { reproduced: matchesCrashKind(isEngineTypeCrash(err)) };
   }
 }
 

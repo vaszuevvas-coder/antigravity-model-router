@@ -54,13 +54,224 @@ function isParentChildDir(a, b) {
   return a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 }
 
+const JS_REGEX_PREFIX_KW = new Set([
+  'return', 'throw', 'case', 'in', 'of', 'typeof', 'void', 'delete',
+  'yield', 'await', 'else', 'do', 'new', 'instanceof', 'extends', 'export', 'default',
+]);
+
+function tryScanJsRegexLiteral(src, startIdx) {
+  const n = src.length;
+  if (src[startIdx] !== '/') return -1;
+  const next = src[startIdx + 1] || '';
+  if (!next || next === '/' || next === '*' || next === '\n' || next === '\r') return -1;
+  let j = startIdx + 1;
+  let inClass = false;
+  while (j < n) {
+    const rc = src[j];
+    if (rc === '\n' || rc === '\r') return -1;
+    if (rc === '\\') {
+      if (j + 1 >= n || src[j + 1] === '\n' || src[j + 1] === '\r') return -1;
+      j += 2;
+      continue;
+    }
+    if (rc === '[') {
+      inClass = true;
+    } else if (rc === ']') {
+      inClass = false;
+    } else if (rc === '/' && !inClass) {
+      j++;
+      while (j < n && /[a-zA-Z]/.test(src[j])) j++;
+      return j;
+    }
+    j++;
+  }
+  return -1;
+}
+
+function stripJsTsCommentsAndStrings(src) {
+  const n = src.length;
+  let out = '';
+  let i = 0;
+  let state = 'code'; // 'code' | 'template'
+  let canStartRegex = true;
+  const tplStack = [];
+  const emit = (s) => {
+    if (tplStack.length === 0) out += s;
+  };
+
+  while (i < n) {
+    const ch = src[i];
+    const next = src[i + 1] || '';
+
+    if (state === 'template') {
+      if (ch === '\\' && i + 1 < n) {
+        if (next === '\r' && src[i + 2] === '\n') {
+          out += '\n';
+          i += 3;
+        } else {
+          if (next === '\n') out += '\n';
+          i += 2;
+        }
+        continue;
+      }
+      if (ch === '$' && next === '{') {
+        tplStack.push(0);
+        state = 'code';
+        canStartRegex = true;
+        i += 2;
+        continue;
+      }
+      if (ch === '`') {
+        state = 'code';
+        canStartRegex = false;
+        emit('`');
+        i++;
+        continue;
+      }
+      if (ch === '\n') out += '\n';
+      i++;
+      continue;
+    }
+
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < n && src[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < n) {
+        if (src[i] === '*' && src[i + 1] === '/') {
+          i += 2;
+          break;
+        }
+        if (src[i] === '\n') out += '\n';
+        i++;
+      }
+      continue;
+    }
+    if (ch === '\'' || ch === '"') {
+      const q = ch;
+      emit(q + q);
+      i++;
+      while (i < n) {
+        const c = src[i];
+        if (c === '\\' && i + 1 < n) {
+          if (src[i + 1] === '\r' && src[i + 2] === '\n') {
+            out += '\n';
+            i += 3;
+          } else {
+            if (src[i + 1] === '\n') out += '\n';
+            i += 2;
+          }
+          continue;
+        }
+        if (c === '\n') {
+          out += '\n';
+          i++;
+          break;
+        }
+        i++;
+        if (c === q) break;
+      }
+      canStartRegex = false;
+      continue;
+    }
+    if (ch === '`') {
+      emit('`');
+      state = 'template';
+      i++;
+      continue;
+    }
+    if (tplStack.length > 0) {
+      if (ch === '{') {
+        tplStack[tplStack.length - 1]++;
+        canStartRegex = true;
+        i++;
+        continue;
+      }
+      if (ch === '}') {
+        if (tplStack[tplStack.length - 1] > 0) {
+          tplStack[tplStack.length - 1]--;
+          canStartRegex = true;
+        } else {
+          tplStack.pop();
+          state = 'template';
+        }
+        i++;
+        continue;
+      }
+    }
+    if (ch === '/' && canStartRegex) {
+      const regexEnd = tryScanJsRegexLiteral(src, i);
+      if (regexEnd !== -1) {
+        emit(' ');
+        canStartRegex = false;
+        i = regexEnd;
+        continue;
+      }
+    }
+
+    if (ch === '\n') {
+      out += '\n';
+      i++;
+      continue;
+    }
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\f' || ch === '\v') {
+      emit(ch);
+      i++;
+      continue;
+    }
+    if (/[A-Za-z_$]/.test(ch)) {
+      let j = i + 1;
+      while (j < n && /[\w$]/.test(src[j])) j++;
+      const word = src.slice(i, j);
+      emit(word);
+      canStartRegex = JS_REGEX_PREFIX_KW.has(word);
+      i = j;
+      continue;
+    }
+    if (/[0-9]/.test(ch)) {
+      let j = i + 1;
+      while (j < n && /[0-9A-Za-z_.]/.test(src[j])) j++;
+      emit(src.slice(i, j));
+      canStartRegex = false;
+      i = j;
+      continue;
+    }
+    if ((ch === '+' && next === '+') || (ch === '-' && next === '-')) {
+      emit(ch + next);
+      canStartRegex = false;
+      i += 2;
+      continue;
+    }
+    if (ch === '=' && next === '>') {
+      emit('=>');
+      canStartRegex = true;
+      i += 2;
+      continue;
+    }
+
+    emit(ch);
+    if (ch === ')' || ch === ']' || ch === '.') {
+      canStartRegex = false;
+    } else if ('=(,:!&|?+~^;{}[<>*-/%'.includes(ch)) {
+      canStartRegex = true;
+    }
+    i++;
+  }
+  return out;
+}
+
 function stripCommentsAndStringsForDeslop(text = '', language = '') {
-  const src = String(text || '');
+  const src = String(text || '').replace(/^\uFEFF/, '');
+  const isJsTs = language === 'javascript' || language === 'typescript';
+  if (isJsTs) return stripJsTsCommentsAndStrings(src);
+
   const n = src.length;
   const isPython = language === 'python';
   const isGo = language === 'go';
   const isRust = language === 'rust';
-  const isJsTs = language === 'javascript' || language === 'typescript';
   let out = '';
   let i = 0;
 
@@ -142,7 +353,7 @@ function stripCommentsAndStringsForDeslop(text = '', language = '') {
       continue;
     }
 
-    if (ch === '"' || ch === "'" || (isJsTs && ch === '`')) {
+    if (ch === '"' || ch === "'") {
       const q = ch;
       if (isRust && q === "'") {
         const mChar = /^'(?:[^'\\\r\n]|\\(?:.|x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]{1,6}\}))'/.exec(src.slice(i, i + 20));
@@ -199,11 +410,10 @@ function countInternalVsExportedSymbols(text = '', language = '', namedExports =
     let m;
     while ((m = fnRe.exec(cleanText)) !== null) {
       const symName = m[2] || m[3] || m[4];
-      totalWorking++;
-      if (symName) definedNames.add(symName);
+      if (!symName) continue;
+      definedNames.add(symName);
       if (m[1]) {
-        exportedCount++;
-        if (symName) exportedDefinedNames.add(symName);
+        exportedDefinedNames.add(symName);
       }
     }
 
@@ -239,7 +449,8 @@ function countInternalVsExportedSymbols(text = '', language = '', namedExports =
       }
     }
 
-    exportedCount = Math.max(exportedCount, exportedDefinedNames.size);
+    totalWorking = definedNames.size;
+    exportedCount = exportedDefinedNames.size;
     const internalCount = Math.max(0, totalWorking - exportedCount);
     return { totalWorking, exportedCount, internalCount };
   } else if (language === 'python') {
@@ -609,7 +820,7 @@ export function runDeslopLint(rawParams = {}) {
     let rawText = '';
     try {
       if (fr.file && existsSync(fr.file)) {
-        rawText = readFileSync(fr.file, 'utf8');
+        rawText = readFileSync(fr.file, 'utf8').replace(/^\uFEFF/, '');
       }
     } catch {
       continue;
