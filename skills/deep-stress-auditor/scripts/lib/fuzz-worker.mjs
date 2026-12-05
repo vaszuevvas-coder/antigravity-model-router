@@ -143,8 +143,10 @@ function installZeroMutationSandbox() {
   const blockedSyncFs = [
     'writeFileSync', 'appendFileSync', 'rmSync', 'rmdirSync', 'unlinkSync',
     'mkdirSync', 'mkdtempSync', 'mkdtempDisposableSync', 'renameSync', 'copyFileSync', 'cpSync',
-    'chmodSync', 'lchmodSync', 'chownSync', 'lchownSync', 'utimesSync', 'lutimesSync',
-    'truncateSync', 'symlinkSync', 'linkSync', 'createWriteStream', 'watch', 'watchFile',
+    'chmodSync', 'lchmodSync', 'fchmodSync', 'chownSync', 'lchownSync', 'fchownSync',
+    'utimesSync', 'lutimesSync', 'futimesSync', 'truncateSync', 'ftruncateSync',
+    'writeSync', 'writevSync',
+    'symlinkSync', 'linkSync', 'createWriteStream', 'watch', 'watchFile',
   ];
   for (const m of blockedSyncFs) {
     if (typeof fs[m] === 'function') fs[m] = denySync;
@@ -153,8 +155,10 @@ function installZeroMutationSandbox() {
   const blockedAsyncFs = [
     'writeFile', 'appendFile', 'rm', 'rmdir', 'unlink',
     'mkdir', 'mkdtemp', 'mkdtempDisposable', 'rename', 'copyFile', 'cp',
-    'chmod', 'lchmod', 'chown', 'lchown', 'utimes', 'lutimes',
-    'truncate', 'symlink', 'link',
+    'chmod', 'lchmod', 'fchmod', 'chown', 'lchown', 'fchown',
+    'utimes', 'lutimes', 'futimes', 'truncate', 'ftruncate',
+    'write', 'writev',
+    'symlink', 'link',
   ];
   for (const m of blockedAsyncFs) {
     if (typeof fsPromises[m] === 'function') fsPromises[m] = denyAsync;
@@ -164,19 +168,87 @@ function installZeroMutationSandbox() {
     fsPromises.watch = denySync;
   }
 
+  const trackedReadFds = new Set();
+  const trackedFileHandles = new WeakSet();
+  const hardenedFileHandleProtos = new WeakSet();
+  const fileHandleAsyncMutators = [
+    'chmod', 'chown', 'utimes', 'truncate',
+    'write', 'writev', 'writeFile', 'appendFile',
+  ];
   const isValidFsPathArg = (p) => (
     (typeof p === 'string' && p.length > 0 && !p.includes('\0')) ||
     (Buffer.isBuffer(p) && p.length > 0 && !p.includes(0)) ||
     (p instanceof URL && p.protocol === 'file:' && !p.pathname.includes('%00'))
   );
-  const isValidFd = (p) => typeof p === 'number' && Number.isInteger(p) && p >= 0;
-  const isValidFileHandle = (p) => Boolean(p && typeof p === 'object' && typeof p.fd === 'number' && Number.isInteger(p.fd) && p.fd >= 0);
+  const isNonNegativeIntFd = (p) => typeof p === 'number' && Number.isInteger(p) && p >= 0;
+  const isTrackedReadFd = (p) => typeof p === 'number' && Number.isInteger(p) && p > 2 && trackedReadFds.has(p);
+  const isValidFileHandle = (p) => Boolean(
+    p && typeof p === 'object' && trackedFileHandles.has(p) && typeof p.fd === 'number' && Number.isInteger(p.fd) && p.fd > 2
+  );
   const assertValidFsPathArg = (p) => {
     if (!isValidFsPathArg(p)) {
       const err = new TypeError('The "path" argument must be a non-empty string, Buffer, or file URL without null bytes');
       err.code = 'ERR_INVALID_ARG_TYPE';
       throw err;
     }
+  };
+  const sandboxFileHandle = (handle) => {
+    if (!handle || typeof handle !== 'object') return handle;
+    trackedFileHandles.add(handle);
+    const fd = handle.fd;
+    if (typeof fd === 'number' && Number.isInteger(fd) && fd > 2) {
+      trackedReadFds.add(fd);
+    }
+    for (const m of fileHandleAsyncMutators) {
+      if (typeof handle[m] === 'function') {
+        Object.defineProperty(handle, m, {
+          value: denyAsync,
+          writable: false,
+          configurable: false,
+          enumerable: false,
+        });
+      }
+    }
+    if (typeof handle.createWriteStream === 'function') {
+      Object.defineProperty(handle, 'createWriteStream', {
+        value: denySync,
+        writable: false,
+        configurable: false,
+        enumerable: false,
+      });
+    }
+    if (typeof handle.close === 'function') {
+      const origHandleClose = handle.close.bind(handle);
+      Object.defineProperty(handle, 'close', {
+        value: async (...args) => {
+          if (typeof fd === 'number' && Number.isInteger(fd) && fd > 2) {
+            trackedReadFds.delete(fd);
+          }
+          trackedFileHandles.delete(handle);
+          return origHandleClose(...args);
+        },
+        writable: false,
+        configurable: false,
+        enumerable: false,
+      });
+    }
+    const proto = Object.getPrototypeOf(handle);
+    if (proto && proto !== Object.prototype && !hardenedFileHandleProtos.has(proto)) {
+      hardenedFileHandleProtos.add(proto);
+      for (const m of fileHandleAsyncMutators) {
+        if (typeof proto[m] === 'function') {
+          try {
+            proto[m] = denyAsync;
+          } catch {}
+        }
+      }
+      if (typeof proto.createWriteStream === 'function') {
+        try {
+          proto.createWriteStream = denySync;
+        } catch {}
+      }
+    }
+    return handle;
   };
   for (const m of ['readFileSync', 'statSync', 'lstatSync', 'readdirSync', 'realpathSync', 'accessSync']) {
     if (typeof fs[m] === 'function') {
@@ -185,8 +257,13 @@ function installZeroMutationSandbox() {
         ? fs[m].native.bind(fs[m])
         : null;
       const wrapped = (pathArg, ...rest) => {
-        if (m === 'readFileSync' && isValidFd(pathArg)) {
-          return origFn(pathArg, ...rest);
+        if (m === 'readFileSync') {
+          if (isTrackedReadFd(pathArg)) {
+            return origFn(pathArg, ...rest);
+          }
+          if (isNonNegativeIntFd(pathArg)) {
+            denySync();
+          }
         }
         assertValidFsPathArg(pathArg);
         return origFn(pathArg, ...rest);
@@ -198,6 +275,52 @@ function installZeroMutationSandbox() {
         };
       }
       fs[m] = wrapped;
+    }
+  }
+  if (typeof fs.readFile === 'function') {
+    const origReadFile = fs.readFile.bind(fs);
+    fs.readFile = (pathArg, ...rest) => {
+      if (isTrackedReadFd(pathArg)) {
+        return origReadFile(pathArg, ...rest);
+      }
+      if (isNonNegativeIntFd(pathArg)) {
+        return denyCallback(pathArg, ...rest);
+      }
+      try {
+        assertValidFsPathArg(pathArg);
+      } catch (err) {
+        let cb = null;
+        for (let i = rest.length - 1; i >= 0; i--) {
+          if (typeof rest[i] === 'function') {
+            cb = rest[i];
+            break;
+          }
+        }
+        if (typeof cb === 'function') {
+          queueMicrotask(() => cb(err));
+          return;
+        }
+        throw err;
+      }
+      return origReadFile(pathArg, ...rest);
+    };
+  }
+  for (const m of ['readSync', 'readvSync']) {
+    if (typeof fs[m] === 'function') {
+      const origReadFdSync = fs[m].bind(fs);
+      fs[m] = (fd, ...rest) => {
+        if (!isTrackedReadFd(fd)) denySync();
+        return origReadFdSync(fd, ...rest);
+      };
+    }
+  }
+  for (const m of ['read', 'readv']) {
+    if (typeof fs[m] === 'function') {
+      const origReadFd = fs[m].bind(fs);
+      fs[m] = (fd, ...rest) => {
+        if (!isTrackedReadFd(fd)) return denyCallback(fd, ...rest);
+        return origReadFd(fd, ...rest);
+      };
     }
   }
   if (typeof fs.existsSync === 'function') {
@@ -232,11 +355,16 @@ function installZeroMutationSandbox() {
   fs.openSync = (pathArg, flags, mode) => {
     assertValidFsPathArg(pathArg);
     if (isWriteOpenFlags(flags)) denySync();
-    return origOpenSync(pathArg, flags, mode);
+    const fd = origOpenSync(pathArg, flags, mode);
+    if (typeof fd === 'number' && Number.isInteger(fd) && fd > 2) {
+      trackedReadFds.add(fd);
+    }
+    return fd;
   };
   if (typeof fs.open === 'function') {
     const origOpen = fs.open.bind(fs);
-    fs.open = (pathArg, flags, ...rest) => {
+    fs.open = (pathArg, ...rest) => {
+      const flags = rest.length > 1 || (rest.length === 1 && typeof rest[0] !== 'function') ? rest[0] : undefined;
       try {
         assertValidFsPathArg(pathArg);
       } catch (err) {
@@ -247,15 +375,43 @@ function installZeroMutationSandbox() {
             break;
           }
         }
-        if (typeof flags === 'function') cb = flags;
         if (typeof cb === 'function') {
           queueMicrotask(() => cb(err));
           return;
         }
         throw err;
       }
-      if (isWriteOpenFlags(flags)) return denyCallback(pathArg, flags, ...rest);
-      return origOpen(pathArg, flags, ...rest);
+      if (isWriteOpenFlags(flags)) return denyCallback(pathArg, ...rest);
+      const wrappedRest = rest.slice();
+      for (let i = wrappedRest.length - 1; i >= 0; i--) {
+        if (typeof wrappedRest[i] === 'function') {
+          const origCb = wrappedRest[i];
+          wrappedRest[i] = (err, fd) => {
+            if (!err && typeof fd === 'number' && Number.isInteger(fd) && fd > 2) {
+              trackedReadFds.add(fd);
+            }
+            return origCb(err, fd);
+          };
+          break;
+        }
+      }
+      return origOpen(pathArg, ...wrappedRest);
+    };
+  }
+  if (typeof fs.closeSync === 'function') {
+    const origCloseSync = fs.closeSync.bind(fs);
+    fs.closeSync = (fd) => {
+      if (!isTrackedReadFd(fd)) denySync();
+      trackedReadFds.delete(fd);
+      return origCloseSync(fd);
+    };
+  }
+  if (typeof fs.close === 'function') {
+    const origClose = fs.close.bind(fs);
+    fs.close = (fd, ...rest) => {
+      if (!isTrackedReadFd(fd)) return denyCallback(fd, ...rest);
+      trackedReadFds.delete(fd);
+      return origClose(fd, ...rest);
     };
   }
   if (typeof fsPromises.open === 'function') {
@@ -263,7 +419,8 @@ function installZeroMutationSandbox() {
     fsPromises.open = async (pathArg, flags, mode) => {
       assertValidFsPathArg(pathArg);
       if (isWriteOpenFlags(flags)) return denyAsync();
-      return origFpOpen(pathArg, flags, mode);
+      const handle = await origFpOpen(pathArg, flags, mode);
+      return sandboxFileHandle(handle);
     };
   }
 
@@ -285,15 +442,48 @@ function installZeroMutationSandbox() {
     if (typeof mod.get === 'function') mod.get = denySync;
     if (typeof mod.createServer === 'function') mod.createServer = denySync;
   }
+  if (typeof http.ClientRequest === 'function') {
+    http.ClientRequest = function BlockedSandboxClientRequest() {
+      denySync();
+    };
+  }
   if (typeof net.connect === 'function') net.connect = denySync;
   if (typeof net.createConnection === 'function') net.createConnection = denySync;
   if (typeof net.createServer === 'function') net.createServer = denySync;
+  if (net.Socket?.prototype && typeof net.Socket.prototype.connect === 'function') {
+    net.Socket.prototype.connect = denySync;
+  }
+  if (net.Server?.prototype && typeof net.Server.prototype.listen === 'function') {
+    net.Server.prototype.listen = denySync;
+  }
+  if (http.Server?.prototype && Object.prototype.hasOwnProperty.call(http.Server.prototype, 'listen')) {
+    http.Server.prototype.listen = denySync;
+  }
+  if (https.Server?.prototype && Object.prototype.hasOwnProperty.call(https.Server.prototype, 'listen')) {
+    https.Server.prototype.listen = denySync;
+  }
   if (typeof tls.connect === 'function') tls.connect = denySync;
   if (typeof tls.createServer === 'function') tls.createServer = denySync;
+  if (tls.Server?.prototype && Object.prototype.hasOwnProperty.call(tls.Server.prototype, 'listen')) {
+    tls.Server.prototype.listen = denySync;
+  }
+  if (typeof tls.TLSSocket === 'function') {
+    if (tls.TLSSocket.prototype && typeof tls.TLSSocket.prototype.connect === 'function') {
+      tls.TLSSocket.prototype.connect = denySync;
+    }
+    tls.TLSSocket = function BlockedSandboxTLSSocket() {
+      denySync();
+    };
+  }
   if (typeof http2.connect === 'function') http2.connect = denySync;
   if (typeof http2.createServer === 'function') http2.createServer = denySync;
   if (typeof http2.createSecureServer === 'function') http2.createSecureServer = denySync;
   if (typeof dgram.createSocket === 'function') dgram.createSocket = denySync;
+  if (dgram.Socket?.prototype) {
+    for (const m of ['bind', 'bindSync', 'send', 'sendto', 'connect', 'connectSync']) {
+      if (typeof dgram.Socket.prototype[m] === 'function') dgram.Socket.prototype[m] = denySync;
+    }
+  }
   if (typeof cluster.fork === 'function') cluster.fork = denySync;
   if (typeof cluster.setupPrimary === 'function') cluster.setupPrimary = denySync;
   if (typeof cluster.setupMaster === 'function') cluster.setupMaster = denySync;
@@ -336,6 +526,16 @@ function installZeroMutationSandbox() {
     err.code = 'ERR_SANDBOX_EXIT_BLOCKED';
     throw err;
   };
+  if (typeof process.kill === 'function') {
+    const origProcessKill = process.kill.bind(process);
+    process.kill = (pid, signal) => {
+      if (signal !== 0) denySync();
+      return origProcessKill(pid, 0);
+    };
+  }
+  try {
+    process.abort = denySync;
+  } catch {}
   console.log = () => {};
   console.info = () => {};
   console.warn = () => {};
