@@ -21,38 +21,40 @@ function stripTagsAndSpaces(html = '') {
     .trim();
 }
 
-function readHtmlAttr(attrs = '', name = '') {
-  const rx = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]{0,400})"|'([^']{0,400})'|([^\\s>]{1,200}))`, 'i');
-  const m = rx.exec(attrs);
-  if (!m) return '';
-  return String(m[1] ?? m[2] ?? m[3] ?? '').trim();
-}
-
-function hasHiddenHtmlAttr(attrs = '') {
+function parseHtmlAttrs(attrs = '') {
+  const map = new Map();
   const attrRe = /([A-Za-z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
   let am;
-  while ((am = attrRe.exec(String(attrs || ''))) !== null) {
-    if (am[1].toLowerCase() !== 'hidden') continue;
-    const val = am[2] ?? am[3] ?? am[4];
-    if (val === undefined || val === '' || val.toLowerCase() === 'hidden' || val.toLowerCase() === 'until-found') {
-      return true;
-    }
+  const src = String(attrs || '');
+  while ((am = attrRe.exec(src)) !== null) {
+    const key = am[1].toLowerCase();
+    if (map.has(key)) continue;
+    const rawVal = am[2] ?? am[3] ?? am[4];
+    map.set(key, rawVal === undefined ? null : rawVal);
   }
-  return false;
+  return map;
 }
 
-function hasDisabledHtmlAttr(attrs = '') {
-  const attrRe = /([A-Za-z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
-  let am;
-  while ((am = attrRe.exec(String(attrs || ''))) !== null) {
-    const name = am[1].toLowerCase();
-    const val = am[2] ?? am[3] ?? am[4];
-    if (name === 'disabled') {
-      return true;
-    }
-    if (name === 'aria-disabled' && String(val ?? '').trim().toLowerCase() === 'true') {
-      return true;
-    }
+function readHtmlAttr(attrsOrMap = '', name = '') {
+  const key = String(name || '').toLowerCase();
+  if (!key) return '';
+  const map = attrsOrMap instanceof Map ? attrsOrMap : parseHtmlAttrs(attrsOrMap);
+  const val = map.get(key);
+  return val == null ? '' : String(val).trim();
+}
+
+function hasHiddenHtmlAttr(attrsOrMap = '') {
+  const map = attrsOrMap instanceof Map ? attrsOrMap : parseHtmlAttrs(attrsOrMap);
+  if (!map.has('hidden')) return false;
+  const val = map.get('hidden');
+  return val === null || val === '' || val.toLowerCase() === 'hidden' || val.toLowerCase() === 'until-found';
+}
+
+function hasDisabledHtmlAttr(attrsOrMap = '') {
+  const map = attrsOrMap instanceof Map ? attrsOrMap : parseHtmlAttrs(attrsOrMap);
+  if (map.has('disabled')) return true;
+  if (map.has('aria-disabled') && String(map.get('aria-disabled') ?? '').trim().toLowerCase() === 'true') {
+    return true;
   }
   return false;
 }
@@ -94,7 +96,10 @@ async function readResponseTextBounded(resp, maxBytes = 2 * 1024 * 1024) {
 
 function resolveWindowsAgentBrowserEntry(envPath = process.env.PATH) {
   if (process.platform !== 'win32') return null;
-  const dirs = String(envPath || '').split(path.delimiter).filter(Boolean);
+  const dirs = String(envPath || '')
+    .split(path.delimiter)
+    .map((d) => d.trim().replace(/^"(.*)"$/, '$1').trim())
+    .filter(Boolean);
   for (const dir of dirs) {
     const exePath = path.join(dir, 'agent-browser.exe');
     try {
@@ -169,20 +174,20 @@ export function detectAgentBrowserCli(spawnSyncImpl = spawnSync) {
  */
 export function extractCompactInteractiveRefTree(html = '') {
   const raw = typeof html === 'string' ? html : String(html || '');
-  const cleanHtml = raw
-    .replace(/<script\b[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style\b[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<!--[\s\S]*?-->/g, ' ');
+  const cleanHtml = raw.replace(
+    /<!--[\s\S]*?-->|<script\b[\s\S]*?<\/script\s*>|<style\b[\s\S]*?<\/style\s*>/gi,
+    ' '
+  );
 
   const refs = [];
   const issues = [];
   const seenIds = new Map();
 
-  // Check duplicate IDs across elements (avoid matching data-*-id attributes)
-  const idRe = /(?:^|[\s"'<])id\s*=\s*(?:"([^"]{1,120})"|'([^']{1,120})')/gi;
-  let idMatch;
-  while ((idMatch = idRe.exec(cleanHtml)) !== null) {
-    const idVal = String(idMatch[1] ?? idMatch[2] ?? '').trim();
+  // Check duplicate IDs across opening HTML tags (tokenize attributes to ignore body text and quoted values)
+  const idTagRe = /<[A-Za-z][A-Za-z0-9:-]*[\s/]([^>]*)>/g;
+  let idTagMatch;
+  while ((idTagMatch = idTagRe.exec(cleanHtml)) !== null) {
+    const idVal = readHtmlAttr(idTagMatch[1] || '', 'id');
     if (!idVal) continue;
     const prev = seenIds.get(idVal) || 0;
     seenIds.set(idVal, prev + 1);
@@ -211,11 +216,12 @@ export function extractCompactInteractiveRefTree(html = '') {
   while ((m = openTagRe.exec(cleanHtml)) !== null) {
     const tag = m[1].toLowerCase();
     const attrs = m[2] || '';
-    const roleAttr = readHtmlAttr(attrs, 'role').toLowerCase();
-    const actionAttr = readHtmlAttr(attrs, 'data-action');
-    const hasDataActionAttr = /(?:^|\s)data-action\s*=/i.test(attrs);
-    const hrefAttr = readHtmlAttr(attrs, 'href');
-    const typeAttr = readHtmlAttr(attrs, 'type').toLowerCase();
+    const attrMap = parseHtmlAttrs(attrs);
+    const roleAttr = readHtmlAttr(attrMap, 'role').toLowerCase();
+    const actionAttr = readHtmlAttr(attrMap, 'data-action');
+    const hasDataActionAttr = attrMap.has('data-action') && attrMap.get('data-action') !== null;
+    const hrefAttr = readHtmlAttr(attrMap, 'href');
+    const typeAttr = readHtmlAttr(attrMap, 'type').toLowerCase();
 
     if ((tag === 'div' || tag === 'span') && roleAttr !== 'button' && !actionAttr && !hasDataActionAttr) {
       continue;
@@ -223,10 +229,10 @@ export function extractCompactInteractiveRefTree(html = '') {
     if (tag === 'input' && typeAttr === 'hidden') {
       continue;
     }
-    if (hasHiddenHtmlAttr(attrs)) {
+    if (hasHiddenHtmlAttr(attrMap)) {
       continue;
     }
-    if (readHtmlAttr(attrs, 'aria-hidden').toLowerCase() === 'true' && readHtmlAttr(attrs, 'tabindex').trim() === '-1') {
+    if (readHtmlAttr(attrMap, 'aria-hidden').toLowerCase() === 'true' && readHtmlAttr(attrMap, 'tabindex').trim() === '-1') {
       continue;
     }
 
@@ -253,12 +259,12 @@ export function extractCompactInteractiveRefTree(html = '') {
       }
     }
 
-    const id = readHtmlAttr(attrs, 'id');
-    const ariaLabel = readHtmlAttr(attrs, 'aria-label');
-    const titleAttr = readHtmlAttr(attrs, 'title');
-    const placeholderAttr = readHtmlAttr(attrs, 'placeholder');
-    const valueAttr = readHtmlAttr(attrs, 'value');
-    const disabled = hasDisabledHtmlAttr(attrs);
+    const id = readHtmlAttr(attrMap, 'id');
+    const ariaLabel = readHtmlAttr(attrMap, 'aria-label');
+    const titleAttr = readHtmlAttr(attrMap, 'title');
+    const placeholderAttr = readHtmlAttr(attrMap, 'placeholder');
+    const valueAttr = readHtmlAttr(attrMap, 'value');
+    const disabled = hasDisabledHtmlAttr(attrMap);
     const textLabel = stripTagsAndSpaces(inner);
     let labelFromElement = id ? (labelForMap.get(id) || '') : '';
     if (!labelFromElement && (tag === 'input' || tag === 'select' || tag === 'textarea')) {
@@ -270,7 +276,7 @@ export function extractCompactInteractiveRefTree(html = '') {
         const afterStart = m.index + m[0].length;
         const afterSlice = cleanHtml.slice(afterStart, afterStart + 600);
         const relEnd = afterSlice.toLowerCase().indexOf('</label>');
-        if (relEnd !== -1 && (afterStart - m.index) + relEnd < 600) {
+        if (relEnd !== -1) {
           const openCloseIdx = beforeChunk.indexOf('>', lastOpenLabel);
           const leadingText = openCloseIdx !== -1 ? stripTagsAndSpaces(beforeChunk.slice(openCloseIdx + 1)) : '';
           const trailingText = stripTagsAndSpaces(afterSlice.slice(0, relEnd));
@@ -309,7 +315,7 @@ export function extractCompactInteractiveRefTree(html = '') {
         detail: `${ref} <a> uses dead href="${hrefAttr}" without data-action.`,
       });
     }
-    if (/\bdata-action\s*=\s*["']\s*["']/i.test(attrs)) {
+    if (hasDataActionAttr && !actionAttr) {
       issues.push({
         severity: 'medium',
         ruleId: 'empty-data-action',
@@ -580,7 +586,7 @@ export async function runWebappDogfoodAudit(opts = {}) {
         };
       }
 
-      const safeSession = (sessionName || `dogfood-${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 48);
+      const safeSession = buildSafeDogfoodSessionName(sessionName);
       try {
         const openRes = runAgentBrowserCli(spawnSyncImpl, ['--session', safeSession, 'open', targetForBrowser], {
           windowsHide: true,
@@ -793,6 +799,103 @@ export async function runWebappDogfoodAudit(opts = {}) {
   };
 }
 
+let dogfoodSessionSeq = 0;
+
+function buildSafeDogfoodSessionName(sessionName = '') {
+  const cleaned = String(sessionName ?? '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '-')
+    .replace(/^-+/, '')
+    .slice(0, 48);
+  if (cleaned) return cleaned;
+  dogfoodSessionSeq = (dogfoodSessionSeq + 1) % 1000000;
+  const rand = Math.random().toString(36).slice(2, 8).padEnd(6, '0');
+  return `dogfood-${Date.now()}-${dogfoodSessionSeq}-${rand}`;
+}
+
+function parseDogfoodCliArgs(args = []) {
+  let help = false;
+  let asJson = false;
+  let outPath = '';
+  let deltaPath = '';
+  const positionals = [];
+  let error = '';
+  let afterDoubleDash = false;
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = String(args[i] ?? '');
+    if (afterDoubleDash) {
+      positionals.push(arg);
+      continue;
+    }
+    if (arg === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (arg === '--help' || arg === '-h') {
+      help = true;
+      continue;
+    }
+    if (arg === '--json') {
+      asJson = true;
+      continue;
+    }
+    if (arg === '--out' || arg.startsWith('--out=')) {
+      let val = '';
+      if (arg.startsWith('--out=')) {
+        val = arg.slice('--out='.length);
+      } else {
+        const next = i + 1 < args.length ? String(args[i + 1] ?? '') : '';
+        if (!next || next.startsWith('-')) {
+          if (!error) error = 'Missing value for --out';
+          continue;
+        }
+        val = next;
+        i++;
+      }
+      if (!val.trim()) {
+        if (!error) error = 'Missing value for --out';
+        continue;
+      }
+      outPath = val;
+      continue;
+    }
+    if (arg === '--delta' || arg.startsWith('--delta=')) {
+      let val = '';
+      if (arg.startsWith('--delta=')) {
+        val = arg.slice('--delta='.length);
+      } else {
+        const next = i + 1 < args.length ? String(args[i + 1] ?? '') : '';
+        if (!next || next.startsWith('-')) {
+          if (!error) error = 'Missing value for --delta';
+          continue;
+        }
+        val = next;
+        i++;
+      }
+      if (!val.trim()) {
+        if (!error) error = 'Missing value for --delta';
+        continue;
+      }
+      deltaPath = val;
+      continue;
+    }
+    if (arg.startsWith('-')) {
+      continue;
+    }
+    positionals.push(arg);
+  }
+
+  return {
+    help,
+    asJson,
+    outPath,
+    deltaPath,
+    target: positionals[0] || '',
+    error,
+  };
+}
+
 const isMain = (() => {
   if (!process.argv[1]) return false;
   const self = path.resolve(__filename);
@@ -801,20 +904,34 @@ const isMain = (() => {
 })();
 if (isMain) {
   const args = process.argv.slice(2);
-  if (args.includes('--help') || args.includes('-h')) {
+  const parsedArgs = parseDogfoodCliArgs(args);
+  if (parsedArgs.help) {
     console.log('Usage: node run-webapp-dogfood.mjs <url-or-html> [--out <report.md>] [--delta <prev.json>] [--json]');
     process.exit(0);
   }
-  const asJson = args.includes('--json');
-  const getArg = (flag) => {
-    const eq = args.find((a) => a.startsWith(`${flag}=`));
-    if (eq) return eq.slice(flag.length + 1);
-    const idx = args.indexOf(flag);
-    return idx >= 0 && args[idx + 1] && !args[idx + 1].startsWith('-') ? args[idx + 1] : '';
-  };
-  const outPath = getArg('--out');
-  const deltaPath = getArg('--delta');
-  const target = args.find((a) => !a.startsWith('-') && a !== outPath && a !== deltaPath) || '';
+  const { asJson, outPath, deltaPath, target, error: cliArgError } = parsedArgs;
+  if (cliArgError) {
+    if (asJson) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: false,
+            error: 'invalid_cli_args',
+            detail: cliArgError,
+            engine: 'none',
+            interactiveCount: 0,
+            refs: [],
+            issues: [],
+          },
+          null,
+          2
+        )
+      );
+    } else {
+      console.error(cliArgError);
+    }
+    process.exit(1);
+  }
   // Defer writing outPath until after --delta processing so report.md and summaryMarkdown are never stale.
   const report = await runWebappDogfoodAudit({ target });
   if (deltaPath) {

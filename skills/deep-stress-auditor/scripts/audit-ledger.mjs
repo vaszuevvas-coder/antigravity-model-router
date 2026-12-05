@@ -79,7 +79,8 @@ function sleepSync(ms) {
 function positiveInt(val, fallback) {
   if (typeof val === 'boolean' || val === null || val === undefined || val === '') return fallback;
   const n = Number(val);
-  return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+  const floored = Math.floor(n);
+  return Number.isFinite(n) && floored >= 1 ? floored : fallback;
 }
 
 function normalizePrefixList(raw) {
@@ -596,9 +597,12 @@ export function initLedger(targetDir, options = {}) {
     });
     if (crossRes?.adjMap instanceof Map) {
       for (const [fromRel, targets] of crossRes.adjMap.entries()) {
-        const cleanTargets = Array.isArray(targets) ? targets.slice(0, 20) : [];
-        importsByRel.set(fromRel, cleanTargets);
-        for (const toRel of cleanTargets) {
+        const allTargets = Array.isArray(targets) ? targets : [];
+        importsByRel.set(fromRel, allTargets.slice(0, 20));
+        const seenTargets = new Set();
+        for (const toRel of allTargets) {
+          if (seenTargets.has(toRel)) continue;
+          seenTargets.add(toRel);
           if (!importersByRel.has(toRel)) importersByRel.set(toRel, []);
           importersByRel.get(toRel).push(fromRel);
         }
@@ -620,7 +624,8 @@ export function initLedger(targetDir, options = {}) {
     if (!rel) continue;
     if (config.include.length > 0 && !matchesAnyPrefix(rel, config.include)) continue;
     if (config.exclude.length > 0 && matchesAnyPrefix(rel, config.exclude)) continue;
-    const imps = (importersByRel.get(rel) || []).slice(0, 20);
+    const allImps = importersByRel.get(rel) || [];
+    const imps = allImps.slice(0, 20);
     activeFiles.push({
       relPath: rel,
       language: f.language || 'text',
@@ -628,7 +633,7 @@ export function initLedger(targetDir, options = {}) {
       lines: countLines(f.text || ''),
       bytes: Number(f.size) || Buffer.byteLength(f.text || '', 'utf8'),
       sha256: sha256Text(f.text || ''),
-      blastScore: blastByRel.has(rel) ? blastByRel.get(rel) : imps.length,
+      blastScore: blastByRel.has(rel) ? blastByRel.get(rel) : allImps.length,
       imports: importsByRel.get(rel) || [],
       importers: imps,
     });
@@ -980,7 +985,11 @@ export function triageFindings(targetDir, options = {}) {
         if (typeof upd.priority === 'boolean') {
           throw new Error(`Invalid finding priority "${upd.priority}". Allowed: ${[...VALID_PRIORITIES].join(', ')}`);
         }
-        target.priority = normalizePriority(upd.priority);
+        const pr = String(upd.priority).trim().toUpperCase();
+        if (!VALID_PRIORITIES.has(pr)) {
+          throw new Error(`Invalid finding priority "${upd.priority}". Allowed: ${[...VALID_PRIORITIES].join(', ')}`);
+        }
+        target.priority = pr;
       }
       if (typeof upd.note === 'string' && upd.note.trim()) {
         target.verifyNote = upd.note.trim();
@@ -1328,12 +1337,13 @@ export function renderMarkdownReport(targetDir, options = {}) {
 export function resetLedger(targetDir, options = {}) {
   const absRoot = resolve(targetDir || process.cwd());
   const ledgerPath = resolveDefaultLedgerPath(absRoot, options);
-  if (!existsSync(ledgerPath)) {
-    return { ledgerPath, reset: false, mode: options.pendingOnly ? 'pending_only' : 'delete' };
-  }
-  if (options.pendingOnly) {
-    return withLedgerLock(ledgerPath, () => {
-      const ledger = requireLedger(ledgerPath);
+  const mode = options.pendingOnly ? 'pending_only' : 'delete';
+  return withLedgerLock(ledgerPath, () => {
+    if (options.pendingOnly) {
+      const ledger = readLedgerOrNull(ledgerPath);
+      if (!ledger) {
+        return { ledgerPath, reset: false, mode };
+      }
       let reclaimed = 0;
       for (const entry of Object.values(ledger.files || {})) {
         if (entry.status === 'in_progress') {
@@ -1344,13 +1354,14 @@ export function resetLedger(targetDir, options = {}) {
       }
       ledger.updatedAt = new Date().toISOString();
       atomicWriteLedger(ledgerPath, ledger);
-      return { ledgerPath, reset: true, mode: 'pending_only', reclaimed };
-    });
-  }
-  withLedgerLock(ledgerPath, () => {
+      return { ledgerPath, reset: true, mode, reclaimed };
+    }
+    if (!existsSync(ledgerPath)) {
+      return { ledgerPath, reset: false, mode };
+    }
     rmSync(ledgerPath, { force: true, maxRetries: 3, retryDelay: 25 });
+    return { ledgerPath, reset: true, mode };
   });
-  return { ledgerPath, reset: true, mode: 'delete' };
 }
 
 const BOOLEAN_CLI_FLAGS = new Set([
