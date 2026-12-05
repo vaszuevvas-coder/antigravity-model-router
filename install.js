@@ -874,13 +874,13 @@ function copyRecursive(src, dest, destRoot = dest, options = {}, depth = 0, visi
         } catch {}
         if (visitedRealDirs.has(realSub) || isSamePath(realSub, destRoot)) continue;
         copyRecursive(srcPath, destPath, destRoot, options, depth + 1, visitedRealDirs, effectiveSrcRoot);
-      } else if (entry.name === 'router-state.json') {
+      } else if (depth === 0 && entry.name === 'router-state.json') {
         // Сохраняем пользовательский router-state.json при обновлении, а для чистой установки калибруем лимиты под реальное железо ПК
         removeIncompatibleTargetSync(destPath, false);
         calibrateOrMergeState(srcPath, destPath, options.fallbackExistingState || null, {
           preferredLang: options.preferredLang || '',
         });
-      } else if (entry.name === 'mcp_config.json') {
+      } else if (depth === 0 && entry.name === 'mcp_config.json') {
         // Прописываем точный абсолютный путь к MCP-серверу RAM и безопасный бюджет памяти при установке, сохраняя eager-настройки пользователя
         removeIncompatibleTargetSync(destPath, false);
         mergeAndWriteMcpConfigSync(srcPath, destPath, destRoot, options);
@@ -1265,10 +1265,13 @@ export function runInstall(rawOpts = {}) {
   try {
     const finalState = safeParseJsonObject(destStatePath);
     if (finalState) {
-      syncMcpRamBudget(destRoot, finalState.ramMaxBudgetMb || 4096, {
+      const mcpSynced = syncMcpRamBudget(destRoot, finalState.ramMaxBudgetMb || 4096, {
         resolveAbsoluteEntry: true,
         gpuEnabled: Boolean(finalState.gpuEnabled),
       });
+      if (!mcpSynced && fs.existsSync(path.join(destRoot, 'mcp_config.json'))) {
+        warnings.push(`syncMcpRamBudget: failed to synchronize ${path.join(destRoot, 'mcp_config.json')}`);
+      }
     }
   } catch (err) {
     warnings.push(`syncMcpRamBudget: ${err?.message || err}`);
@@ -1326,7 +1329,7 @@ export function runInstall(rawOpts = {}) {
       : `[OK] The Tunnel v4.12.8 maintenance: orphansRemoved=${orphansRemoved}, dupSkills=${globalDupesRemoved}, legacyCaches=${totalLegacyRemoved}, staleVectors=${totalVectorsPurged}, staleRepomaps=${totalRepomapsRemoved}, prunedDigests=${totalDigestsPruned}`
   );
   if (fallbackBackupState) {
-    log(isRu ? `[✓] Пользовательские настройки восстановлены из резервной копии: ${externalBackupPath}` : `[OK] User settings restored from backup: ${externalBackupPath}`);
+    log(isRu ? `[✓] Пользовательские настройки восстановлены из резервной копии: ${fallbackBackupSource}` : `[OK] User settings restored from backup: ${fallbackBackupSource}`);
   }
   log(isRu ? `[✓] Плагин The Tunnel (${PLUGIN_NAME}) v${version} успешно установлен в:` : `[OK] Plugin The Tunnel (${PLUGIN_NAME}) v${version} installed to:`);
   log(`    ${destRoot}`);
@@ -1346,10 +1349,22 @@ export function runInstall(rawOpts = {}) {
   };
 }
 
+function canonicalizeEntryPath(p) {
+  try {
+    return typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(p) : fs.realpathSync(p);
+  } catch {
+    try {
+      return fs.realpathSync(p);
+    } catch {
+      return path.resolve(p);
+    }
+  }
+}
+
 const isMain = (() => {
   if (!process.argv[1]) return false;
-  const self = path.resolve(__filename);
-  const arg = path.resolve(process.argv[1]);
+  const self = canonicalizeEntryPath(__filename);
+  const arg = canonicalizeEntryPath(process.argv[1]);
   return process.platform === 'win32' ? self.toLowerCase() === arg.toLowerCase() : self === arg;
 })();
 if (isMain) {
