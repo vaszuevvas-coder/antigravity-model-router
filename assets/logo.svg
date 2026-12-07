@@ -1,20 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
-  <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#14161b"/>
-      <stop offset="100%" stop-color="#090a0c"/>
-    </linearGradient>
-  </defs>
-  <!-- Hardware tile base (Swiss Monochrome) -->
-  <rect x="10" y="10" width="108" height="108" rx="20" fill="url(#bg)" stroke="#2a2d35" stroke-width="3"/>
-  <rect x="18" y="18" width="92" height="92" rx="14" fill="none" stroke="#ffffff" stroke-opacity="0.06" stroke-width="1.5"/>
-  <!-- Corner hardware ticks -->
-  <path d="M24 30v-6h6M104 30v-6h-6M24 98v6h6M104 98v6h-6" fill="none" stroke="#3a3f4b" stroke-width="2" stroke-linecap="square"/>
-  <!-- Precision horizontal rails -->
-  <line x1="22" y1="64" x2="43" y2="64" stroke="#9ca5b4" stroke-width="5" stroke-linecap="round"/>
-  <line x1="85" y1="64" x2="106" y2="64" stroke="#9ca5b4" stroke-width="5" stroke-linecap="round"/>
-  <!-- Faceted Swiss Teal Diamond core -->
-  <path d="M64 36 L90 64 L64 92 L38 64 Z" fill="#0d1b19" stroke="#2dd4bf" stroke-width="6" stroke-linejoin="round"/>
-  <path d="M64 51 L75 64 L64 77 L53 64 Z" fill="#2dd4bf"/>
-  <circle cx="64" cy="64" r="3.5" fill="#f3f4f6"/>
+  <!-- Swiss Cut T Monogram (transparent, Teal accent) -->
+  <rect x="18" y="22" width="58" height="20" rx="6" fill="#f4f4f5"/>
+  <rect x="86" y="22" width="24" height="20" rx="6" fill="#2dd4bf"/>
+  <rect x="53" y="52" width="22" height="54" rx="6" fill="#f4f4f5"/>
 </svg>

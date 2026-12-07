@@ -471,82 +471,31 @@ function renderIconDib(size) {
   const rgba = new Uint8Array(size * size * 4);
   const scale = size / 128;
 
+  const sdfRoundRect = (u, v, cx, cy, hw, hh, rad) => {
+    const qx = Math.max(Math.abs(u - cx) - (hw - rad), 0);
+    const qy = Math.max(Math.abs(v - cy) - (hh - rad), 0);
+    return Math.hypot(qx, qy) - rad;
+  };
+
   const evalSample = (sx, sy) => {
     const u = sx / scale;
     const v = sy / scale;
 
-    // Hardware rounded square (10..118, r=20) matching Crimson Rail assets/logo.svg
-    const rx = Math.max(Math.abs(u - 64) - 34, 0);
-    const ry = Math.max(Math.abs(v - 64) - 34, 0);
-    const sdfBox = Math.hypot(rx, ry) - 20;
-    if (sdfBox > 1.2) return [0, 0, 0, 0];
+    // Swiss Cut T Monogram (transparent, Teal accent) matching assets/logo.svg
+    const dTopLeft = sdfRoundRect(u, v, 47, 32, 29, 10, 6);
+    const dStem = sdfRoundRect(u, v, 64, 79, 11, 27, 6);
+    const dWhite = Math.min(dTopLeft, dStem);
+    const dAccent = sdfRoundRect(u, v, 98, 32, 12, 10, 6);
 
-    const tGrad = Math.max(0, Math.min(1, ((u - 10) + (v - 10)) / 216));
-    let r = 20 + (9 - 20) * tGrad;
-    let g = 22 + (10 - 22) * tGrad;
-    let b = 27 + (12 - 27) * tGrad;
-    const boxAlpha = Math.max(0, Math.min(1, 0.8 - sdfBox / 1.5)) * 255;
-
-    // Structural border (#2a2d35)
-    if (sdfBox > -3.4 && sdfBox < 0.8) {
-      const borderA = Math.max(0, Math.min(1, 1 - Math.abs(sdfBox + 1.3) / 2.2));
-      r = r * (1 - borderA) + 42 * borderA;
-      g = g * (1 - borderA) + 45 * borderA;
-      b = b * (1 - borderA) + 53 * borderA;
+    if (dWhite <= dAccent) {
+      if (dWhite > 1.0) return [0, 0, 0, 0];
+      const a = Math.max(0, Math.min(1, 0.5 - dWhite / 1.4)) * 255;
+      return [244, 244, 245, a];
     }
 
-    // Steel horizontal rails (#9ca3af)
-    const dRail = Math.min(
-      distToSegment(u, v, 22, 64, 43, 64),
-      distToSegment(u, v, 85, 64, 106, 64)
-    );
-    if (dRail < 3.4) {
-      const la = Math.max(0, Math.min(1, (3.4 - dRail) / 1.4));
-      r = r * (1 - la) + 156 * la;
-      g = g * (1 - la) + 163 * la;
-      b = b * (1 - la) + 175 * la;
-    }
-
-    // Outer Crimson Diamond fill (#181215) and stroke (#f04848)
-    const du = Math.abs(u - 64);
-    const dv = Math.abs(v - 64);
-    if (du / 26 + dv / 28 <= 1) {
-      r = 24;
-      g = 18;
-      b = 21;
-    }
-    const dDiamondEdge = Math.min(
-      distToSegment(u, v, 64, 36, 90, 64),
-      distToSegment(u, v, 90, 64, 64, 92),
-      distToSegment(u, v, 64, 92, 38, 64),
-      distToSegment(u, v, 38, 64, 64, 36)
-    );
-    if (dDiamondEdge < 4.0) {
-      const da = Math.max(0, Math.min(1, (4.0 - dDiamondEdge) / 1.6));
-      r = r * (1 - da) + 240 * da;
-      g = g * (1 - da) + 72 * da;
-      b = b * (1 - da) + 72 * da;
-    }
-
-    // Inner solid crimson diamond (#f04848)
-    const innerNorm = du / 11 + dv / 13;
-    if (innerNorm < 1.08) {
-      const ia = Math.max(0, Math.min(1, (1.08 - innerNorm) / 0.14));
-      r = r * (1 - ia) + 240 * ia;
-      g = g * (1 - ia) + 72 * ia;
-      b = b * (1 - ia) + 72 * ia;
-    }
-
-    // Center white spark (#f3f4f6)
-    const dDot = Math.hypot(u - 64, v - 64);
-    if (dDot < 4.3) {
-      const ca = Math.max(0, Math.min(1, (4.3 - dDot) / 1.5));
-      r = r * (1 - ca) + 243 * ca;
-      g = g * (1 - ca) + 244 * ca;
-      b = b * (1 - ca) + 246 * ca;
-    }
-
-    return [r, g, b, boxAlpha];
+    if (dAccent > 1.0) return [0, 0, 0, 0];
+    const a = Math.max(0, Math.min(1, 0.5 - dAccent / 1.4)) * 255;
+    return [45, 212, 191, a];
   };
 
   for (let y = 0; y < size; y++) {
