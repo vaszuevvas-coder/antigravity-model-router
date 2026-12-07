@@ -10,6 +10,7 @@ import {
   collectRoiTimeline,
   collectTelemetry,
   mergeRamSavingsIntoTelemetry,
+  repairZeroRamSlotsFromTranscripts,
 } from '../sidecars/panel/lib/panel-telemetry-collectors.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -291,3 +292,222 @@ test('AUD-467: collectRoiTimeline preserves calendar days across DST transitions
   );
   assert.equal(kolkata.lastBucketRam, 2400, '12:15 local savings must land in the 12:00–15:00 bucket');
 });
+
+test('RAM telemetry ledger stays monotonic across chat removal and RAM daemon restarts', () => {
+  const tmpRoot = makeTempDir('amr-ram-ledger-');
+  const brainDir = path.join(tmpRoot, 'brain');
+  const ledgerCacheDir = path.join(tmpRoot, 'cache');
+
+  const chatALogs = path.join(brainDir, 'chat-a', '.system_generated', 'logs');
+  const chatBLogs = path.join(brainDir, 'chat-b', '.system_generated', 'logs');
+  fs.mkdirSync(chatALogs, { recursive: true });
+  fs.mkdirSync(chatBLogs, { recursive: true });
+
+  const chatATp = path.join(chatALogs, 'transcript.jsonl');
+  const chatBTp = path.join(chatBLogs, 'transcript.jsonl');
+  fs.writeFileSync(
+    chatATp,
+    [
+      JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 400, output_tokens: 100 }),
+      JSON.stringify({
+        tool_calls: [
+          { name: 'mcp_antigravity-model-router_ram-memory_ram_slice', args: {} },
+          { name: 'mcp_antigravity-model-router_ram-memory_ram_search', args: {} },
+        ],
+      }),
+    ].join('\n') + '\n',
+    'utf8'
+  );
+  fs.writeFileSync(
+    chatBTp,
+    [
+      JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 500, output_tokens: 100 }),
+      JSON.stringify({
+        tool_calls: [
+          { name: 'mcp_antigravity-model-router_ram-memory_ram_context_pack', args: {} },
+        ],
+      }),
+    ].join('\n') + '\n',
+    'utf8'
+  );
+
+  // Initial scan captures both chats: 900 + 650 + 1400 = 2950 tokens
+  const tel1 = collectTelemetry(120000, {
+    skipGlobalGpuTelemetry: true,
+    brainDirs: [brainDir],
+    ramTelemetryCacheDir: ledgerCacheDir,
+  });
+  assert.equal(tel1.ramSavedTokens, 2950);
+  assert.equal(tel1.layerOps.ram.total, 3);
+
+  // Removing old chat-a must NOT decrease cumulative RAM savings
+  fs.rmSync(path.join(brainDir, 'chat-a'), { recursive: true, force: true });
+  const tel2 = collectTelemetry(120000, {
+    skipGlobalGpuTelemetry: true,
+    brainDirs: [brainDir],
+    ramTelemetryCacheDir: ledgerCacheDir,
+  });
+  assert.equal(tel2.ramSavedTokens, 2950, 'Evicted/deleted chat RAM savings must remain preserved in ram-telemetry.json');
+  assert.equal(tel2.layerOps.ram.total, 3);
+
+  // Daemon SOTA savings must accumulate monotonically across PID restart & temporary offline null
+  const m1 = mergeRamSavingsIntoTelemetry(
+    tel2,
+    { pid: 1001, sotaNonSliceSavedTokens: 4000 },
+    { persistSotaLedger: true, ramTelemetryCacheDir: ledgerCacheDir, nowMs: 1_700_000_000_000 }
+  );
+  assert.equal(m1.ramSavedTokens, 2950 + 4000);
+
+  // Temporary offline daemon (null / 0) must not drop SOTA savings
+  const mOffline = mergeRamSavingsIntoTelemetry(
+    tel2,
+    null,
+    { persistSotaLedger: true, ramTelemetryCacheDir: ledgerCacheDir, nowMs: 1_700_000_040_000 }
+  );
+  assert.equal(mOffline.ramSavedTokens, 2950 + 4000, 'Offline RAM daemon must keep lifetime SOTA savings');
+
+  // Daemon restarts on new PID 2002 and earns +1500 new SOTA tokens -> lifetime = 5500
+  const mRestart = mergeRamSavingsIntoTelemetry(
+    tel2,
+    { pid: 2002, sotaNonSliceSavedTokens: 1500 },
+    { persistSotaLedger: true, ramTelemetryCacheDir: ledgerCacheDir, nowMs: 1_700_000_080_000 }
+  );
+  assert.equal(mRestart.ramSavedTokens, 2950 + 5500, 'New daemon PID must add on top of prior lifetime SOTA savings');
+});
+
+test('collectRoiTimeline heals sustained moderate baseline drops (<1.5x) without fake spikes and repairs zero-RAM gaps', () => {
+  const tmpRoot = makeTempDir('amr-roi-dip-heal-');
+  const cacheDir = path.join(tmpRoot, 'cache');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const nowMs = Date.UTC(2026, 11, 7, 9, 0, 0);
+
+  // Simulate stuck timeline: lastTotals.ram = 28.6M while curRam dropped to 20.16M (1.42x < 1.5x)
+  fs.writeFileSync(
+    path.join(cacheDir, 'roi-timeline.json'),
+    JSON.stringify({
+      schemaVersion: 3,
+      lastTotals: { ram: 28_615_300, cpu: 42_968_040, gpu: 1_797_430 },
+      slots: [
+        { hourKey: '2026-12-07T08', ts: nowMs - 3600_000, ram: 0, cpu: 300_000, gpu: 20_000 },
+      ],
+    }),
+    'utf8'
+  );
+
+  // Poll 1: dip starts -> 0 delta (grace window protects against transient dips)
+  const p1 = collectRoiTimeline({
+    cacheDir,
+    nowMs,
+    seedFromTranscripts: false,
+    currentTelemetry: { savingsBreakdown: { ram: 20_160_000, cpu: 42_968_040, gpu: 1_797_430 } },
+  });
+  const dayRam1 = p1.scales.day.reduce((s, b) => s + b.ram, 0);
+  assert.equal(dayRam1, 0, 'First dip poll must not emit a fake spike');
+
+  // Poll 2 (+2 min, still inside 5-min grace): remains 0
+  const p2 = collectRoiTimeline({
+    cacheDir,
+    nowMs: nowMs + 2 * 60_000,
+    seedFromTranscripts: false,
+    currentTelemetry: { savingsBreakdown: { ram: 20_165_000, cpu: 42_968_040, gpu: 1_797_430 } },
+  });
+  assert.equal(p2.scales.day.reduce((s, b) => s + b.ram, 0), 0);
+
+  // Poll 3 (+6 min, sustained dip confirmed): heals baseline to 20_160_000 and records ONLY genuine +25_000 growth
+  const p3 = collectRoiTimeline({
+    cacheDir,
+    nowMs: nowMs + 6 * 60_000,
+    seedFromTranscripts: false,
+    currentTelemetry: { savingsBreakdown: { ram: 20_185_000, cpu: 42_968_040, gpu: 1_797_430 } },
+  });
+  assert.equal(p3.scales.day.reduce((s, b) => s + b.ram, 0), 25_000, 'Sustained dip must heal and record only genuine delta');
+  const savedAfterHeal = JSON.parse(fs.readFileSync(path.join(cacheDir, 'roi-timeline.json'), 'utf8'));
+  assert.equal(savedAfterHeal.lastTotals.ram, 20_185_000, 'Healed baseline must be persisted to disk (not overwritten by stale high-water mark)');
+
+  // Poll 4 (+8 min): subsequent RAM growth flows normally into hourly buckets
+  const p4 = collectRoiTimeline({
+    cacheDir,
+    nowMs: nowMs + 8 * 60_000,
+    seedFromTranscripts: false,
+    currentTelemetry: { savingsBreakdown: { ram: 20_215_000, cpu: 42_968_040, gpu: 1_797_430 } },
+  });
+  assert.equal(p4.scales.day.reduce((s, b) => s + b.ram, 0), 55_000);
+
+  // Scenario B: repairZeroRamSlotsFromTranscripts restores missing zero-RAM slots without altering CPU/GPU or non-zero RAM
+  const repairCache = path.join(tmpRoot, 'repair-cache');
+  const repairBrain = path.join(tmpRoot, 'repair-brain');
+  fs.mkdirSync(repairCache, { recursive: true });
+  const recentChatLogs = path.join(repairBrain, 'recent-chat', '.system_generated', 'logs');
+  fs.mkdirSync(recentChatLogs, { recursive: true });
+  const recentTp = path.join(recentChatLogs, 'transcript.jsonl');
+  fs.writeFileSync(
+    recentTp,
+    [
+      JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 500, output_tokens: 100 }),
+      JSON.stringify({
+        tool_calls: [
+          { name: 'mcp_antigravity-model-router_ram-memory_ram_slice', args: {} },
+          { name: 'mcp_antigravity-model-router_ram-memory_ram_slice', args: {} },
+          { name: 'mcp_antigravity-model-router_ram-memory_ram_search', args: {} },
+        ],
+      }),
+    ].join('\n') + '\n',
+    'utf8'
+  );
+  const slotTs = nowMs - 2 * 3600_000;
+  const slotDate = new Date(slotTs);
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const slotHourKey = `${slotDate.getFullYear()}-${pad2(slotDate.getMonth() + 1)}-${pad2(slotDate.getDate())}T${pad2(slotDate.getHours())}`;
+  fs.utimesSync(recentTp, Math.floor(slotTs / 1000), Math.floor(slotTs / 1000));
+
+  fs.writeFileSync(
+    path.join(repairCache, 'roi-timeline.json'),
+    JSON.stringify({
+      schemaVersion: 3,
+      lastTotals: { ram: 28_615_300, cpu: 100_000, gpu: 50_000 },
+      slots: [
+        { hourKey: '2026-12-01T09', ts: nowMs - 6 * 86400_000, ram: 86_750, cpu: 80_000, gpu: 0 },
+        { hourKey: slotHourKey, ts: slotTs, ram: 0, cpu: 15_000, gpu: 5_000 },
+      ],
+    }),
+    'utf8'
+  );
+
+  const rep = repairZeroRamSlotsFromTranscripts({
+    cacheDir: repairCache,
+    brainDirs: [repairBrain],
+    nowMs,
+    currentRamTotal: 20_160_000,
+  });
+  assert.equal(rep.ok, true);
+  assert.equal(rep.repairedSlots, 1);
+  assert.equal(rep.addedRamTokens, 2450); // 2*900 + 650
+  assert.equal(rep.nextLastRam, 20_160_000);
+
+  const repairedDoc = JSON.parse(fs.readFileSync(path.join(repairCache, 'roi-timeline.json'), 'utf8'));
+  const targetSlot = repairedDoc.slots.find((s) => s.hourKey === slotHourKey);
+  assert.equal(targetSlot.ram, 2450);
+  assert.equal(targetSlot.cpu, 15_000, 'CPU slot must stay untouched');
+  assert.equal(targetSlot.gpu, 5_000, 'GPU slot must stay untouched');
+  const oldSlot = repairedDoc.slots.find((s) => s.hourKey === '2026-12-01T09');
+  assert.equal(oldSlot.ram, 86_750, 'Already non-zero RAM slot must stay untouched');
+
+  // Scenario C: one-time overflow ledger bootstrap jump must advance lastTotals.ram without spiking current hour
+  const bootRes = collectRoiTimeline({
+    cacheDir: repairCache,
+    nowMs: nowMs + 120_000,
+    seedFromTranscripts: false,
+    currentTelemetry: {
+      ramBootstrapDeltaTokens: 15_000_000,
+      savingsBreakdown: { ram: 35_160_000, cpu: 100_000, gpu: 50_000 },
+    },
+  });
+  assert.equal(
+    bootRes.scales.day.reduce((s, b) => s + b.ram, 0),
+    2450,
+    'Historical overflow bootstrap tokens must NOT spike into today 24h bucket'
+  );
+  const afterBootDoc = JSON.parse(fs.readFileSync(path.join(repairCache, 'roi-timeline.json'), 'utf8'));
+  assert.equal(afterBootDoc.lastTotals.ram, 35_160_000, 'lastTotals.ram must absorb bootstrap jump cleanly');
+});
+

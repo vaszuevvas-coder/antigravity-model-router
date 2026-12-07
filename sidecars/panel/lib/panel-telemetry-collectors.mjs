@@ -668,11 +668,217 @@ const BRAIN_SCAN_TTL_MS = 2_500;
 
 let brainScanCache = { ts: 0, key: '', value: null };
 
-function parseSingleChatDelta(filePath, st) {
+const RAM_TELEMETRY_SCHEMA_VERSION = 1;
+const RAM_LEDGER_PERSIST_INTERVAL_MS = 30_000;
+const ramLedgerStateByFile = new Map();
+
+function defaultRamTelemetryDoc() {
+  return {
+    schemaVersion: RAM_TELEMETRY_SCHEMA_VERSION,
+    updatedAt: '',
+    chats: Object.create(null),
+    sotaLifetimeTokens: 0,
+    lastDaemonPid: 0,
+    lastDaemonSotaTokens: 0,
+  };
+}
+
+function normalizeRamLedgerDoc(raw) {
+  const doc = defaultRamTelemetryDoc();
+  if (!raw || typeof raw !== 'object') return doc;
+  if (typeof raw.updatedAt === 'string') doc.updatedAt = raw.updatedAt;
+  doc.sotaLifetimeTokens = Math.round(toFiniteNonNeg(raw.sotaLifetimeTokens, 0));
+  doc.lastDaemonPid = Math.round(toFiniteNonNeg(raw.lastDaemonPid, 0));
+  doc.lastDaemonSotaTokens = Math.round(toFiniteNonNeg(raw.lastDaemonSotaTokens, 0));
+  if (raw.chats && typeof raw.chats === 'object' && !Array.isArray(raw.chats)) {
+    for (const [cid, entry] of Object.entries(raw.chats)) {
+      if (!cid || cid === '__proto__' || cid === 'constructor' || cid === 'prototype') continue;
+      if (entry === 0) {
+        doc.chats[cid] = 0;
+      } else if (Array.isArray(entry) && entry.length >= 3) {
+        const s = Math.round(toFiniteNonNeg(entry[0], 0));
+        const q = Math.round(toFiniteNonNeg(entry[1], 0));
+        const p = Math.round(toFiniteNonNeg(entry[2], 0));
+        doc.chats[cid] = (s + q + p) > 0 ? [s, q, p] : 0;
+      }
+    }
+  }
+  return doc;
+}
+
+function loadRamLedgerState(ledgerFile) {
+  const cached = ramLedgerStateByFile.get(ledgerFile);
+  if (cached) return cached;
+  const raw = safeReadJsonSync(ledgerFile, defaultRamTelemetryDoc, { selfHeal: true });
+  const state = {
+    doc: normalizeRamLedgerDoc(raw),
+    dirty: false,
+    lastPersistTs: existsSync(ledgerFile) ? Date.now() : 0,
+  };
+  if (ramLedgerStateByFile.size >= 16) {
+    const oldest = ramLedgerStateByFile.keys().next().value;
+    if (oldest) ramLedgerStateByFile.delete(oldest);
+  }
+  ramLedgerStateByFile.set(ledgerFile, state);
+  return state;
+}
+
+function persistRamLedgerState(ledgerFile, state, nowMs, { force = false } = {}) {
+  if (!state || !state.dirty) return;
+  if (!force && existsSync(ledgerFile) && Math.abs(nowMs - state.lastPersistTs) < RAM_LEDGER_PERSIST_INTERVAL_MS) {
+    return;
+  }
+  try {
+    const dir = dirname(ledgerFile);
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    updateJsonAtomicSync(
+      ledgerFile,
+      defaultRamTelemetryDoc,
+      (diskRaw) => {
+        const merged = normalizeRamLedgerDoc(diskRaw);
+        for (const [cid, val] of Object.entries(state.doc.chats)) {
+          const prev = merged.chats[cid];
+          if (val === 0) {
+            if (prev === undefined) merged.chats[cid] = 0;
+            continue;
+          }
+          if (Array.isArray(val)) {
+            const pArr = Array.isArray(prev) ? prev : [0, 0, 0];
+            merged.chats[cid] = [
+              Math.max(pArr[0], val[0]),
+              Math.max(pArr[1], val[1]),
+              Math.max(pArr[2], val[2]),
+            ];
+          }
+        }
+        merged.sotaLifetimeTokens = Math.max(merged.sotaLifetimeTokens, state.doc.sotaLifetimeTokens);
+        if (state.doc.lastDaemonPid > 0) {
+          merged.lastDaemonPid = state.doc.lastDaemonPid;
+          merged.lastDaemonSotaTokens = state.doc.lastDaemonSotaTokens;
+        } else {
+          merged.lastDaemonSotaTokens = Math.max(merged.lastDaemonSotaTokens, state.doc.lastDaemonSotaTokens);
+        }
+        merged.updatedAt = new Date(nowMs).toISOString();
+        return {
+          schemaVersion: RAM_TELEMETRY_SCHEMA_VERSION,
+          updatedAt: merged.updatedAt,
+          chats: { ...merged.chats },
+          sotaLifetimeTokens: merged.sotaLifetimeTokens,
+          lastDaemonPid: merged.lastDaemonPid,
+          lastDaemonSotaTokens: merged.lastDaemonSotaTokens,
+        };
+      }
+    );
+    state.dirty = false;
+    state.lastPersistTs = nowMs;
+  } catch {}
+}
+
+function syncRamTranscriptLedger(ledgerFile, trackedRows = [], overflowFiles = [], nowMs = Date.now()) {
+  const state = loadRamLedgerState(ledgerFile);
+  const { doc } = state;
+
+  for (const row of trackedRows) {
+    const cid = row?.cid;
+    const rc = row?.rc;
+    if (!cid || cid === '__proto__' || cid === 'constructor' || cid === 'prototype' || !rc) continue;
+    const s = Math.round(toFiniteNonNeg(rc.slices, 0));
+    const q = Math.round(toFiniteNonNeg(rc.searches, 0));
+    const p = Math.round(toFiniteNonNeg(rc.contextPacks, 0));
+    if (s + q + p <= 0) continue;
+    const prev = doc.chats[cid];
+    const pArr = Array.isArray(prev) ? prev : [0, 0, 0];
+    const ns = Math.max(pArr[0], s);
+    const nq = Math.max(pArr[1], q);
+    const np = Math.max(pArr[2], p);
+    if (!Array.isArray(prev) || ns !== pArr[0] || nq !== pArr[1] || np !== pArr[2]) {
+      doc.chats[cid] = [ns, nq, np];
+      state.dirty = true;
+    }
+  }
+
+  let bootstrapped = 0;
+  let bootstrappedTokens = 0;
+  for (const item of overflowFiles) {
+    const cid = item?.cid;
+    if (!cid || cid === '__proto__' || cid === 'constructor' || cid === 'prototype') continue;
+    if (Object.hasOwn(doc.chats, cid)) continue;
+    try {
+      const chatAccum = parseSingleChatDelta(item.path, item.st, { cache: false });
+      const rc = chatAccum?.ramCalls || { slices: 0, searches: 0, contextPacks: 0, total: 0 };
+      const s = Math.round(toFiniteNonNeg(rc.slices, 0));
+      const q = Math.round(toFiniteNonNeg(rc.searches, 0));
+      const p = Math.round(toFiniteNonNeg(rc.contextPacks, 0));
+      doc.chats[cid] = (s + q + p) > 0 ? [s, q, p] : 0;
+      state.dirty = true;
+      bootstrapped += 1;
+      bootstrappedTokens += s * 900 + q * 650 + p * 1400;
+    } catch {}
+  }
+
+  let slices = 0;
+  let searches = 0;
+  let contextPacks = 0;
+  for (const val of Object.values(doc.chats)) {
+    if (!Array.isArray(val)) continue;
+    slices += val[0] || 0;
+    searches += val[1] || 0;
+    contextPacks += val[2] || 0;
+  }
+
+  persistRamLedgerState(ledgerFile, state, nowMs, { force: bootstrapped > 0 });
+  return {
+    slices,
+    searches,
+    contextPacks,
+    total: slices + searches + contextPacks,
+    bootstrappedTokens,
+  };
+}
+
+function syncRamDaemonSotaLedger(ledgerFile, ramStats, nowMs = Date.now()) {
+  const state = loadRamLedgerState(ledgerFile);
+  const { doc } = state;
+  const liveSota = Math.round(extractExtraRamSotaTokens(ramStats));
+  const pid = Math.round(toFiniteNonNeg(ramStats?.pid, 0));
+
+  if (liveSota > 0) {
+    if (pid > 0 && doc.lastDaemonPid > 0 && pid !== doc.lastDaemonPid) {
+      // RAM daemon restarted on a new PID: accumulate new process SOTA savings on top of prior lifetime
+      doc.sotaLifetimeTokens += liveSota;
+      doc.lastDaemonPid = pid;
+      doc.lastDaemonSotaTokens = liveSota;
+      state.dirty = true;
+    } else if (liveSota > doc.lastDaemonSotaTokens) {
+      doc.sotaLifetimeTokens += (liveSota - doc.lastDaemonSotaTokens);
+      doc.lastDaemonSotaTokens = liveSota;
+      if (pid > 0) doc.lastDaemonPid = pid;
+      state.dirty = true;
+    } else if (liveSota < doc.lastDaemonSotaTokens) {
+      // Counter reset in place without PID change
+      doc.sotaLifetimeTokens += liveSota;
+      doc.lastDaemonSotaTokens = liveSota;
+      if (pid > 0) doc.lastDaemonPid = pid;
+      state.dirty = true;
+    } else if (doc.sotaLifetimeTokens < liveSota) {
+      doc.sotaLifetimeTokens = liveSota;
+      if (pid > 0) doc.lastDaemonPid = pid;
+      state.dirty = true;
+    }
+  }
+
+  persistRamLedgerState(ledgerFile, state, nowMs);
+  return Math.max(liveSota, doc.sotaLifetimeTokens);
+}
+
+function parseSingleChatDelta(filePath, st, options = {}) {
+  const useCache = options?.cache !== false;
   const prev = perChatTelemetryCache.get(filePath);
   if (prev && prev.mtimeMs === st.mtimeMs && prev.size === st.size) {
-    perChatTelemetryCache.delete(filePath);
-    perChatTelemetryCache.set(filePath, prev);
+    if (useCache) {
+      perChatTelemetryCache.delete(filePath);
+      perChatTelemetryCache.set(filePath, prev);
+    }
     return prev.accum;
   }
 
@@ -818,18 +1024,20 @@ function parseSingleChatDelta(filePath, st) {
     }
   }
 
-  if (perChatTelemetryCache.has(filePath)) {
-    perChatTelemetryCache.delete(filePath);
-  } else if (perChatTelemetryCache.size >= MAX_TRACKED_CHATS) {
-    const oldestKey = perChatTelemetryCache.keys().next().value;
-    if (oldestKey) perChatTelemetryCache.delete(oldestKey);
+  if (useCache) {
+    if (perChatTelemetryCache.has(filePath)) {
+      perChatTelemetryCache.delete(filePath);
+    } else if (perChatTelemetryCache.size >= MAX_TRACKED_CHATS) {
+      const oldestKey = perChatTelemetryCache.keys().next().value;
+      if (oldestKey) perChatTelemetryCache.delete(oldestKey);
+    }
+    perChatTelemetryCache.set(filePath, {
+      mtimeMs: st.mtimeMs,
+      size: st.size,
+      byteOffset: committedOffset,
+      accum,
+    });
   }
-  perChatTelemetryCache.set(filePath, {
-    mtimeMs: st.mtimeMs,
-    size: st.size,
-    byteOffset: committedOffset,
-    accum,
-  });
 
   return accum;
 }
@@ -1105,8 +1313,10 @@ function collectTelemetryUncached(configuredThreshold = 120000, options = {}) {
 
     mainFiles.sort((a, b) => b.st.mtimeMs - a.st.mtimeMs);
     const tracked = mainFiles.slice(0, MAX_TRACKED_CHATS);
+    const overflowFiles = mainFiles.slice(MAX_TRACKED_CHATS);
     stats.totalChats = mainFiles.length;
 
+    const trackedRamRows = [];
     let matchedActiveChatSet = false;
     let freshestSwarm = null;
     for (let idx = 0; idx < tracked.length; idx++) {
@@ -1133,6 +1343,9 @@ function collectTelemetryUncached(configuredThreshold = 120000, options = {}) {
       const parts = String(item.path).split(/[\\/]/);
       const logsIdx = parts.lastIndexOf('.system_generated');
       const activeCid = logsIdx > 0 ? parts[logsIdx - 1] : null;
+      if (activeCid && rc.total > 0) {
+        trackedRamRows.push({ cid: activeCid, rc });
+      }
       const tpWs = activeCid ? (convoWsMap.get(activeCid) || '') : '';
       const parsedWs = chatAccum.workspaceRoot ? normalizeWorkspaceUriKey(chatAccum.workspaceRoot) : '';
       const matchesTargetWs = !normTargetWs
@@ -1196,6 +1409,38 @@ function collectTelemetryUncached(configuredThreshold = 120000, options = {}) {
 
     if (freshestSwarm) {
       stats.swarm = freshestSwarm;
+    }
+
+    // Keep RAM transcript totals monotonic across MAX_TRACKED_CHATS eviction and chat cleanup
+    const explicitRamCacheDir = typeof options?.ramTelemetryCacheDir === 'string' && options.ramTelemetryCacheDir.trim()
+      ? resolve(options.ramTelemetryCacheDir.trim())
+      : '';
+    const isCustomBrainDirs = Array.isArray(options?.brainDirs);
+    const useRamLedger = Boolean(
+      explicitRamCacheDir ||
+      (!isCustomBrainDirs && !options?.skipGlobalGpuTelemetry && !options?.skipGlobalRamTelemetry)
+    );
+    if (useRamLedger) {
+      try {
+        const ledgerFile = join(explicitRamCacheDir || getPanelCacheDir(), 'ram-telemetry.json');
+        const overflowRows = overflowFiles.map((item) => {
+          const parts = String(item.path).split(/[\\/]/);
+          const logsIdx = parts.lastIndexOf('.system_generated');
+          const cid = logsIdx > 0 ? parts[logsIdx - 1] : '';
+          return { path: item.path, st: item.st, cid };
+        });
+        const ledgerTotals = syncRamTranscriptLedger(ledgerFile, trackedRamRows, overflowRows, Date.now());
+        stats.ramCalls.slices = Math.max(stats.ramCalls.slices, ledgerTotals.slices);
+        stats.ramCalls.searches = Math.max(stats.ramCalls.searches, ledgerTotals.searches);
+        stats.ramCalls.contextPacks = Math.max(stats.ramCalls.contextPacks, ledgerTotals.contextPacks);
+        stats.ramCalls.total = Math.max(
+          stats.ramCalls.total,
+          stats.ramCalls.slices + stats.ramCalls.searches + stats.ramCalls.contextPacks
+        );
+        if (ledgerTotals.bootstrappedTokens > 0) {
+          stats.ramBootstrapDeltaTokens = ledgerTotals.bootstrappedTokens;
+        }
+      } catch {}
     }
 
     const totalPrompt = stats.inputTokens + stats.cacheReadTokens;
@@ -2281,17 +2526,29 @@ function extractExtraRamSotaTokens(ramStats) {
   );
 }
 
-export function mergeRamSavingsIntoTelemetry(stats, ramStats) {
-  if (!stats || typeof stats !== 'object' || !ramStats || typeof ramStats !== 'object') return stats;
-  const extra = extractExtraRamSotaTokens(ramStats);
+export function mergeRamSavingsIntoTelemetry(stats, ramStats, options = {}) {
+  if (!stats || typeof stats !== 'object') return stats;
+  const safeRamStats = ramStats && typeof ramStats === 'object' ? ramStats : null;
+  const persistSota = Boolean(options?.persistSotaLedger || options?.ramTelemetryCacheDir);
+  if (!safeRamStats && !persistSota) return stats;
+  let extra = safeRamStats ? extractExtraRamSotaTokens(safeRamStats) : 0;
+  if (persistSota) {
+    try {
+      const explicitDir = typeof options?.ramTelemetryCacheDir === 'string' && options.ramTelemetryCacheDir.trim()
+        ? resolve(options.ramTelemetryCacheDir.trim())
+        : '';
+      const ledgerFile = join(explicitDir || getPanelCacheDir(), 'ram-telemetry.json');
+      extra = syncRamDaemonSotaLedger(ledgerFile, safeRamStats || {}, Number.isFinite(options?.nowMs) ? options.nowMs : Date.now());
+    } catch {}
+  }
   const curRamOps =
     stats.layerOps && typeof stats.layerOps === 'object' && stats.layerOps.ram && typeof stats.layerOps.ram === 'object'
       ? stats.layerOps.ram
       : null;
   const curSlices = curRamOps ? toFiniteNonNeg(curRamOps.slices, 0) : 0;
   const curSearches = curRamOps ? toFiniteNonNeg(curRamOps.searches, 0) : 0;
-  const liveSlices = toFiniteNonNeg(ramStats.slices, 0);
-  const liveSearches = toFiniteNonNeg(ramStats.searches, 0);
+  const liveSlices = safeRamStats ? toFiniteNonNeg(safeRamStats.slices, 0) : 0;
+  const liveSearches = safeRamStats ? toFiniteNonNeg(safeRamStats.searches, 0) : 0;
   const hasLiveOpsDelta = Boolean(curRamOps && (liveSlices > curSlices || liveSearches > curSearches));
   if (extra <= 0 && !hasLiveOpsDelta) return stats;
   const nextRamOps = curRamOps
@@ -2597,6 +2854,215 @@ function healTimelineBaseline(rawPrev, curVal) {
 }
 
 const ROI_TIMELINE_SCHEMA_VERSION = 3;
+const ROI_SUSTAINED_DIP_HEAL_MS = 5 * 60_000;
+
+function sanitizeDipEntry(raw, nowMs) {
+  if (!raw || typeof raw !== 'object') return null;
+  const val = Math.round(toFiniteNonNeg(raw.val, 0));
+  const sinceTs = Number(raw.sinceTs || 0);
+  if (val <= 0 || !Number.isFinite(sinceTs) || sinceTs <= 0 || sinceTs > nowMs) return null;
+  return { val, sinceTs };
+}
+
+function resolveTimelineLayerDelta(rawPrev, curVal, prevDip, nowMs) {
+  if (curVal <= 0) {
+    return { prev: rawPrev, delta: 0, nextTotal: rawPrev, nextDip: prevDip || null, healed: false };
+  }
+  if (rawPrev > curVal * 1.5 + 100_000) {
+    return { prev: curVal, delta: 0, nextTotal: curVal, nextDip: null, healed: true };
+  }
+  if (curVal >= rawPrev) {
+    return { prev: rawPrev, delta: curVal - rawPrev, nextTotal: curVal, nextDip: null, healed: false };
+  }
+  // Moderate dip (0 < curVal < rawPrev): ignore transient dips (< 5 min), heal sustained lower baselines
+  if (!prevDip) {
+    return {
+      prev: rawPrev,
+      delta: 0,
+      nextTotal: rawPrev,
+      nextDip: { val: curVal, sinceTs: nowMs },
+      healed: false,
+    };
+  }
+  if (nowMs - prevDip.sinceTs >= ROI_SUSTAINED_DIP_HEAL_MS) {
+    const anchor = Math.min(prevDip.val, curVal);
+    const delta = curVal > prevDip.val ? (curVal - prevDip.val) : 0;
+    return {
+      prev: anchor,
+      delta,
+      nextTotal: curVal,
+      nextDip: null,
+      healed: true,
+    };
+  }
+  return {
+    prev: rawPrev,
+    delta: 0,
+    nextTotal: rawPrev,
+    nextDip: { val: Math.min(prevDip.val, curVal), sinceTs: prevDip.sinceTs },
+    healed: false,
+  };
+}
+
+function resolveRoiBrainDirs(safeOpts = {}) {
+  const geminiRoot = join(homedir(), '.gemini');
+  const isolateHostBrains = process.env.TUNNEL_TEST_ISOLATE_INSTALLED === '1';
+  return Array.isArray(safeOpts.brainDirs)
+    ? safeOpts.brainDirs.filter((p) => existsSync(p))
+    : (isolateHostBrains
+        ? []
+        : ['antigravity', 'antigravity-ide', 'antigravity-cli']
+            .map((dir) => join(geminiRoot, dir, 'brain'))
+            .filter((p) => existsSync(p)));
+}
+
+function collectTranscriptRamByHour(brainDirs, nowMs, maxAgeMs) {
+  const byHour = new Map();
+  for (const bDir of brainDirs) {
+    let ents = [];
+    try { ents = readdirSync(bDir, { withFileTypes: true }); } catch { continue; }
+    for (const d of ents) {
+      if (!d.isDirectory()) continue;
+      const tp = join(bDir, d.name, '.system_generated', 'logs', 'transcript.jsonl');
+      if (!existsSync(tp) || isSubagentTranscriptFile(tp)) continue;
+      try {
+        const st = statSync(tp);
+        if (!st.isFile() || st.size <= 0 || nowMs - st.mtimeMs > maxAgeMs) continue;
+        const chatAccum = parseSingleChatDelta(tp, st, { cache: false });
+        const rc = chatAccum.ramCalls || { slices: 0, searches: 0, contextPacks: 0, total: 0 };
+        if ((rc.total || 0) <= 0) continue;
+        const rawChatRam = (rc.slices || 0) * 900 + (rc.searches || 0) * 650 + (rc.contextPacks || 0) * 1400;
+        if (rawChatRam <= 0) continue;
+        const hk = formatHourBucketKey(st.mtimeMs);
+        const cur = byHour.get(hk) || { hourKey: hk, ts: st.mtimeMs, ram: 0 };
+        cur.ts = Math.max(cur.ts, st.mtimeMs);
+        cur.ram += rawChatRam;
+        byHour.set(hk, cur);
+      } catch {}
+    }
+  }
+  return byHour;
+}
+
+function hasFrozenZeroRamGap(slotMap) {
+  const ordered = Array.from(slotMap.values()).sort((a, b) => a.ts - b.ts);
+  let sawNonZeroRam = false;
+  let zeroRamActiveSlotsAfter = 0;
+  for (const s of ordered) {
+    if (s.ram > 0) {
+      sawNonZeroRam = true;
+      zeroRamActiveSlotsAfter = 0;
+    } else if (sawNonZeroRam && (s.cpu > 0 || s.gpu > 0)) {
+      zeroRamActiveSlotsAfter += 1;
+    }
+  }
+  return sawNonZeroRam && zeroRamActiveSlotsAfter >= 3;
+}
+
+/**
+ * Repairs hourly slots in roi-timeline.json where RAM was frozen at 0 due to a stuck baseline,
+ * backfilling strictly from real extension RAM calls in brain/ transcripts without altering CPU/GPU.
+ * @param {object} [options={}]
+ */
+export function repairZeroRamSlotsFromTranscripts(options = {}) {
+  const safeOpts = options && typeof options === 'object' ? options : {};
+  const rawNow = (typeof safeOpts.nowMs === 'number' || (typeof safeOpts.nowMs === 'string' && safeOpts.nowMs.trim() !== ''))
+    ? Number(safeOpts.nowMs)
+    : NaN;
+  const nowMs = Number.isFinite(rawNow) && rawNow > 0 && rawNow <= MAX_SAFE_DATE_MS ? rawNow : Date.now();
+  const cacheDir = typeof safeOpts.cacheDir === 'string' && safeOpts.cacheDir.trim()
+    ? resolve(safeOpts.cacheDir.trim())
+    : resolveTunnelCacheDir(join(__dirname, '..', '..', '..'));
+  const timelineFile = join(cacheDir, 'roi-timeline.json');
+  if (!existsSync(timelineFile)) {
+    return { ok: false, reason: 'missing_timeline', repairedSlots: 0, addedRamTokens: 0 };
+  }
+
+  const maxAgeMs = 31 * 24 * 60 * 60 * 1000;
+  const brainDirs = resolveRoiBrainDirs(safeOpts);
+  const byHour = collectTranscriptRamByHour(brainDirs, nowMs, maxAgeMs);
+  const curRamOpt = Math.round(toFiniteNonNeg(safeOpts.currentRamTotal, 0));
+
+  let repairedSlots = 0;
+  let addedRamTokens = 0;
+  let previousLastRam = 0;
+  let nextLastRam = 0;
+
+  updateJsonAtomicSync(
+    timelineFile,
+    () => ({
+      schemaVersion: ROI_TIMELINE_SCHEMA_VERSION,
+      lastTotals: { ram: 0, cpu: 0, gpu: 0 },
+      slots: [],
+    }),
+    (diskDoc) => {
+      if (!diskDoc || diskDoc.schemaVersion !== ROI_TIMELINE_SCHEMA_VERSION) return diskDoc;
+      const mergedMap = new Map();
+      const diskSlots = Array.isArray(diskDoc.slots) ? diskDoc.slots : [];
+      let lastNonZeroRamTs = 0;
+      for (const ds of diskSlots) {
+        if (!ds || typeof ds !== 'object' || !ds.hourKey) continue;
+        const dts = Number(ds.ts || 0);
+        if (!Number.isFinite(dts) || nowMs - dts > maxAgeMs) continue;
+        const ramVal = Math.round(toFiniteNonNeg(ds.ram, 0));
+        if (ramVal > 0 && dts > lastNonZeroRamTs) lastNonZeroRamTs = dts;
+        mergedMap.set(String(ds.hourKey), {
+          hourKey: String(ds.hourKey),
+          ts: dts,
+          ram: ramVal,
+          cpu: Math.round(toFiniteNonNeg(ds.cpu, 0)),
+          gpu: Math.round(toFiniteNonNeg(ds.gpu, 0)),
+        });
+      }
+
+      for (const [hk, tr] of byHour.entries()) {
+        if (tr.ram <= 0) continue;
+        const existing = mergedMap.get(hk);
+        if (existing) {
+          if (existing.ram === 0) {
+            existing.ram = tr.ram;
+            existing.ts = Math.max(existing.ts, tr.ts);
+            repairedSlots += 1;
+            addedRamTokens += tr.ram;
+          }
+        } else if (lastNonZeroRamTs === 0 || tr.ts > lastNonZeroRamTs) {
+          mergedMap.set(hk, {
+            hourKey: hk,
+            ts: tr.ts,
+            ram: tr.ram,
+            cpu: 0,
+            gpu: 0,
+          });
+          repairedSlots += 1;
+          addedRamTokens += tr.ram;
+        }
+      }
+
+      const diskTotals = diskDoc.lastTotals && typeof diskDoc.lastTotals === 'object' ? diskDoc.lastTotals : {};
+      previousLastRam = Math.round(toFiniteNonNeg(diskTotals.ram, 0));
+      nextLastRam = curRamOpt > 0 ? curRamOpt : previousLastRam;
+      const nextDip = diskDoc.pendingDip && typeof diskDoc.pendingDip === 'object' ? { ...diskDoc.pendingDip } : {};
+      delete nextDip.ram;
+
+      return {
+        ...diskDoc,
+        schemaVersion: ROI_TIMELINE_SCHEMA_VERSION,
+        updatedAt: new Date(nowMs).toISOString(),
+        ramBackfillRepairedAt: new Date(nowMs).toISOString(),
+        lastTotals: {
+          ram: nextLastRam,
+          cpu: Math.round(toFiniteNonNeg(diskTotals.cpu, 0)),
+          gpu: Math.round(toFiniteNonNeg(diskTotals.gpu, 0)),
+        },
+        ...(Object.keys(nextDip).length > 0 ? { pendingDip: nextDip } : {}),
+        slots: Array.from(mergedMap.values()).sort((a, b) => a.ts - b.ts).slice(-720),
+      };
+    }
+  );
+
+  roiTimelineSaveTsByFile.set(timelineFile, nowMs);
+  return { ok: true, repairedSlots, addedRamTokens, previousLastRam, nextLastRam };
+}
 
 /**
  * Aggregates and persists hourly ROI savings snapshots (RAM / CPU / GPU only) into rolling
@@ -2731,18 +3197,73 @@ export function collectRoiTimeline(options = {}) {
     }
   }
 
-  // High-water-mark deltas with self-healing against poisoned baselines (>1.5x + 100k above live non-zero totals)
-  const prevRam = healTimelineBaseline(rawPrevRam, curRam);
-  const prevCpu = healTimelineBaseline(rawPrevCpu, curCpu);
-  const prevGpu = healTimelineBaseline(rawPrevGpu, curGpu);
-  const dRam = curRam > prevRam ? (curRam - prevRam) : 0;
-  const dCpu = curCpu > prevCpu ? (curCpu - prevCpu) : 0;
-  const dGpu = curGpu > prevGpu ? (curGpu - prevGpu) : 0;
+  // High-water-mark deltas with self-healing against poisoned or sustained-lower baselines
+  const rawPendingDip = doc?.pendingDip && typeof doc.pendingDip === 'object' ? doc.pendingDip : {};
+  const prevDipRam = sanitizeDipEntry(rawPendingDip.ram, nowMs);
+  const prevDipCpu = sanitizeDipEntry(rawPendingDip.cpu, nowMs);
+  const prevDipGpu = sanitizeDipEntry(rawPendingDip.gpu, nowMs);
+
+  // One-time automatic repair for existing timelines frozen at ram=0 after a RAM baseline drop
+  let autoRepairedRamGap = false;
+  let ramBackfillRepairedAt = typeof doc?.ramBackfillRepairedAt === 'string' ? doc.ramBackfillRepairedAt : '';
+  if (
+    safeOpts.seedFromTranscripts !== false &&
+    !ramBackfillRepairedAt &&
+    !isFreshBaseline &&
+    !isPendingFreshZero &&
+    rawPrevRam > curRam &&
+    curRam > 0 &&
+    hasFrozenZeroRamGap(slotMap)
+  ) {
+    const brainDirs = resolveRoiBrainDirs(safeOpts);
+    const byHour = collectTranscriptRamByHour(brainDirs, nowMs, maxAgeMs);
+    let lastNonZeroRamTs = 0;
+    for (const s of slotMap.values()) {
+      if (s.ram > 0 && s.ts > lastNonZeroRamTs) lastNonZeroRamTs = s.ts;
+    }
+    for (const [hk, tr] of byHour.entries()) {
+      if (tr.ram <= 0) continue;
+      const existing = slotMap.get(hk);
+      if (existing) {
+        if (existing.ram === 0) {
+          existing.ram = tr.ram;
+          existing.ts = Math.max(existing.ts, tr.ts);
+        }
+      } else if (lastNonZeroRamTs === 0 || tr.ts > lastNonZeroRamTs) {
+        slotMap.set(hk, { hourKey: hk, ts: tr.ts, ram: tr.ram, cpu: 0, gpu: 0 });
+      }
+    }
+    autoRepairedRamGap = true;
+    ramBackfillRepairedAt = new Date(nowMs).toISOString();
+  }
+
+  const ramBootstrapDelta = Math.round(toFiniteNonNeg(curTel.ramBootstrapDeltaTokens, 0));
+  const ramBaseForDelta = (!isFreshBaseline && ramBootstrapDelta > 0 && curRam > rawPrevRam)
+    ? Math.min(curRam, rawPrevRam + ramBootstrapDelta)
+    : rawPrevRam;
+  const ramEval = autoRepairedRamGap
+    ? { prev: curRam, delta: 0, nextTotal: curRam, nextDip: null, healed: true }
+    : resolveTimelineLayerDelta(ramBaseForDelta, curRam, prevDipRam, nowMs);
+  const cpuEval = resolveTimelineLayerDelta(rawPrevCpu, curCpu, prevDipCpu, nowMs);
+  const gpuEval = resolveTimelineLayerDelta(rawPrevGpu, curGpu, prevDipGpu, nowMs);
+  const dRam = ramEval.delta;
+  const dCpu = cpuEval.delta;
+  const dGpu = gpuEval.delta;
   const nextTotals = {
-    ram: Math.max(prevRam, curRam),
-    cpu: Math.max(prevCpu, curCpu),
-    gpu: Math.max(prevGpu, curGpu),
+    ram: ramEval.nextTotal,
+    cpu: cpuEval.nextTotal,
+    gpu: gpuEval.nextTotal,
   };
+  const nextPendingDip = {};
+  if (ramEval.nextDip) nextPendingDip.ram = ramEval.nextDip;
+  if (cpuEval.nextDip) nextPendingDip.cpu = cpuEval.nextDip;
+  if (gpuEval.nextDip) nextPendingDip.gpu = gpuEval.nextDip;
+  const prevPendingDipClean = {};
+  if (prevDipRam) prevPendingDipClean.ram = prevDipRam;
+  if (prevDipCpu) prevPendingDipClean.cpu = prevDipCpu;
+  if (prevDipGpu) prevPendingDipClean.gpu = prevDipGpu;
+  const anyHealed = ramEval.healed || cpuEval.healed || gpuEval.healed;
+  const dipChanged = JSON.stringify(nextPendingDip) !== JSON.stringify(prevPendingDipClean);
 
   if (!isPendingFreshZero) {
     const curHourKey = formatHourBucketKey(nowMs);
@@ -2767,7 +3288,7 @@ export function collectRoiTimeline(options = {}) {
   if (
     safeOpts.persist !== false &&
     !isPendingFreshZero &&
-    (needsMigration || isFirstActiveBaseline || !existsSync(timelineFile) || Math.abs(nowMs - prevSaveTs) >= 60_000)
+    (needsMigration || isFirstActiveBaseline || autoRepairedRamGap || anyHealed || dipChanged || !existsSync(timelineFile) || Math.abs(nowMs - prevSaveTs) >= 60_000)
   ) {
     try {
       if (!existsSync(cacheDir)) mkdirSync(cacheDir, { recursive: true });
@@ -2783,7 +3304,9 @@ export function collectRoiTimeline(options = {}) {
             return {
               schemaVersion: ROI_TIMELINE_SCHEMA_VERSION,
               updatedAt: new Date(nowMs).toISOString(),
+              ...(ramBackfillRepairedAt ? { ramBackfillRepairedAt } : {}),
               lastTotals: nextTotals,
+              ...(Object.keys(nextPendingDip).length > 0 ? { pendingDip: nextPendingDip } : {}),
               slots: sortedSlots,
             };
           }
@@ -2822,14 +3345,17 @@ export function collectRoiTimeline(options = {}) {
           const safeDiskRam = healTimelineBaseline(dPrevRam, curRam);
           const safeDiskCpu = healTimelineBaseline(dPrevCpu, curCpu);
           const safeDiskGpu = healTimelineBaseline(dPrevGpu, curGpu);
+          const effectiveRepairedAt = ramBackfillRepairedAt || (typeof diskDoc?.ramBackfillRepairedAt === 'string' ? diskDoc.ramBackfillRepairedAt : '');
           return {
             schemaVersion: ROI_TIMELINE_SCHEMA_VERSION,
             updatedAt: new Date(nowMs).toISOString(),
+            ...(effectiveRepairedAt ? { ramBackfillRepairedAt: effectiveRepairedAt } : {}),
             lastTotals: {
-              ram: Math.max(safeDiskRam, nextTotals.ram),
-              cpu: Math.max(safeDiskCpu, nextTotals.cpu),
-              gpu: Math.max(safeDiskGpu, nextTotals.gpu),
+              ram: ramEval.healed ? nextTotals.ram : Math.max(safeDiskRam, nextTotals.ram),
+              cpu: cpuEval.healed ? nextTotals.cpu : Math.max(safeDiskCpu, nextTotals.cpu),
+              gpu: gpuEval.healed ? nextTotals.gpu : Math.max(safeDiskGpu, nextTotals.gpu),
             },
+            ...(Object.keys(nextPendingDip).length > 0 ? { pendingDip: nextPendingDip } : {}),
             slots: Array.from(mergedMap.values()).sort((a, b) => a.ts - b.ts).slice(-720),
           };
         }

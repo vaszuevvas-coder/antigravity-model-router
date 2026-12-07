@@ -578,7 +578,7 @@ export async function startSidecarPanel(options = {}) {
         taskProgress: hudPack.progress,
         ramCache: ramStatusForTelemetry,
       });
-      const mergedTelemetry = ramStatusForTelemetry ? mergeRamSavingsIntoTelemetry(telemetry, ramStatusForTelemetry) : telemetry;
+      const mergedTelemetry = mergeRamSavingsIntoTelemetry(telemetry, ramStatusForTelemetry, { persistSotaLedger: true });
       const roiTimeline = collectRoiTimeline({
         currentTelemetry: mergedTelemetry,
         quotaPacer,
@@ -693,7 +693,7 @@ export async function startSidecarPanel(options = {}) {
         taskProgress: hudPack.progress,
         ramCache: ramStatusForTelemetry,
       });
-      const mergedTelemetry = ramStatusForTelemetry ? mergeRamSavingsIntoTelemetry(telemetry, ramStatusForTelemetry) : telemetry;
+      const mergedTelemetry = mergeRamSavingsIntoTelemetry(telemetry, ramStatusForTelemetry, { persistSotaLedger: true });
       const roiTimeline = collectRoiTimeline({
         currentTelemetry: mergedTelemetry,
         quotaPacer,
@@ -1007,7 +1007,7 @@ export async function startSidecarPanel(options = {}) {
         taskProgress: hudPack.progress,
         ramCache,
       });
-      const mergedTelemetry = mergeRamSavingsIntoTelemetry(telemetry, ramCache);
+      const mergedTelemetry = mergeRamSavingsIntoTelemetry(telemetry, ramCache, { persistSotaLedger: true });
       const roiTimeline = collectRoiTimeline({
         currentTelemetry: mergedTelemetry,
         quotaPacer,
