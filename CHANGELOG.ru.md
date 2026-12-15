@@ -4,7 +4,20 @@
 
 Все заметные изменения в **The Tunnel** (`antigravity-model-router`) документируются в этом файле в формате [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/) и [SemVer](https://semver.org/lang/ru/).
 
-> Хронология с `v3.8.0` по `v4.13.0` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`60` основных / `74` всего ESM-модулей ядра, `11` базовых встроенных навыков и `268` наборов автотестов).
+> Хронология с `v3.8.0` по `v4.13.1` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`60` основных / `74` всего ESM-модулей ядра, `11` базовых встроенных навыков и `268` наборов автотестов).
+
+---
+
+## [4.13.1] — 2026-12-15
+
+### Исправлено и улучшено (Устойчивость телеметрии RAM/GPU, монотонность ROI и иконка Swiss Cut)
+- **Устойчивость телеметрии RAM и GPU VRAM под нагрузкой (`b3ebc6b`)**:
+  - Увеличен таймаут опроса Ollama (`1500 → 2500 мс`) и добавлены явные флаги `tagsProbeOk` / `psProbeOk` / `probeConnRefused` в [core/gpu/gpu-vram-runtime.mjs](core/gpu/gpu-vram-runtime.mjs), а также grace-окно `25 с` с проверкой живой VRAM в [sidecars/panel/lib/panel-telemetry-collectors.mjs](sidecars/panel/lib/panel-telemetry-collectors.mjs) (мгновенный сброс при `ECONNREFUSED` или реальной выгрузке весов).
+  - Увеличен таймаут `/health` RAM-демона (`900 → 1800 мс`) и grace-период (`12 → 30 с`) пока жив PID, добавлен backoff `60 с` при сбое `git` co-change в [core/ram-memory-engine.mjs](core/ram-memory-engine.mjs) и защита заполненных бакетов RAM от пустых тиков `/api/hw-live` в [sidecars/panel/ui-src/js/03-hardware-gpu.js](sidecars/panel/ui-src/js/03-hardware-gpu.js).
+- **Монотонная телеметрия RAM и самовосстановление базового уровня ROI (`09eb0a7`)**:
+  - Обеспечена монотонность счётчика экономии RAM и исправлено восстановление застрявших базовых линий ROI-таймлайна в [sidecars/panel/lib/panel-telemetry-collectors.mjs](sidecars/panel/lib/panel-telemetry-collectors.mjs) и [sidecars/panel/server.mjs](sidecars/panel/server.mjs) с тестами в [tests/sidecars-wave02-p2-regressions.test.mjs](tests/sidecars-wave02-p2-regressions.test.mjs).
+- **Обновление иконки плагина (`1c5300c`)**:
+  - Иконка плагина переведена на минималистичную монограмму Swiss Cut `T`.
 
 ---
 

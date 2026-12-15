@@ -4,7 +4,20 @@
 
 All notable changes to **The Tunnel** (`antigravity-model-router`) are documented in this file in accordance with [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [SemVer](https://semver.org/).
 
-> The timeline from `v3.8.0` to `v4.13.0` was reconstructed from development logs and verified against the codebase (`60` primary / `74` total core ESM modules, `11` built-in core skills, and `268` automated test suites).
+> The timeline from `v3.8.0` to `v4.13.1` was reconstructed from development logs and verified against the codebase (`60` primary / `74` total core ESM modules, `11` built-in core skills, and `268` automated test suites).
+
+---
+
+## [4.13.1] — 2026-12-15
+
+### Fixed & Improved (RAM/GPU Telemetry Resilience, Monotonic ROI Timeline & Swiss Cut Icon)
+- **RAM & GPU VRAM Telemetry Resilience Under Load (`b3ebc6b`)**:
+  - Extended Ollama probe timeouts (`1500ms -> 2500ms`) with explicit `tagsProbeOk` / `psProbeOk` / `probeConnRefused` flags in [core/gpu/gpu-vram-runtime.mjs](core/gpu/gpu-vram-runtime.mjs) and added a `25s` transient timeout grace window with live VRAM sanity check in [sidecars/panel/lib/panel-telemetry-collectors.mjs](sidecars/panel/lib/panel-telemetry-collectors.mjs) (instant drop on `ECONNREFUSED` or real VRAM unload).
+  - Increased RAM `/health` probe timeout (`900ms -> 1800ms`) and grace window (`12s -> 30s`) while `ram-daemon.json` PID is alive, added a `60s` per-workspace backoff on failing `git` co-change lookups in [core/ram-memory-engine.mjs](core/ram-memory-engine.mjs), and protected populated RAM buckets against transient empty `/api/hw-live` ticks in [sidecars/panel/ui-src/js/03-hardware-gpu.js](sidecars/panel/ui-src/js/03-hardware-gpu.js).
+- **Monotonic RAM Telemetry & Self-Healing ROI Baselines (`09eb0a7`)**:
+  - Kept RAM savings monotonic across multi-chat/daemon resets and healed stuck ROI timeline baselines in [sidecars/panel/lib/panel-telemetry-collectors.mjs](sidecars/panel/lib/panel-telemetry-collectors.mjs) and [sidecars/panel/server.mjs](sidecars/panel/server.mjs), backed by regression tests in [tests/sidecars-wave02-p2-regressions.test.mjs](tests/sidecars-wave02-p2-regressions.test.mjs).
+- **Plugin Icon Refresh (`1c5300c`)**:
+  - Switched the plugin icon to the minimalist Swiss Cut `T` monogram.
 
 ---
 
