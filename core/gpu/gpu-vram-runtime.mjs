@@ -1572,6 +1572,14 @@ export async function unloadModelsOnAppExit({
   }
 }
 
+function isOllamaProbeConnRefused(res) {
+  if (!res || res.ok) return false;
+  return (
+    res.code === 'ECONNREFUSED' ||
+    /ECONNREFUSED/i.test(String(res.error || ''))
+  );
+}
+
 /**
  * Возвращает полный снимок состояния локальной GPU, Ollama, скачанных моделей и сэкономленных токенов.
  */
@@ -1579,14 +1587,17 @@ export async function getGpuStatusSnapshot(opts = {}) {
   const cfg = loadGpuConfig();
   const hw = probeNvidiaGpu(Boolean(opts?.forceHardware));
   const installedBinary = findOllamaBinary(false);
-  const probeTimeoutMs = clampInt(opts?.probeTimeoutMs, 300, 5000, 1500);
+  const probeTimeoutMs = clampInt(opts?.probeTimeoutMs, 300, 5000, 2500);
   const [tagsRes, psRes] = await Promise.all([
     ollamaHttpJson('GET', '/api/tags', null, probeTimeoutMs, cfg.gpuEndpoint, { bypassOfflineBackoff: true }),
     ollamaHttpJson('GET', '/api/ps', null, probeTimeoutMs, cfg.gpuEndpoint, { bypassOfflineBackoff: true }),
   ]);
-  const ollamaRunning = Boolean(tagsRes.ok || psRes.ok);
+  const tagsProbeOk = Boolean(tagsRes.ok);
+  const psProbeOk = Boolean(psRes.ok);
+  const probeConnRefused = Boolean(isOllamaProbeConnRefused(tagsRes) && isOllamaProbeConnRefused(psRes));
+  const ollamaRunning = Boolean(tagsProbeOk || psProbeOk);
 
-  if (tagsRes.ok) {
+  if (tagsProbeOk) {
     updateOllamaTagsCache(cfg.gpuEndpoint, tagsRes.data?.models);
   }
 
@@ -1605,7 +1616,7 @@ export async function getGpuStatusSnapshot(opts = {}) {
 
   const vramFit = evaluateVramModelFit({
     cfg,
-    tagModels: tagsRes.ok ? (tagsRes.data?.models || []) : null,
+    tagModels: tagsProbeOk ? (tagsRes.data?.models || []) : null,
     loadedModels,
     hw,
   });
@@ -1615,7 +1626,7 @@ export async function getGpuStatusSnapshot(opts = {}) {
     psModels: psRes.data?.models || [],
     reconciledModels: loadedModels,
     hw,
-    tagModels: tagsRes.ok ? (tagsRes.data?.models || []) : null,
+    tagModels: tagsProbeOk ? (tagsRes.data?.models || []) : null,
   });
 
   const liveActivity = getGpuLiveActivity();
@@ -1628,9 +1639,9 @@ export async function getGpuStatusSnapshot(opts = {}) {
   });
   const cascadeStatus = {
     totalCount: cascadeBundle.models.length,
-    missingCount: tagsRes.ok ? cascadeBundle.missingModels.length : 0,
-    approxMissingDiskGb: tagsRes.ok ? cascadeBundle.approxMissingDiskGb : 0,
-    missingModels: tagsRes.ok ? cascadeBundle.missingModels.map((m) => m.name) : [],
+    missingCount: tagsProbeOk ? cascadeBundle.missingModels.length : 0,
+    approxMissingDiskGb: tagsProbeOk ? cascadeBundle.approxMissingDiskGb : 0,
+    missingModels: tagsProbeOk ? cascadeBundle.missingModels.map((m) => m.name) : [],
   };
 
   return {
@@ -1641,6 +1652,9 @@ export async function getGpuStatusSnapshot(opts = {}) {
       installed: Boolean(installedBinary || ollamaRunning),
       binaryPath: installedBinary || null,
       running: ollamaRunning,
+      tagsProbeOk,
+      psProbeOk,
+      probeConnRefused,
       downloadedModels,
       loadedModels,
       loadedVramMb: ollamaLoadedVramMb,

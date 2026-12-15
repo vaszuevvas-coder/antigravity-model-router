@@ -9,9 +9,17 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   collectRoiTimeline,
   collectTelemetry,
+  gpuStatusPanelCache,
+  invalidateGpuStatusPanelCache,
+  invalidateRamCacheStatusCache,
   mergeRamSavingsIntoTelemetry,
   repairZeroRamSlotsFromTranscripts,
+  resetSidecarOllamaAutoStartForTest,
+  safeGetGpuStatus,
+  safeGetRamCacheStatus,
 } from '../sidecars/panel/lib/panel-telemetry-collectors.mjs';
+import { panelRuntime } from '../sidecars/panel/lib/panel-state-skills.mjs';
+import { RamMemoryEngine } from '../core/ram-memory-engine.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -510,4 +518,214 @@ test('collectRoiTimeline heals sustained moderate baseline drops (<1.5x) without
   const afterBootDoc = JSON.parse(fs.readFileSync(path.join(repairCache, 'roi-timeline.json'), 'utf8'));
   assert.equal(afterBootDoc.lastTotals.ram, 35_160_000, 'lastTotals.ram must absorb bootstrap jump cleanly');
 });
+
+test('Regression: safeGetGpuStatus preserves loaded VRAM across transient /api/ps timeouts but drops immediately on ECONNREFUSED or VRAM collapse', async () => {
+  const prevGpu = panelRuntime.coreLocalGpu;
+  const prevGpuMtime = panelRuntime.coreLocalGpuMtimeMs;
+  invalidateGpuStatusPanelCache();
+  resetSidecarOllamaAutoStartForTest();
+
+  let snapToReturn = null;
+  let autoStartCalls = 0;
+
+  try {
+    panelRuntime.coreLocalGpuMtimeMs = Number(fs.statSync(path.resolve(REPO_ROOT, 'core/local-gpu-engine.mjs')).mtimeMs) || 0;
+    panelRuntime.coreLocalGpu = {
+      getGpuStatusSnapshot: async () => snapToReturn,
+      ensureOllamaRunning: async () => {
+        autoStartCalls += 1;
+        return { ok: false, running: false };
+      },
+      probeNvidiaGpu: () => snapToReturn?.hardware || null,
+      getGpuLiveActivity: () => null,
+    };
+
+    // 1. Healthy baseline snapshot with loaded model
+    snapToReturn = {
+      config: { gpuEnabled: true, gpuAutoStart: true, gpuMaxVramMb: 16384 },
+      hardware: { available: true, vramReliable: true, usedMb: 14500, freeMb: 1876, totalMb: 16376 },
+      ollama: {
+        installed: true,
+        running: true,
+        tagsProbeOk: true,
+        psProbeOk: true,
+        probeConnRefused: false,
+        downloadedModels: [{ name: 'gemma4:12b', sizeGb: 7.47 }],
+        loadedModels: [{ name: 'gemma4:12b', vramMb: 9800 }],
+        loadedVramMb: 9800,
+      },
+    };
+    const healthy = await safeGetGpuStatus({ force: false });
+    assert.equal(healthy.ollama.running, true);
+    assert.equal(healthy.ollama.loadedVramMb, 9800);
+
+    // Expire panel TTL (2.5s) while keeping healthy grace active
+    gpuStatusPanelCache.ts = Date.now() - 5000;
+
+    // 2. Partial timeout: /api/tags OK, /api/ps timed out while GPU VRAM still 14.5 GB
+    snapToReturn = {
+      config: { gpuEnabled: true, gpuAutoStart: true, gpuMaxVramMb: 16384 },
+      hardware: { available: true, vramReliable: true, usedMb: 14500, freeMb: 1876, totalMb: 16376 },
+      ollama: {
+        installed: true,
+        running: true,
+        tagsProbeOk: true,
+        psProbeOk: false,
+        probeConnRefused: false,
+        downloadedModels: [{ name: 'gemma4:12b', sizeGb: 7.47 }],
+        loadedModels: [],
+        loadedVramMb: 0,
+      },
+    };
+    const partialTimeout = await safeGetGpuStatus({ force: false });
+    assert.equal(partialTimeout.ollama.running, true);
+    assert.equal(partialTimeout.ollama.loadedVramMb, 9800, 'Partial /api/ps timeout must preserve loadedVramMb');
+    assert.equal(partialTimeout.ollama.loadedModels.length, 1);
+    assert.equal(partialTimeout.ollama.probeGraceApplied, true);
+
+    // 3. Full timeout (both /api/tags and /api/ps timed out, NOT ECONNREFUSED) -> keep running & skip redundant auto-start
+    gpuStatusPanelCache.ts = Date.now() - 5000;
+    snapToReturn = {
+      config: { gpuEnabled: true, gpuAutoStart: true, gpuMaxVramMb: 16384 },
+      hardware: { available: true, vramReliable: true, usedMb: 14400, freeMb: 1976, totalMb: 16376 },
+      ollama: {
+        installed: true,
+        running: false,
+        tagsProbeOk: false,
+        psProbeOk: false,
+        probeConnRefused: false,
+        downloadedModels: [],
+        loadedModels: [],
+        loadedVramMb: 0,
+      },
+    };
+    const fullTimeout = await safeGetGpuStatus({ force: false, autoStartIfOffline: true, allowAutoStartInTests: true });
+    assert.equal(fullTimeout.ollama.running, true, 'Transient full timeout must keep running=true within grace');
+    assert.equal(fullTimeout.ollama.loadedVramMb, 9800);
+    assert.equal(autoStartCalls, 0, 'Transient timeout within grace must not spawn redundant ollama serve');
+
+    // 4. VRAM collapse (usedMb=120 MB) -> do NOT fake loaded models
+    gpuStatusPanelCache.ts = Date.now() - 5000;
+    snapToReturn = {
+      config: { gpuEnabled: true, gpuAutoStart: false, gpuMaxVramMb: 16384 },
+      hardware: { available: true, vramReliable: true, usedMb: 120, freeMb: 16256, totalMb: 16376 },
+      ollama: {
+        installed: true,
+        running: true,
+        tagsProbeOk: true,
+        psProbeOk: false,
+        probeConnRefused: false,
+        downloadedModels: [{ name: 'gemma4:12b', sizeGb: 7.47 }],
+        loadedModels: [],
+        loadedVramMb: 0,
+      },
+    };
+    const collapsed = await safeGetGpuStatus({ force: false });
+    assert.equal(collapsed.ollama.loadedVramMb, 0, 'Collapsed hardware VRAM must not be masked by stale loadedModels');
+
+    // 5. Hard ECONNREFUSED -> immediately offline & clears grace
+    gpuStatusPanelCache.ts = Date.now() - 5000;
+    snapToReturn = {
+      config: { gpuEnabled: true, gpuAutoStart: true, gpuMaxVramMb: 16384 },
+      hardware: { available: true, vramReliable: true, usedMb: 14400, freeMb: 1976, totalMb: 16376 },
+      ollama: {
+        installed: true,
+        running: false,
+        tagsProbeOk: false,
+        psProbeOk: false,
+        probeConnRefused: true,
+        downloadedModels: [],
+        loadedModels: [],
+        loadedVramMb: 0,
+      },
+    };
+    const refused = await safeGetGpuStatus({ force: false, autoStartIfOffline: true, allowAutoStartInTests: true });
+    assert.equal(refused.ollama.running, false, 'ECONNREFUSED must immediately report Ollama offline');
+    assert.equal(refused.ollama.loadedVramMb, 0);
+    assert.equal(autoStartCalls, 1, 'ECONNREFUSED must trigger auto-start when configured');
+  } finally {
+    panelRuntime.coreLocalGpu = prevGpu;
+    panelRuntime.coreLocalGpuMtimeMs = prevGpuMtime;
+    invalidateGpuStatusPanelCache();
+    resetSidecarOllamaAutoStartForTest();
+  }
+});
+
+test('Regression: safeGetRamCacheStatus holds grace snapshot on transient locked ram-daemon.json & UI/engine protect RAM telemetry', async () => {
+  const http = await import('node:http');
+  const tmpCache = makeTempDir('amr-ram-grace-cache-');
+  const prevCacheOverride = process.env.TUNNEL_CACHE_DIR;
+  let srv = null;
+
+  try {
+    process.env.TUNNEL_CACHE_DIR = tmpCache;
+    invalidateRamCacheStatusCache();
+
+    const token = 'test-ram-grace-token';
+    srv = http.createServer((req, res) => {
+      if (req.url === '/health' && req.headers['x-ram-token'] === token) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            pid: process.pid,
+            stats: {
+              budgetMb: 24576,
+              cacheUsedMb: 420.5,
+              hits: 42,
+              slices: 18,
+              searches: 12,
+              buckets: Array.from({ length: 32 }, (_, idx) => ({ idx, mb: idx === 0 ? 12.5 : 0, files: idx === 0 ? 8 : 0, topDir: idx === 0 ? 'core' : '' })),
+              workspaces: [{ workspace: tmpCache, files: 8, cacheMb: 420.5 }],
+            },
+          })
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const port = srv.address().port;
+
+    const daemonFile = path.join(tmpCache, 'ram-daemon.json');
+    fs.writeFileSync(daemonFile, JSON.stringify({ pid: process.pid, port, token }), 'utf8');
+
+    const liveSnap = await safeGetRamCacheStatus({ ramCacheEnabled: true, ramMaxBudgetMb: 24576 });
+    assert.equal(liveSnap.active, true);
+    assert.equal(liveSnap.cacheUsedMb, 420.5);
+    assert.equal(liveSnap.buckets.length, 32);
+
+    // Simulate transient mid-write / truncated JSON while daemon PID is still alive
+    fs.writeFileSync(daemonFile, '{truncated', 'utf8');
+    const graceSnap = await safeGetRamCacheStatus({ ramCacheEnabled: true, ramMaxBudgetMb: 24576 });
+    assert.equal(graceSnap.active, true, 'Transient corrupt/locked ram-daemon.json must preserve active RAM grace snapshot while PID is alive');
+    assert.equal(graceSnap.cacheUsedMb, 420.5);
+    assert.equal(graceSnap.buckets.length, 32);
+
+    // Verify UI applyHwLiveFastPayload preserves populated buckets across transient active:false ticks
+    const uiSrc = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'panel', 'ui-src', 'js', '03-hardware-gpu.js'), 'utf8');
+    assert.match(uiSrc, /hasPopulatedPrevBuckets/, 'UI must guard populated RAM buckets against transient empty [] live ticks');
+
+    // Verify RamMemoryEngine sets per-workspace co-change backoff when git log fails in a broken .git dir
+    const brokenGitWs = makeTempDir('amr-broken-git-');
+    fs.mkdirSync(path.join(brokenGitWs, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(brokenGitWs, 'a.mjs'), 'export const a = 1;\n', 'utf8');
+    const engine = new RamMemoryEngine({ budgetMb: 128, sqliteKnowledgeEnabled: false });
+    try {
+      engine.warmWorkspace(brokenGitWs, { startWatcher: false });
+      const ws = engine.getOrCreateWorkspace(brokenGitWs);
+      engine._collectTrajectoryNeighbors(ws, ['a.mjs'], { includeCoChange: true });
+      assert.ok(Number(ws.coChangeFailUntilTs || 0) > Date.now(), 'Failed git co-change must activate per-workspace backoff');
+    } finally {
+      engine.close();
+    }
+  } finally {
+    if (srv) await new Promise((resolve) => srv.close(resolve));
+    if (prevCacheOverride === undefined) delete process.env.TUNNEL_CACHE_DIR;
+    else process.env.TUNNEL_CACHE_DIR = prevCacheOverride;
+    invalidateRamCacheStatusCache();
+  }
+});
+
 

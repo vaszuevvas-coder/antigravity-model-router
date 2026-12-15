@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-/EBwyPBDF+0exrN1S37+Dz8kmbBF1aBjGEt+gHr7eYo='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-PaoHUDVc2CZ9TihJpeb0uLLR4AtFKdfLZ47KdE+k3Pc='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='4.5' y='5.5' width='14.5' height='5' rx='1.5' fill='%23f4f4f5'/%3E%3Crect x='21.5' y='5.5' width='6' height='5' rx='1.5' fill='%232dd4bf'/%3E%3Crect x='13.25' y='13' width='5.5' height='13.5' rx='1.5' fill='%23f4f4f5'/%3E%3C/svg%3E" />
@@ -30587,12 +30587,33 @@
       if (!data || typeof data !== 'object') return;
       const now = Date.now();
       if (data.ram && typeof data.ram === 'object') {
+        const ramEnabledTick = data.ram.enabled !== false;
+        const incomingBuckets = Array.isArray(data.ram.buckets) ? data.ram.buckets : null;
+        const incomingOps = Array.isArray(data.ram.recentOps) ? data.ram.recentOps : null;
+        const prevBuckets = Array.isArray(_hwLiveData.ram.buckets) ? _hwLiveData.ram.buckets : [];
+        const hasPopulatedPrevBuckets = prevBuckets.some((b) => b && (Number(b.files) > 0 || Number(b.mb) > 0));
+        let nextBuckets = prevBuckets;
+        if (!ramEnabledTick) {
+          nextBuckets = [];
+        } else if (incomingBuckets && incomingBuckets.length > 0) {
+          nextBuckets = incomingBuckets;
+        } else if (data.ram.active && Number(data.ram.cacheUsedMb || 0) <= 0 && incomingBuckets) {
+          nextBuckets = incomingBuckets;
+        } else if (!hasPopulatedPrevBuckets && incomingBuckets) {
+          nextBuckets = incomingBuckets;
+        }
+        const nextRecentOps = !ramEnabledTick
+          ? []
+          : (incomingOps && incomingOps.length > 0 ? incomingOps : _hwLiveData.ram.recentOps);
         _hwLiveData.ram = {
           ..._hwLiveData.ram,
           ...data.ram,
-          buckets: Array.isArray(data.ram.buckets) ? data.ram.buckets : _hwLiveData.ram.buckets,
-          recentOps: Array.isArray(data.ram.recentOps) ? data.ram.recentOps : _hwLiveData.ram.recentOps,
+          buckets: nextBuckets,
+          recentOps: nextRecentOps,
         };
+        if (ramEnabledTick && data.ram.active && nextBuckets.length > 0 && _hwB4Units.ram.mode === 'off') {
+          _hwB4Units.ram.mode = 'standby';
+        }
       }
       if (data.gpu && typeof data.gpu === 'object') {
         _hwLiveData.gpu = {

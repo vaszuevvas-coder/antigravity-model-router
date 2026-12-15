@@ -146,10 +146,12 @@ export async function safeGetHudAndProgressStatus(state = {}, activeWs = '') {
 
 const GPU_PANEL_CACHE_TTL_MS = 2500;
 const GPU_PANEL_ERROR_GRACE_MS = 10_000;
+const GPU_PROBE_GRACE_MS = 25_000;
 const GPU_SIDECAR_AUTO_START_COOLDOWN_MS = 30_000;
 const GPU_SIDECAR_AUTO_START_WAIT_MS = 2200;
 
 export const gpuStatusPanelCache = { ts: 0, epoch: 0, value: null };
+let lastHealthyGpuOllamaSnap = { ts: 0, snap: null };
 let gpuStatusInFlight = null;
 let gpuStatusSeq = 0;
 let gpuStatusAppliedSeq = 0;
@@ -202,6 +204,7 @@ export function invalidateGpuStatusPanelCache() {
   gpuStatusPanelCache.epoch = (Number(gpuStatusPanelCache.epoch) || 0) + 1;
   gpuStatusPanelCache.ts = 0;
   gpuStatusPanelCache.value = null;
+  lastHealthyGpuOllamaSnap = { ts: 0, snap: null };
   gpuStatusInFlight = null;
 }
 
@@ -214,11 +217,95 @@ export function writeGpuStatusPanelCache(snap) {
   gpuStatusPanelCache.epoch = (Number(gpuStatusPanelCache.epoch) || 0) + 1;
   gpuStatusInFlight = null;
   if (snap && typeof snap === 'object') {
-    Object.assign(gpuStatusPanelCache, { ts: Date.now(), value: snap });
+    const nowTs = Date.now();
+    Object.assign(gpuStatusPanelCache, { ts: nowTs, value: snap });
+    if (snap?.ollama?.running && snap?.ollama?.psProbeOk !== false) {
+      lastHealthyGpuOllamaSnap = { ts: nowTs, snap };
+    }
   } else {
     gpuStatusPanelCache.ts = 0;
     gpuStatusPanelCache.value = null;
+    lastHealthyGpuOllamaSnap = { ts: 0, snap: null };
   }
+  return snap;
+}
+
+function applyTransientGpuProbeGrace(snap, { force = false, nowMs = Date.now() } = {}) {
+  if (!snap || typeof snap !== 'object' || !snap.ollama || typeof snap.ollama !== 'object') return snap;
+  const oll = snap.ollama;
+  const hasExplicitProbeFlags = typeof oll.psProbeOk === 'boolean' || typeof oll.tagsProbeOk === 'boolean';
+  if (!hasExplicitProbeFlags) return snap;
+
+  // Hard connection refused means Ollama is genuinely offline: clear healthy snapshot immediately.
+  if (oll.probeConnRefused === true) {
+    lastHealthyGpuOllamaSnap = { ts: 0, snap: null };
+    return snap;
+  }
+
+  const psOk = oll.psProbeOk !== false;
+  const tagsOk = oll.tagsProbeOk !== false;
+
+  if (oll.running && psOk) {
+    lastHealthyGpuOllamaSnap = { ts: nowMs, snap };
+    return snap;
+  }
+
+  const prev = lastHealthyGpuOllamaSnap.snap;
+  const prevAge = nowMs - (lastHealthyGpuOllamaSnap.ts || 0);
+  if (!prev?.ollama || prevAge < 0 || prevAge > GPU_PROBE_GRACE_MS) {
+    return snap;
+  }
+
+  // Sanity-check live VRAM when reliable: if GPU VRAM collapsed below 512 MB, Ollama genuinely unloaded/exited.
+  const hw = snap.hardware || null;
+  const prevLoadedMb = Number(prev.ollama.loadedVramMb || 0);
+  const vramStillPlausible =
+    !hw?.available ||
+    !hw?.vramReliable ||
+    prevLoadedMb <= 0 ||
+    Number(hw.usedMb || 0) >= Math.min(512, Math.round(prevLoadedMb * 0.25));
+
+  if (!vramStillPlausible) {
+    return snap;
+  }
+
+  // Case 1: /api/tags succeeded (Ollama alive) but /api/ps timed out while busy -> preserve loaded models.
+  if (tagsOk && !psOk) {
+    return {
+      ...snap,
+      ollama: {
+        ...oll,
+        running: true,
+        loadedModels: Array.isArray(prev.ollama.loadedModels) ? prev.ollama.loadedModels : [],
+        loadedVramMb: prevLoadedMb,
+        drift: prev.ollama.drift ?? oll.drift,
+        probeGraceApplied: true,
+      },
+      ollamaDrift: prev.ollamaDrift ?? snap.ollamaDrift,
+      vramFit: prev.vramFit ?? snap.vramFit,
+    };
+  }
+
+  // Case 2: Both /api/tags and /api/ps timed out (not ECONNREFUSED) during heavy inference/load -> hold previous running state briefly.
+  if (!force && !tagsOk && !psOk && prev.ollama.running) {
+    return {
+      ...snap,
+      ollama: {
+        ...oll,
+        running: true,
+        installed: Boolean(oll.installed || prev.ollama.installed),
+        downloadedModels: Array.isArray(prev.ollama.downloadedModels) ? prev.ollama.downloadedModels : oll.downloadedModels,
+        loadedModels: Array.isArray(prev.ollama.loadedModels) ? prev.ollama.loadedModels : [],
+        loadedVramMb: prevLoadedMb,
+        drift: prev.ollama.drift ?? oll.drift,
+        probeGraceApplied: true,
+      },
+      ollamaDrift: prev.ollamaDrift ?? snap.ollamaDrift,
+      vramFit: prev.vramFit ?? snap.vramFit,
+      cascadeStatus: prev.cascadeStatus ?? snap.cascadeStatus,
+    };
+  }
+
   return snap;
 }
 
@@ -260,6 +347,7 @@ export async function safeGetGpuStatus(rawOpts = {}) {
       const startInvalidationEpoch = gpuStatusInvalidationEpoch;
       const runFetch = (async () => {
         let snap = await mod.getGpuStatusSnapshot({ force });
+        snap = applyTransientGpuProbeGrace(snap, { force, nowMs: Date.now() });
         if (snap?.ollama?.installed && !snap?.ollama?.running) {
           const autoStartPromise = maybeTriggerSidecarOllamaAutoStart(mod, snap, { allowInTests: Boolean(allowAutoStartInTests) });
           if (autoStartIfOffline && autoStartPromise) {
@@ -2171,7 +2259,7 @@ export async function discoverUserProjectsForGraph({
 
 const ramDeltaTrackerByPid = new Map();
 const MAX_TRACKED_RAM_PIDS = 32;
-const RAM_STATUS_GRACE_MS = 12000;
+const RAM_STATUS_GRACE_MS = 30_000;
 let lastActiveRamCacheSnap = { ts: 0, pids: [], data: null };
 let ramCacheInFlight = null;
 
@@ -2198,12 +2286,31 @@ export async function safeGetRamCacheStatus(state = {}, opts = {}) {
 
   const runProbe = (async () => {
     try {
+      const tryGraceSnapshot = (extraCandidates = []) => {
+        if (
+          lastActiveRamCacheSnap.data &&
+          Date.now() - lastActiveRamCacheSnap.ts <= RAM_STATUS_GRACE_MS &&
+          (lastActiveRamCacheSnap.pids.some((p) => isPidAlive(p)) ||
+            extraCandidates.some((c) => c?.pid != null && isPidAlive(c.pid)))
+        ) {
+          return {
+            ...lastActiveRamCacheSnap.data,
+            enabled,
+            budgetMb,
+            totalRamMb,
+          };
+        }
+        return null;
+      };
+
       if (!existsSync(daemonFile)) {
         lastActiveRamCacheSnap = { ts: 0, pids: [], data: null };
         return { enabled, active: false, budgetMb, totalRamMb, cacheUsedMb: 0, workspaces: [], instancesCount: 0 };
       }
       const info = safeReadJsonSync(daemonFile, null, { selfHeal: false });
       if (!info || typeof info !== 'object') {
+        const graceSnap = tryGraceSnapshot();
+        if (graceSnap) return graceSnap;
         lastActiveRamCacheSnap = { ts: 0, pids: [], data: null };
         return { enabled, active: false, budgetMb, totalRamMb, cacheUsedMb: 0, workspaces: [], instancesCount: 0 };
       }
@@ -2227,7 +2334,7 @@ export async function safeGetRamCacheStatus(state = {}, opts = {}) {
 
       const probeTimeoutMs = Number.isFinite(Number(opts?.timeoutMs)) && Number(opts.timeoutMs) > 0
         ? Number(opts.timeoutMs)
-        : 900;
+        : 1800;
       const liveResponses = (await Promise.all(candidates.map((c) => querySingleRamDaemon(c, probeTimeoutMs)))).filter(
         (res) => res?.ok && res?.stats
       );

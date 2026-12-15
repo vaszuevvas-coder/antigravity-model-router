@@ -2200,20 +2200,34 @@ export class RamMemoryEngine {
       if (ordered.length >= cap) break;
     }
 
-    // 2. Implicit git co-change partners
+    // 2. Implicit git co-change partners (with per-workspace backoff on git timeout to avoid blocking the daemon loop)
     if (includeCoChange && ordered.length < cap) {
-      const fn = typeof coChangeFn === 'function' ? coChangeFn : queryCoChangePartners;
-      const hasGit = typeof coChangeFn === 'function' || fs.existsSync(path.join(ws.absRoot, '.git'));
+      const hasCustomCoChangeFn = typeof coChangeFn === 'function';
+      const fn = hasCustomCoChangeFn ? coChangeFn : queryCoChangePartners;
+      const inBackoff = !hasCustomCoChangeFn && Date.now() < (ws.coChangeFailUntilTs || 0);
+      const hasGit = !inBackoff && (hasCustomCoChangeFn || fs.existsSync(path.join(ws.absRoot, '.git')));
       if (hasGit) {
         for (const anchor of Array.from(anchorSet).slice(0, 3)) {
           if (ordered.length >= cap) break;
           try {
             const coRes = fn(ws.absRoot, anchor, { minConfidence: 0.5, minSupport: 2, topK: 3 });
+            if (!hasCustomCoChangeFn) {
+              if (coRes && coRes.ok === false) {
+                ws.coChangeFailUntilTs = Date.now() + 60_000;
+                break;
+              }
+              ws.coChangeFailUntilTs = 0;
+            }
             for (const partner of coRes?.partners || []) {
               if (ordered.length >= cap) break;
               if (partner?.file) pushIfValid(partner.file);
             }
-          } catch {}
+          } catch {
+            if (!hasCustomCoChangeFn) {
+              ws.coChangeFailUntilTs = Date.now() + 60_000;
+              break;
+            }
+          }
         }
       }
     }

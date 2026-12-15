@@ -1298,12 +1298,33 @@
       if (!data || typeof data !== 'object') return;
       const now = Date.now();
       if (data.ram && typeof data.ram === 'object') {
+        const ramEnabledTick = data.ram.enabled !== false;
+        const incomingBuckets = Array.isArray(data.ram.buckets) ? data.ram.buckets : null;
+        const incomingOps = Array.isArray(data.ram.recentOps) ? data.ram.recentOps : null;
+        const prevBuckets = Array.isArray(_hwLiveData.ram.buckets) ? _hwLiveData.ram.buckets : [];
+        const hasPopulatedPrevBuckets = prevBuckets.some((b) => b && (Number(b.files) > 0 || Number(b.mb) > 0));
+        let nextBuckets = prevBuckets;
+        if (!ramEnabledTick) {
+          nextBuckets = [];
+        } else if (incomingBuckets && incomingBuckets.length > 0) {
+          nextBuckets = incomingBuckets;
+        } else if (data.ram.active && Number(data.ram.cacheUsedMb || 0) <= 0 && incomingBuckets) {
+          nextBuckets = incomingBuckets;
+        } else if (!hasPopulatedPrevBuckets && incomingBuckets) {
+          nextBuckets = incomingBuckets;
+        }
+        const nextRecentOps = !ramEnabledTick
+          ? []
+          : (incomingOps && incomingOps.length > 0 ? incomingOps : _hwLiveData.ram.recentOps);
         _hwLiveData.ram = {
           ..._hwLiveData.ram,
           ...data.ram,
-          buckets: Array.isArray(data.ram.buckets) ? data.ram.buckets : _hwLiveData.ram.buckets,
-          recentOps: Array.isArray(data.ram.recentOps) ? data.ram.recentOps : _hwLiveData.ram.recentOps,
+          buckets: nextBuckets,
+          recentOps: nextRecentOps,
         };
+        if (ramEnabledTick && data.ram.active && nextBuckets.length > 0 && _hwB4Units.ram.mode === 'off') {
+          _hwB4Units.ram.mode = 'standby';
+        }
       }
       if (data.gpu && typeof data.gpu === 'object') {
         _hwLiveData.gpu = {
