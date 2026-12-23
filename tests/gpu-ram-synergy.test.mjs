@@ -1,4 +1,5 @@
 import { ROOT_DIR, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
+import { readRamMcpBundle } from './helpers/source-bundle.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -436,7 +437,7 @@ test('6. Live GPU thermal/external-load guard, exported VRAM helpers, MCP action
   assert.ok(snap && snap.thermalGuard && typeof snap.thermalGuard.throttled === 'boolean');
 
   const rootDir = ROOT_DIR;
-  const mcpCode = fs.readFileSync(path.join(rootDir, 'core', 'ram-memory-mcp.mjs'), 'utf8');
+  const mcpCode = readRamMcpBundle(rootDir);
   assert.match(mcpCode, /'enforce_cap'/);
   assert.match(mcpCode, /'warm_host_ram'/);
 

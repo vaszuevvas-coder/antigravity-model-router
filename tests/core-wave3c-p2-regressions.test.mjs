@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { makeTempDir, registerSuiteLifecycle, SUITE_CACHE_DIR } from './helpers/router-test-env.mjs';
-import { readHookRunnerBundle } from './helpers/source-bundle.mjs';
+import { readHookRunnerBundle, readTaskProgressBundle } from './helpers/source-bundle.mjs';
 import {
   handlePreInvocation,
   handlePreToolUse,
@@ -837,7 +837,7 @@ test('AUD-323 + AUD-321 + AUD-320 + AUD-711 + AUD-712 + AUD-322 + SEAM-004: task
 
     // SEAM-004: bounded maxWaitMs in completion-gates, task-progress, and hardware-profiler
     const cgSrc = fs.readFileSync(path.join(process.cwd(), 'core', 'completion-gates.mjs'), 'utf8');
-    const tpSrc = fs.readFileSync(path.join(process.cwd(), 'core', 'task-progress.mjs'), 'utf8');
+    const tpSrc = readTaskProgressBundle();
     const hpSrc = fs.readFileSync(path.join(process.cwd(), 'core', 'hardware-profiler.mjs'), 'utf8');
     assert.match(cgSrc, /maxWaitMs:\s*300/);
     assert.match(tpSrc, /finalizeTaskProgressOnStop[\s\S]*maxWaitMs:\s*300/);

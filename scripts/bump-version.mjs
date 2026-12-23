@@ -174,6 +174,10 @@ const COMPANION_VERSION_RULES = [
     patterns: [[reVer("(^\\s*version:\\s*')", "(',)", 'm'), (v) => `$1${v}$2`]],
   },
   {
+    rel: 'core/progress/progress-core.mjs',
+    patterns: [[reVer("(^\\s*version:\\s*')", "(',)", 'm'), (v) => `$1${v}$2`]],
+  },
+  {
     rel: 'core/tool-pruner.mjs',
     patterns: [[reVer('(3D Cognitive Router\\s+v)'), (v) => `$1${v}`]],
   },

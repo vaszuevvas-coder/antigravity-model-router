@@ -7,6 +7,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { ROOT_DIR, makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
+import { readRamMcpBundle } from './helpers/source-bundle.mjs';
 import { RamMemoryEngine } from '../core/ram-memory-engine.mjs';
 import {
   dispatchIpcRoute,
@@ -303,7 +304,7 @@ test('AUD-016: RamMemoryEngine.upsertFile preserves canonical Windows disk casin
 
 test('AUD-057, AUD-058, AUD-551, AUD-770, SEAM-009, SEAM-010: MCP contracts, workspace isolation, and validation', async () => {
   // AUD-057: ram-memory-mcp constructor & refreshBudgetFromState sync sqliteKnowledgeEnabled
-  const mcpSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'ram-memory-mcp.mjs'), 'utf8');
+  const mcpSrc = readRamMcpBundle(ROOT_DIR);
   assert.match(mcpSrc, /sqliteKnowledgeEnabled:\s*initialSettings\.sqliteKnowledgeEnabled/);
   assert.match(mcpSrc, /engine\.sqliteKnowledgeEnabled\s*=\s*st\.sqliteKnowledgeEnabled/);
 

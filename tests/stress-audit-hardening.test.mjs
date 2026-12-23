@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
-import { readPanelServerBundle } from './helpers/source-bundle.mjs';
+import { readPanelServerBundle, readRamMcpBundle } from './helpers/source-bundle.mjs';
 import { fileURLToPath } from 'node:url';
 
 import { knowledgeHub } from '../core/sqlite-knowledge-hub.mjs';
@@ -958,7 +958,7 @@ test('9. Security audit hardening: SIDECAR_TOKEN non-bypass, same-port loopback,
   }
 
   // 4) git_bisect_auto MCP annotation must declare readOnlyHint: false & zero -ExecutionPolicy Bypass in runtime modules
-  const mcpSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'ram-memory-mcp.mjs'), 'utf8');
+  const mcpSrc = readRamMcpBundle(ROOT_DIR);
   const bisectBlockMatch = mcpSrc.match(/name:\s*'git_bisect_auto'[\s\S]{0,450}/);
   assert.ok(bisectBlockMatch, 'git_bisect_auto tool definition must exist');
   assert.match(bisectBlockMatch[0], /readOnlyHint:\s*false/);
