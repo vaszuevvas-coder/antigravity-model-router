@@ -1,5 +1,5 @@
 import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
-import { readPanelServerBundle } from './helpers/source-bundle.mjs';
+import { readPanelServerBundle, readPanelStylesBundle } from './helpers/source-bundle.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -5771,7 +5771,7 @@ test('33. Native Antigravity /graph extension views in sidecar.json, server.mjs 
 
 test('34. Inline .pg-overlay fills viewport with 12px inset without 1040x680 size caps', () => {
   assert.equal(buildPanelUi({ repoRoot: ROOT_DIR, checkOnly: true }).ok, true, 'ui.html must be in sync with ui-src');
-  const css = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui-src', 'styles.css'), 'utf8');
+  const css = readPanelStylesBundle(ROOT_DIR);
   const html = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
   const overlayMatch = css.match(/\.pg-overlay\s*\{[\s\S]*?\}/);
   assert.ok(overlayMatch, '.pg-overlay rule must exist in styles.css');

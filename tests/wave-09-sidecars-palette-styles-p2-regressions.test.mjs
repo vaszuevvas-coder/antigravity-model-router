@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { readPanelStylesBundle } from './helpers/source-bundle.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -625,7 +626,7 @@ function compositeRgbaOver(fgRgb, alpha, bgRgb) {
 }
 
 function getStylesheets() {
-  const stylesCss = fs.readFileSync(STYLES_CSS_PATH, 'utf8');
+  const stylesCss = readPanelStylesBundle(ROOT_DIR);
   const uiHtml = fs.readFileSync(BUILT_UI_HTML_PATH, 'utf8');
   const m = uiHtml.match(/<style[^>]*>([\s\S]*?)<\/style>/i);
   assert.ok(m, 'sidecars/panel/ui.html must contain an inline <style> block');

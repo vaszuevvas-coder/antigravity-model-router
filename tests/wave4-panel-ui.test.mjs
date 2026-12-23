@@ -1,5 +1,5 @@
 import './helpers/router-test-env.mjs';
-import { readPanelServerBundle } from './helpers/source-bundle.mjs';
+import { readPanelProjectGraphJsBundle, readPanelServerBundle, readPanelStylesBundle, readPanelTelemetryJsBundle } from './helpers/source-bundle.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -11,6 +11,10 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 
 function readUiSrc(rel) {
+  const norm = String(rel || '').replace(/\\/g, '/');
+  if (norm === 'styles.css') return readPanelStylesBundle(ROOT_DIR);
+  if (norm === 'js/02-telemetry-cards.js') return readPanelTelemetryJsBundle(ROOT_DIR);
+  if (norm === 'js/07-project-graph.js') return readPanelProjectGraphJsBundle(ROOT_DIR);
   return fs.readFileSync(path.join(ROOT_DIR, 'sidecars/panel/ui-src', rel), 'utf8');
 }
 

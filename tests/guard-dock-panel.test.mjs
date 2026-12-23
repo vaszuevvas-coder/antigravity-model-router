@@ -1,5 +1,6 @@
 import test from 'node:test';
 import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
+import { readPanelTelemetryJsBundle } from './helpers/source-bundle.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -549,7 +550,7 @@ test('5. /api/telemetry detects Health-Doctor issues even when sec.hw=false & in
 
 test('6. Guard Dock Doctor fix shows busy state, inline result/error feedback & global panelStatusToast', async () => {
   const vm = await import('node:vm');
-  const telSrc = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui-src', 'js', '02-telemetry-cards.js'), 'utf8');
+  const telSrc = readPanelTelemetryJsBundle(ROOT_DIR);
   const dockSrc = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui-src', 'js', '04b-guard-dock.js'), 'utf8');
   const builtHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
 

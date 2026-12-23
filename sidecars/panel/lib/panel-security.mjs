@@ -318,7 +318,7 @@ export function attachSidecarSecurityMiddleware(server, options = {}) {
     ) {
       let cachedHtml = null;
       try {
-        cachedHtml = options.resolveCachedHtml(pathname);
+        cachedHtml = options.resolveCachedHtml(pathname, req);
       } catch {
         cachedHtml = null;
       }

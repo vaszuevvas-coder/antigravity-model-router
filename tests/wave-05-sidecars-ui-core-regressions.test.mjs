@@ -1,4 +1,5 @@
 import './helpers/router-test-env.mjs';
+import { readPanelProjectGraphJsBundle, readPanelTelemetryJsBundle } from './helpers/source-bundle.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -10,6 +11,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 
 function readUiJs(filename) {
+  if (filename === '02-telemetry-cards.js') return readPanelTelemetryJsBundle(ROOT_DIR);
+  if (filename === '07-project-graph.js') return readPanelProjectGraphJsBundle(ROOT_DIR);
   return fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui-src', 'js', filename), 'utf8');
 }
 

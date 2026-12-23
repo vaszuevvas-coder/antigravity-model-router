@@ -1,5 +1,6 @@
 import test from 'node:test';
 import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
+import { extractJsFunction, readPanelProjectGraphJsBundle, readPanelStylesBundle, readPanelTelemetryJsBundle } from './helpers/source-bundle.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -14,6 +15,10 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 
 function readRepo(relPath) {
+  const norm = String(relPath || '').replace(/\\/g, '/');
+  if (norm === 'sidecars/panel/ui-src/styles.css') return readPanelStylesBundle(ROOT_DIR);
+  if (norm === 'sidecars/panel/ui-src/js/02-telemetry-cards.js') return readPanelTelemetryJsBundle(ROOT_DIR);
+  if (norm === 'sidecars/panel/ui-src/js/07-project-graph.js') return readPanelProjectGraphJsBundle(ROOT_DIR);
   return fs.readFileSync(path.join(ROOT_DIR, relPath), 'utf8');
 }
 
@@ -420,7 +425,14 @@ test('AUD-485: resetComboCooldowns updates _lastQuotaPacerSnap and lastPayloadCa
 
 test('AUD-486: _graphDebtReqSeq prevents stale /api/graph response from overwriting /api/debt or reopening closed drawer', async () => {
   const src = readRepo('sidecars/panel/ui-src/js/02-telemetry-cards.js');
-  const block = extractBlock(src, /let _graphDebtReqSeq = 0;/, /\n\s*function flushAllRendersForLanguageChange/);
+  const block = [
+    'let _graphDebtReqSeq = 0;',
+    extractJsFunction(src, 'function closeGraphDebtDrawer('),
+    extractJsFunction(src, 'function renderGraphifyData('),
+    extractJsFunction(src, 'async function loadGraphifyOverview('),
+    extractJsFunction(src, 'function renderShortcutDebtData('),
+    extractJsFunction(src, 'async function loadShortcutDebt('),
+  ].join('\n');
 
   let resolveGraph;
   const graphPending = new Promise((r) => { resolveGraph = r; });

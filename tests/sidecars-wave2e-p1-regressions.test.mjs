@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
-import { readPanelServerBundle } from './helpers/source-bundle.mjs';
+import { extractJsFunction, readPanelProjectGraphJsBundle, readPanelServerBundle, readPanelStylesBundle, readPanelTelemetryJsBundle } from './helpers/source-bundle.mjs';
 
 import {
   isSafeCreatableFolderPath,
@@ -546,7 +546,7 @@ test('AUD-580 & AUD-581: refreshSidecarOpenWorkspacesFast ignores late IPC after
 });
 
 test('AUD-587, AUD-586, AUD-584, AUD-585: telemetry races, knowledge cache sync, _uiLayoutOnly non-stickiness, and rollback snapshot integrity', async () => {
-  const telSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/02-telemetry-cards.js'), 'utf8');
+  const telSrc = readPanelTelemetryJsBundle();
 
   let wsEpoch = 1;
   let resolveSlowSection = null;
@@ -675,7 +675,7 @@ test('AUD-587, AUD-586, AUD-584, AUD-585: telemetry races, knowledge cache sync,
   const blockUpd = extractJsBlock(telSrc, /async function flushPendingStateUpdates\(\)/, /\n\s*let _agentModeLastAdvisor =/);
   const blockTab = extractJsBlock(telSrc, /function setPanelFullTab\(tab, opts\)/, /\n\s*const PANEL_UI_SCALE_STORAGE_KEY =/);
   const blockToggle = extractJsBlock(telSrc, /function toggleOption\(key, val\)/, /\n\s*async function refreshAll\(/);
-  const blockRecipes = extractJsBlock(telSrc, /async function clearVictoryRecipes\(\)/, /\n\s*const HOOK_PROFILE_UI_OVERRIDES =/);
+  const blockRecipes = extractJsFunction(telSrc, 'async function clearVictoryRecipes(');
 
   // Build minimal renderPayload stub that delegates _uiLayoutOnly check and updates currentState
   vm.runInContext(
@@ -1307,7 +1307,7 @@ test('AUD-614, AUD-612, AUD-613, AUD-615: Smart Composer RAG clear race, @-menu 
 });
 
 test('AUD-617, AUD-618, AUD-616: project graph force redraw when settled, empty-nodes state clear, and sym: focus unwrapping', async () => {
-  const pgSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/07-project-graph.js'), 'utf8');
+  const pgSrc = readPanelProjectGraphJsBundle();
 
   let drawCalls = 0;
   let loadCalls = 0;
@@ -1401,7 +1401,7 @@ test('AUD-617, AUD-618, AUD-616: project graph force redraw when settled, empty-
   });
 
   const blockLoop = extractJsBlock(pgSrc, /function pgHasActivePulses\(/, /\n\s*function pgWorldToScreen\(/);
-  const blockLoad = extractJsBlock(pgSrc, /async function pgLoadGraph\(/, /\n\s*function pgApplyNodeMoveSnapshot\(/);
+  const blockLoad = extractJsFunction(pgSrc, 'async function pgLoadGraph(');
   const blockMode = extractJsBlock(pgSrc, /function pgSetGraphMode\(/, /\n\s*function pgSetViewLevel\(/);
   const blockFocus = extractJsBlock(pgSrc, /function pgFocusSelectedNode\(/, /\n\s*function pgRefreshGraph\(/);
 
@@ -1555,7 +1555,7 @@ test('AUD-624, AUD-623, AUD-625: git-diff/path async races and folder >20 files 
 
 test('AUD-628, AUD-629, AUD-630, AUD-631, AUD-632: bundle centroids/bidir edges, symbol race, folder exit, and semantic clear race', async () => {
   const visSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/07c-project-graph-visuals.js'), 'utf8');
-  const pgSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/07-project-graph.js'), 'utf8');
+  const pgSrc = readPanelProjectGraphJsBundle();
 
   // Verify AUD-628 ordering in pgDrawGraph (projection loop precedes pgComputeBundleCentroids)
   const projIdx = pgSrc.indexOf('n._sx = (n.x - pgState.camX) * scale + halfW;');
@@ -1983,7 +1983,7 @@ test('Wave 2E.1 (SEAM-013): GET /api/panel-sections?sections=swarm returns telem
 
 test('Wave 2E.2 (AUD-481, SEAM-012): ?token= / ?sidecarToken= preserved in _initialQueryToken after history.replaceState scrub', async () => {
   const wizSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/01-workspace-wizard.js'), 'utf8');
-  const pgSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/07-project-graph.js'), 'utf8');
+  const pgSrc = readPanelProjectGraphJsBundle();
   const uiHtml = fs.readFileSync(path.resolve('sidecars/panel/ui.html'), 'utf8');
   assert.ok(uiHtml.includes('getEffectiveSidecarToken'), 'ui.html must include getEffectiveSidecarToken');
 
@@ -2028,7 +2028,7 @@ test('Wave 2E.2 (AUD-481, SEAM-012): ?token= / ?sidecarToken= preserved in _init
 });
 
 test('Wave 2E.2 (AUD-482, AUD-483, AUD-749, AUD-750): tab switch bypasses stale observer, poll seq invalidates on mutation, swarm binds to swarmBehaviorCard, and includedSections is not poisoned', async () => {
-  const telSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/02-telemetry-cards.js'), 'utf8');
+  const telSrc = readPanelTelemetryJsBundle();
   assert.ok(telSrc.includes("scheduleBlockRender('swarmBehaviorCard'"), 'renderSwarmTelemetry must be scheduled on swarmBehaviorCard');
   assert.ok(!telSrc.includes("secs.push('checkpoints')"), 'computeActiveTelemetrySections must not request checkpoints from /api/telemetry');
   assert.ok(!telSrc.includes("secs.push('pitfalls')"), 'computeActiveTelemetrySections must not request pitfalls from /api/telemetry');
@@ -2486,7 +2486,7 @@ test('Wave 2E.3 (AUD-516): Mascot Tour traps Tab/Enter in capture phase and rest
 });
 
 test('Wave 2E.3 (AUD-474, AUD-475, AUD-476): swiss_mono_light overrides --u-bright, .composer-mirror-ghost, and .pg-empty-state for WCAG contrast', () => {
-  const cssSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/styles.css'), 'utf8');
+  const cssSrc = readPanelStylesBundle();
   const uiHtml = fs.readFileSync(path.resolve('sidecars/panel/ui.html'), 'utf8');
   for (const snippet of [
     'body[data-panel-theme="swiss_mono_light"] .hw-optical-unit',

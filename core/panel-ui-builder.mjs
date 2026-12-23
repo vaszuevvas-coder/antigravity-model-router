@@ -95,10 +95,27 @@ export function buildPanelUi(opts = {}) {
     throw new Error('Compiled ui.html violated CSP guard: inline on* handler detected in HTML template');
   }
 
-  const styles = fs.readFileSync(stylesPath, 'utf8').replace(/\r\n/g, '\n').replace(/\n$/, '');
-  if (/<\/style\b/i.test(styles)) {
+  const baseStyles = fs.readFileSync(stylesPath, 'utf8').replace(/\r\n/g, '\n').replace(/\n$/, '');
+  if (/<\/style\b/i.test(baseStyles)) {
     throw new Error('ui-src/styles.css contains forbidden </style> breakout tag');
   }
+  const cssDir = path.join(srcDir, 'css');
+  const cssFiles = fs.existsSync(cssDir) && fs.statSync(cssDir).isDirectory()
+    ? fs
+        .readdirSync(cssDir, { withFileTypes: true })
+        .filter((d) => d.isFile() && d.name.endsWith('.css'))
+        .map((d) => d.name)
+        .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+    : [];
+  const styleParts = [baseStyles];
+  for (const fileName of cssFiles) {
+    const part = fs.readFileSync(path.join(cssDir, fileName), 'utf8').replace(/\r\n/g, '\n').replace(/\n$/, '');
+    if (/<\/style\b/i.test(part)) {
+      throw new Error(`ui-src/css/${fileName} contains forbidden </style> breakout tag`);
+    }
+    if (part) styleParts.push(part);
+  }
+  const styles = styleParts.join('\n');
 
   const jsFiles = fs
     .readdirSync(jsDir)
@@ -136,6 +153,7 @@ export function buildPanelUi(opts = {}) {
       skipped: false,
       changed,
       inSync: !changed,
+      cssFiles,
       jsFiles,
       outPath,
       lines: compiled.split('\n').length,
@@ -173,6 +191,7 @@ export function buildPanelUi(opts = {}) {
     skipped: false,
     changed,
     inSync: true,
+    cssFiles,
     jsFiles,
     outPath,
     lines: compiled.split('\n').length,

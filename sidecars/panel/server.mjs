@@ -217,10 +217,23 @@ export async function startSidecarPanel(options = {}) {
   const server = runResult || app?.server || app?._server || null;
   if (server && typeof server === 'object') {
     ctx.setActiveHttpServer(server);
+    const resolveCachedHtmlForReq = options?.standaloneGraphOnly
+      ? (pathname, req) => {
+          if (pathname === '/') {
+            try {
+              const u = new URL(req?.url || '/', 'http://127.0.0.1');
+              if (u.searchParams.get('view') !== 'graph') return null;
+            } catch {
+              return null;
+            }
+          }
+          return ctx.resolveCachedHtml();
+        }
+      : ctx.resolveCachedHtml;
     attachSidecarSecurityMiddleware(server, {
       expectedToken: options?.expectedToken,
       routeMaxBodyBytes: { '/api/composer/vision': 8 * 1024 * 1024 },
-      resolveCachedHtml: ctx.resolveCachedHtml,
+      resolveCachedHtml: resolveCachedHtmlForReq,
     });
     ctx.setSecurityMiddlewareActive(true);
     if (typeof server.once === 'function') {

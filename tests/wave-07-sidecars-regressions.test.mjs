@@ -4,12 +4,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { readPanelProjectGraphJsBundle, readPanelStylesBundle, readPanelTelemetryJsBundle } from './helpers/source-bundle.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 
 function readRepo(relPath) {
+  const norm = String(relPath || '').replace(/\\/g, '/');
+  if (norm === 'sidecars/panel/ui-src/styles.css') return readPanelStylesBundle(REPO_ROOT);
+  if (norm === 'sidecars/panel/ui-src/js/02-telemetry-cards.js') return readPanelTelemetryJsBundle(REPO_ROOT);
+  if (norm === 'sidecars/panel/ui-src/js/07-project-graph.js') return readPanelProjectGraphJsBundle(REPO_ROOT);
   return fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8');
 }
 

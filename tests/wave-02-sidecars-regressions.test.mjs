@@ -5,6 +5,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
+import { extractJsFunction, readPanelProjectGraphJsBundle, readPanelStylesBundle, readPanelTelemetryJsBundle } from './helpers/source-bundle.mjs';
 import { buildPanelUi } from '../core/panel-ui-builder.mjs';
 
 registerSuiteLifecycle(test);
@@ -14,6 +15,10 @@ const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 
 function readRepo(relPath) {
+  const norm = String(relPath || '').replace(/\\/g, '/');
+  if (norm === 'sidecars/panel/ui-src/styles.css') return readPanelStylesBundle(ROOT_DIR);
+  if (norm === 'sidecars/panel/ui-src/js/02-telemetry-cards.js') return readPanelTelemetryJsBundle(ROOT_DIR);
+  if (norm === 'sidecars/panel/ui-src/js/07-project-graph.js') return readPanelProjectGraphJsBundle(ROOT_DIR);
   return fs.readFileSync(path.join(ROOT_DIR, relPath), 'utf8');
 }
 
@@ -107,12 +112,12 @@ function makeFakeElement(id, opts = {}) {
 
 test('AUD-1010: global #topEpochAlertPill updates off memory tab, polls compaction on all tabs, and clears on workspace reset', async () => {
   const src = readRepo('sidecars/panel/ui-src/js/02-telemetry-cards.js');
-  const formatBlock = extractBlock(src, /function formatExactInt\(/, /\n\s*function getSwarmModeLabel\(/);
-  const compBlock = extractBlock(src, /function syncGlobalCompactionIndicators\(/, /\n\s*function syncFooterPluginVersion\(/);
+  const formatBlock = extractJsFunction(src, 'function formatExactInt(') + '\n' + extractJsFunction(src, 'function formatK(');
+  const compBlock = extractJsFunction(src, 'function syncGlobalCompactionIndicators(');
   const schedBlock = extractBlock(src, /const _visibleBlockIds = new Set\(\);/, /\n\s*function syncLoadedSectionsFromPayload\(/);
   const sectionsBlock = extractBlock(src, /async function ensurePanelSectionsLoaded\(/, /\n\s*function refreshBlockVisibilityObserver\(/);
   const liveBlock = extractBlock(src, /function buildTelemetrySignature\(/, /\n\s*let _agHasLiveTasks = false;/);
-  const resetBlock = extractBlock(src, /function resetWorkspaceTelemetryCaches\(/, /\n\s*function renderAgentShieldData\(/);
+  const resetBlock = extractJsFunction(src, 'function resetWorkspaceTelemetryCaches(');
 
   let panelView = 'full';
   let activeTab = 'cockpit';
@@ -533,8 +538,8 @@ test('AUD-1008: getEffectiveToggleFlag reads stateObj + hookProfile overrides in
 test('AUD-1011: resetWorkspaceTelemetryCaches clears _pendingBlockRenders and _pendingHwRenderArgs so stale workspace closures cannot run', () => {
   const src = readRepo('sidecars/panel/ui-src/js/02-telemetry-cards.js');
   const schedBlock = extractBlock(src, /const _visibleBlockIds = new Set\(\);/, /\n\s*function syncLoadedSectionsFromPayload\(/);
-  const resetBlock = extractBlock(src, /function resetWorkspaceTelemetryCaches\(/, /\n\s*function renderAgentShieldData\(/);
-  const langFlushBlock = extractBlock(src, /function flushAllRendersForLanguageChange\(/, /\n\s*function syncBlockRenderAfterLang\(|$/);
+  const resetBlock = extractJsFunction(src, 'function resetWorkspaceTelemetryCaches(');
+  const langFlushBlock = extractJsFunction(src, 'function flushAllRendersForLanguageChange(');
 
   let activeTab = 'cockpit';
   const executedStale = [];

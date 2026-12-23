@@ -1,6 +1,6 @@
 import test from 'node:test';
 import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
-import { readPanelServerBundle } from './helpers/source-bundle.mjs';
+import { readPanelServerBundle, readPanelStylesBundle } from './helpers/source-bundle.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -473,7 +473,7 @@ registerSuiteLifecycle(test);
 
 test('3F.3 AUD-472, AUD-745, AUD-471, AUD-746, AUD-473, AUD-477 & AUD-478: UI shell markup, CSS light-theme tokens, and version sync', () => {
   const headBody = fs.readFileSync(path.resolve('sidecars/panel/ui-src/head-body.html'), 'utf8');
-  const stylesCss = fs.readFileSync(path.resolve('sidecars/panel/ui-src/styles.css'), 'utf8');
+  const stylesCss = readPanelStylesBundle();
   const uiHtml = fs.readFileSync(path.resolve('sidecars/panel/ui.html'), 'utf8');
   const bumpSrc = fs.readFileSync(path.resolve('scripts/bump-version.mjs'), 'utf8');
   const layoutSrc = fs.readFileSync(path.resolve('sidecars/panel/ui-src/js/04-sentinel-layout.js'), 'utf8');

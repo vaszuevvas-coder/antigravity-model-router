@@ -120,9 +120,68 @@ export function readPanelTelemetryJsBundle(repoRoot = REPO_ROOT) {
 }
 
 /**
- * Reads `07-project-graph.js` and its split siblings (`07b-*`..`07z-*`).
+ * Reads `07-project-graph.js` and its Wave 3 split siblings (`07e-*`, `07f-*`, `07g-*`),
+ * excluding pre-existing standalone modules (`07b-*`, `07c-*`, `07d-*`).
  */
 export function readPanelProjectGraphJsBundle(repoRoot = REPO_ROOT) {
   const jsDir = path.join(repoRoot, 'sidecars', 'panel', 'ui-src', 'js');
-  return readFilesBundle(listJsMatchingSorted(jsDir, /^07[a-z]?-/));
+  return readFilesBundle(listJsMatchingSorted(jsDir, /^07(?:[e-z])?-/));
+}
+
+/**
+ * Extracts a brace-balanced JS function declaration (e.g. `'function foo('` or `'async function bar('`)
+ * from a source bundle without depending on the name of the adjacent following function.
+ * @param {string} src
+ * @param {string} signature
+ * @returns {string}
+ */
+export function extractJsFunction(src, signature) {
+  const idx = src.indexOf(signature);
+  if (idx === -1) throw new Error(`Function signature not found in bundle: ${signature}`);
+  const braceStart = src.indexOf('{', idx);
+  if (braceStart === -1) throw new Error(`Opening brace not found for: ${signature}`);
+  let depth = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let inTemplate = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+  for (let i = braceStart; i < src.length; i++) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (inLineComment) {
+      if (ch === '\n') inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') { inBlockComment = false; i++; }
+      continue;
+    }
+    if (inSingle) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === "'") inSingle = false;
+      continue;
+    }
+    if (inDouble) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === '"') inDouble = false;
+      continue;
+    }
+    if (inTemplate) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === '`') inTemplate = false;
+      continue;
+    }
+    if (ch === '/' && next === '/') { inLineComment = true; i++; continue; }
+    if (ch === '/' && next === '*') { inBlockComment = true; i++; continue; }
+    if (ch === "'") { inSingle = true; continue; }
+    if (ch === '"') { inDouble = true; continue; }
+    if (ch === '`') { inTemplate = true; continue; }
+    if (ch === '{') depth++;
+    else if (ch === '}') {
+      depth--;
+      if (depth === 0) return src.slice(idx, i + 1);
+    }
+  }
+  throw new Error(`Unbalanced braces for: ${signature}`);
 }

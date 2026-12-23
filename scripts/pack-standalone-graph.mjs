@@ -406,6 +406,7 @@ async function main() {
     SidecarAppClass: AppClass,
     expectedToken: '',
     pluginRoot: APP_ROOT,
+    standaloneGraphOnly: true,
   });
 
   if (!app || !app.port) {
