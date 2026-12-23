@@ -1592,7 +1592,7 @@ test('55b. Gemini 4 Neon & Orchestrator (Neon) full routing, FinOps, Guard, Baye
   const orchNeon = normalizeModelProfile('Orchestrator (Neon)');
   assert.equal(orchNeon.tier, 'orchestrator_neon');
   assert.equal(orchNeon.plannerTier, 'neon');
-  assert.equal(orchNeon.executorTier, 'hydrogen');
+  assert.equal(orchNeon.executorTier, 'helium');
   assert.equal(orchNeon.isOrchestrator, true);
   assert.equal(orchNeon.isNeon, false);
   assert.equal(orchNeon.isGemini4, true);
@@ -1708,7 +1708,7 @@ test('55b. Gemini 4 Neon & Orchestrator (Neon) full routing, FinOps, Guard, Baye
       matrix2D: { breadth: 'narrow', depth: 'routine', riskMode: 'clear' },
     });
     assert.equal(smallOverNeon.match, 'overprovisioned');
-    assert.match(smallOverNeon.recommendedRu, /Hydrogen/i);
+    assert.match(smallOverNeon.recommendedRu, /Helium/i);
 
     const medOverNeon = evaluateSelectorMatchForTask({
       modelProfile: neonHighProf,
@@ -1723,7 +1723,7 @@ test('55b. Gemini 4 Neon & Orchestrator (Neon) full routing, FinOps, Guard, Baye
       matrix2D: { breadth: 'wide', depth: 'routine', riskMode: 'clear' },
     });
     assert.equal(wideRoutineNeon.match, 'overprovisioned');
-    assert.match(wideRoutineNeon.recommendedRu, /Hydrogen/i);
+    assert.match(wideRoutineNeon.recommendedRu, /Helium/i);
 
     const proCritHydrogen = evaluateSelectorMatchForTask({
       modelProfile: normalizeModelProfile('Gemini 4 Hydrogen (Medium)'),
@@ -1835,7 +1835,7 @@ test('55b. Gemini 4 Neon & Orchestrator (Neon) full routing, FinOps, Guard, Baye
       matchedFilesCount: 5,
       swarmCtx: { role: 'coordinator', hasQuotaSignal: true },
     });
-    assert.match(swQuotaDir.directiveEn, /gemini-4-neon-medium/);
+    assert.match(swQuotaDir.directiveEn, /gemini-helium-high|gemini-4-neon-medium/);
     assert.doesNotMatch(swQuotaDir.directiveEn, /claude-sonnet|gpt-oss/i);
 
     const swStats = parseSwarmStatsFromTranscriptLines([
@@ -1844,12 +1844,15 @@ test('55b. Gemini 4 Neon & Orchestrator (Neon) full routing, FinOps, Guard, Baye
         tool_calls: [
           { name: 'swarm', args: { action: 'add', name: 'core-author', model: 'gemini-4-neon-medium', workspace: 'share' } },
           { name: 'swarm', args: { action: 'add', name: 'ui-author', model: 'gemini-4-hydrogen-medium', workspace: 'share' } },
+          { name: 'swarm', args: { action: 'add', name: 'fast-author', model: 'gemini-helium-medium', workspace: 'share' } },
         ],
       }),
     ]);
     assert.equal(swStats.neonWorkers, 1);
     assert.equal(swStats.hydrogenWorkers, 1);
+    assert.equal(swStats.heliumWorkers, 1);
     assert.equal(swStats.members.find((m) => m.name === 'core-author')?.isNeon, true);
+    assert.equal(swStats.members.find((m) => m.name === 'fast-author')?.isHelium, true);
 
     const patchedTier = sanitizeStatePatch({ swarmWorkerTier: 'neon_auto' });
     assert.equal(patchedTier.swarmWorkerTier, 'neon_auto');
@@ -2226,9 +2229,9 @@ test('Wave 2C.1 regressions (AUD-105..108, SEAM-032..035): Bayesian isolation, P
     const gradeLHighConf = evaluateBayesianRoute({ domain: 'backend_db', grade: 'L', modelTier: 'light', lang: 'en' });
     assert.ok(gradeLHighConf.effectiveConfidence >= 0.84);
     assert.equal(gradeLHighConf.recommendedTier, 'pro');
-    assert.doesNotMatch(gradeLHighConf.formattedHint, /Safe for fast Hydrogen/);
+    assert.doesNotMatch(gradeLHighConf.formattedHint, /Safe for fast (?:Helium|Hydrogen)/);
     const gradeMHighConf = evaluateBayesianRoute({ domain: 'backend_db', grade: 'M', modelTier: 'light', lang: 'ru' });
-    assert.match(gradeMHighConf.formattedHint, /Hydrogen · Средний/);
+    assert.match(gradeMHighConf.formattedHint, /Helium · Средний/);
 
     // AUD-107: malformed priors/array priors in domain-priors.json never throw or yield NaN
     fs.writeFileSync(
@@ -2431,9 +2434,9 @@ test('60. Gemini 4 Benchmark 3D Recalibration (Direct vs Orchestrator, Density, 
     state: { strategy: 'auto_balance', subscriptionTier: 'ultra' },
   });
   assert.equal(neonLowRoutine.match, 'underprovisioned');
-  assert.equal(neonLowRoutine.recommendedRu, 'Hydrogen · Высокий');
+  assert.equal(neonLowRoutine.recommendedRu, 'Helium · Высокий');
   assert.match(neonLowRoutine.tipRu, /мёртвая зона/i);
-  assert.match(neonLowRoutine.tipRu, /Hydrogen · Высокий/);
+  assert.match(neonLowRoutine.tipRu, /Helium · Высокий/);
 
   const neonLowL = evaluateSelectorMatchForTask({
     modelProfile: neonLow,
@@ -2454,13 +2457,13 @@ test('60. Gemini 4 Benchmark 3D Recalibration (Direct vs Orchestrator, Density, 
   assert.match(carbonMedL.tipRu, /Neon · Высокий/);
   assert.match(carbonMedL.tipRu, /Carbon · Высокий/);
 
-  // 5) Wide x Routine -> Hydrogen · Высокий (NO Hydrogen · XHigh)
+  // 5) Wide x Routine -> Helium · Высокий (Hydrogen compatible, NO Hydrogen · XHigh)
   const wideRoutineTarget = resolveOptimalModelTargetRu({
     grade: 'L',
     matrix2D: { breadth: 'wide', depth: 'routine', riskMode: 'clear' },
     subscriptionTier: 'ultra',
   });
-  assert.equal(wideRoutineTarget, 'Hydrogen · Высокий или Orchestrator (Neon · Средний/Высокий)');
+  assert.equal(wideRoutineTarget, 'Helium · Высокий или Orchestrator (Neon · Средний/Высокий)');
   assert.doesNotMatch(wideRoutineTarget, /Hydrogen · XHigh|Высокий\/XHigh/);
   const wideRoutineOver = evaluateSelectorMatchForTask({
     modelProfile: neonHigh,
@@ -2469,7 +2472,7 @@ test('60. Gemini 4 Benchmark 3D Recalibration (Direct vs Orchestrator, Density, 
     state: { strategy: 'auto_balance', subscriptionTier: 'ultra' },
   });
   assert.equal(wideRoutineOver.match, 'overprovisioned');
-  assert.equal(wideRoutineOver.recommendedRu, 'Hydrogen · Высокий');
+  assert.equal(wideRoutineOver.recommendedRu, 'Helium · Высокий');
 
   // 6) Wide x Deep x Critical-Blast (Ultra vs Pro): Ultra Direct Neon XHigh / Carbon High with NO orchTip
   const wideDeepCrit = { breadth: 'wide', depth: 'deep_arch', riskMode: 'critical_blast', isHighBlast: true, preferDirectExecution: true };
@@ -2500,5 +2503,95 @@ test('60. Gemini 4 Benchmark 3D Recalibration (Direct vs Orchestrator, Density, 
     state: { strategy: 'auto_balance', subscriptionTier: 'ultra' },
   });
   assert.equal(wideDeepCritHyd.match, 'underprovisioned');
+
+  // 7) Gemini Helium (all 4 thinking levels), Hydrogen backward compat & Claude 5.5 recognition
+  assert.equal(GEMINI4_PRICING_META.helium.indexXHigh, 55);
+  assert.equal(GEMINI4_PRICING_META.helium.outputTokenSavingsVsHydrogen, 0.4);
+  for (const [raw, lvl] of [
+    ['Gemini Helium (Low)', 'low'],
+    ['Gemini Helium Medium', 'medium'],
+    ['gemini-helium-high', 'high'],
+    ['Gemini Helium (Extra High)', 'xhigh'],
+    ['gemini-helium-xhigh', 'xhigh'],
+  ]) {
+    const p = normalizeModelProfile(raw);
+    assert.equal(p.id, 'gemini-helium', `Expected gemini-helium id for ${raw}`);
+    assert.equal(p.tier, 'helium', `Expected helium tier for ${raw}`);
+    assert.equal(p.isHelium, true, `Expected isHelium=true for ${raw}`);
+    assert.equal(p.isHydrogen, false, `Expected isHydrogen=false for ${raw}`);
+    assert.equal(p.isGemini4, true, `Expected isGemini4=true for ${raw}`);
+    assert.equal(p.thinkingLevel, lvl, `Expected thinkingLevel=${lvl} for ${raw}`);
+  }
+  const helMed = normalizeModelProfile('Gemini Helium (Medium)');
+  const helHigh = normalizeModelProfile('Gemini Helium (High)');
+  const helXHigh = normalizeModelProfile('Gemini Helium (XHigh)');
+  // Helium Medium & Hydrogen Medium both optimal on S / routine M (no nagging for Hydrogen users)
+  assert.equal(
+    evaluateSelectorMatchForTask({ modelProfile: helMed, grade: 'S', state: { strategy: 'auto_balance' } }).match,
+    'optimal'
+  );
+  assert.equal(
+    evaluateSelectorMatchForTask({ modelProfile: hydMed, grade: 'S', state: { strategy: 'auto_balance' } }).match,
+    'optimal'
+  );
+  // Helium XHigh is viable (optimal) on integrated M & ordinary L, overprovisioned on S/routine M, underprovisioned on XL
+  assert.equal(
+    evaluateSelectorMatchForTask({
+      modelProfile: helXHigh,
+      grade: 'M',
+      matrix2D: { breadth: 'moderate', depth: 'integrated', riskMode: 'clear' },
+      state: { strategy: 'auto_balance' },
+    }).match,
+    'optimal'
+  );
+  assert.equal(
+    evaluateSelectorMatchForTask({
+      modelProfile: helXHigh,
+      grade: 'S',
+      state: { strategy: 'auto_balance' },
+    }).match,
+    'overprovisioned'
+  );
+  assert.equal(
+    evaluateSelectorMatchForTask({
+      modelProfile: helHigh,
+      grade: 'XL',
+      isDeepAuditOrArch: true,
+      matrix2D: wideDeepCrit,
+      state: { strategy: 'auto_balance', subscriptionTier: 'ultra' },
+    }).match,
+    'underprovisioned'
+  );
+  // Claude Opus 5.5 & Claude Sonnet 5.5 recognition
+  const opus55 = normalizeModelProfile('Claude Opus 5.5 Medium');
+  assert.equal(opus55.isClaude, true);
+  assert.equal(opus55.tier, 'claude_opus');
+  assert.equal(opus55.thinkingLevel, 'medium');
+  assert.equal(
+    evaluateSelectorMatchForTask({ modelProfile: opus55, grade: 'S', state: { strategy: 'auto_balance' } }).match,
+    'overprovisioned'
+  );
+  assert.equal(
+    evaluateSelectorMatchForTask({
+      modelProfile: opus55,
+      grade: 'XL',
+      isDeepAuditOrArch: true,
+      matrix2D: wideDeepCrit,
+      state: { strategy: 'auto_balance', subscriptionTier: 'ultra' },
+    }).match,
+    'optimal'
+  );
+  const sonnet55 = normalizeModelProfile('Claude Sonnet 5.5 Medium');
+  assert.equal(sonnet55.isClaude, true);
+  assert.equal(sonnet55.tier, 'claude_sonnet');
+  assert.equal(
+    evaluateSelectorMatchForTask({
+      modelProfile: sonnet55,
+      grade: 'L',
+      matrix2D: { breadth: 'moderate', depth: 'integrated', riskMode: 'clear' },
+      state: { strategy: 'auto_balance' },
+    }).match,
+    'optimal'
+  );
 });
 

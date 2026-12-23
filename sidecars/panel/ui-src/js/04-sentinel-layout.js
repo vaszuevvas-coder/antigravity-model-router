@@ -980,7 +980,7 @@
           const pausedCnt = Math.max(skippedCnt, activeCnt);
           const humanSel = typeof formatComboModelHuman === 'function'
             ? formatComboModelHuman(combo.selected || 'ready')
-            : (combo.selected || 'Hydrogen');
+            : (combo.selected || 'Helium');
           const comboLine = L('Страховка: ', 'Failover: ') + humanSel +
             (pausedCnt > 0 ? (L(' · на паузе: ', ' · on cooldown: ') + pausedCnt) : '');
           comboTextEl.textContent = comboLine;

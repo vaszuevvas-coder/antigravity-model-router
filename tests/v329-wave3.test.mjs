@@ -413,36 +413,36 @@ test('6. Wave 3.5: OmniRoute Combo Failover Chains, Cooldown TTL & Swarm Directi
   try {
     const t0 = 1_700_000_000_000;
     const initial = resolveComboFailoverTarget({ combo: 'swarm_worker', cacheDir: tmpDir, nowMs: t0 });
-    assert.equal(initial.selected, 'gemini-4-hydrogen-medium');
+    assert.equal(initial.selected, 'gemini-helium-medium');
 
     recordComboProviderCooldown({
-      modelOrTier: 'gemini-4-hydrogen-medium',
+      modelOrTier: 'gemini-helium-medium',
       reason: 'quota_429',
       cooldownMs: 60_000,
       cacheDir: tmpDir,
       nowMs: t0,
     });
     const afterFirst = resolveComboFailoverTarget({ combo: 'swarm_worker', cacheDir: tmpDir, nowMs: t0 + 1000 });
-    assert.equal(afterFirst.selected, 'gemini-4-neon-medium');
+    assert.equal(afterFirst.selected, 'gemini-helium-high');
     assert.equal(afterFirst.skippedOnCooldown.length, 1);
 
     recordComboProviderCooldown({
-      modelOrTier: 'gemini-4-neon-medium',
+      modelOrTier: 'gemini-helium-high',
       reason: 'quota_429',
       cooldownMs: 60_000,
       cacheDir: tmpDir,
       nowMs: t0 + 1000,
     });
     const afterSecond = resolveComboFailoverTarget({ combo: 'swarm_worker', cacheDir: tmpDir, nowMs: t0 + 2000 });
-    assert.equal(afterSecond.selected, 'gemini-4-hydrogen-high');
+    assert.equal(afterSecond.selected, 'gemini-4-neon-medium');
 
     // After TTL expires, primary recovers automatically
     const recovered = resolveComboFailoverTarget({ combo: 'swarm_worker', cacheDir: tmpDir, nowMs: t0 + 120_000 });
-    assert.equal(recovered.selected, 'gemini-4-hydrogen-medium');
+    assert.equal(recovered.selected, 'gemini-helium-medium');
 
     // All exhausted with localGpuAvailable falls back to local_ollama
     const allCooled = resolveComboFailoverTarget({
-      customChain: ['gemini-4-hydrogen-medium'],
+      customChain: ['gemini-helium-medium'],
       cacheDir: tmpDir,
       nowMs: t0 + 2000,
       localGpuAvailable: true,
@@ -458,7 +458,7 @@ test('6. Wave 3.5: OmniRoute Combo Failover Chains, Cooldown TTL & Swarm Directi
       swarmCtx: { role: 'coordinator', hasQuotaSignal: true },
       cacheDir: tmpDir,
     });
-    assert.match(dir.directiveEn, /gemini-4-neon-medium/);
+    assert.match(dir.directiveEn, /gemini-helium-high|gemini-4-neon-medium/);
     assert.doesNotMatch(dir.directiveEn, /claude-sonnet|gpt-oss/i);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

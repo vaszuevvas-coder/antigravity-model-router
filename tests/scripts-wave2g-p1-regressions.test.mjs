@@ -554,7 +554,7 @@ test('AUD-545 & AUD-547: capture-live-media reads real engine telemetry fields a
     assert.ok(Number.isInteger(telemetry.ramEngine.cachedFiles) && telemetry.ramEngine.cachedFiles > 0);
     assert.equal(telemetry.ramEngine.sliceLines, 80);
     assert.equal(typeof telemetry.ramEngine.searchHits, 'number');
-    assert.match(telemetry.triageExamples.S.label, /Hydrogen|Orchestrator|Neon|Flash/i);
+    assert.match(telemetry.triageExamples.S.label, /Helium|Hydrogen|Orchestrator|Neon|Flash/i);
     assert.match(telemetry.triageExamples.L.label, /Orchestrator|Neon|Carbon/i);
     assert.match(telemetry.triageExamples.XL.label, /Orchestrator|Neon|Carbon/i);
 

@@ -986,8 +986,8 @@ test('10. Orchestrator Synergy Persistence: Carbon Medium M/L/XL selector tips &
     state: { strategy: 'flash_dispatcher' },
   });
   assert.equal(mEcon.match, 'overprovisioned');
-  assert.match(mEcon.recommendedRu, /Hydrogen · Средний/);
-  assert.match(mEcon.tipRu, /Hydrogen · Средний/);
+  assert.match(mEcon.recommendedRu, /Helium · Средний/);
+  assert.match(mEcon.tipRu, /Helium · Средний/);
 
   for (const matrix2D of [
     { breadth: 'moderate', depth: 'integrated', riskMode: 'clear' },

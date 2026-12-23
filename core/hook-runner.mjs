@@ -1281,7 +1281,7 @@ export function buildCacheAlignedInjection(opts = {}) {
   if (cascadeAlert) {
     const escLabel = modelProfile?.isOrchestrator ? 'Cascade->Planner' : 'Cascade->Pro';
     const escAction = modelProfile?.isOrchestrator
-      ? 'Fix directly on Hydrogen if trivial, or hand back to Orchestrator planner if contract/plan needs revision.'
+      ? 'Fix directly on Helium/Hydrogen if trivial, or hand back to Orchestrator planner if contract/plan needs revision.'
       : 'Fix or escalate to Model:"pro".';
     if (typeof cascadeAlert === 'string' && cascadeAlert.trim()) {
       dynamicLines.push(`⚠️ [${escLabel}] ${cascadeAlert.trim()}`);
@@ -2406,11 +2406,11 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
       const orchReminder = !activeModelProfile?.isOrchestrator
         ? (isEnLang
             ? (isProSub
-                ? ` On dense/critical 1–3F or Deep tasks, prefer direct Neon · High (Neon · XHigh only for Deep × Critical-Blast / XL / security); on broad non-critical 4+F tasks, prefer Orchestrator (Neon · Medium/High) (-24% quota + fast Hydrogen edits), and include "💡 Mode tip" when active selector differs (if <plan_execute_protocol> or exit_plan_mode is active in your system prompt, UI is already in Orchestrator · ${activeDisp} — treat active selector as Orchestrator · ${activeDisp} and skip redundant standalone switch advice)!`
-                : ` On dense/critical 1–3F or Deep tasks, prefer direct Neon · High (Neon · XHigh / Carbon · High only for Deep × Critical-Blast / XL / security / long horizon); on broad non-critical 4+F tasks, prefer Orchestrator (Neon · Medium/High) (-24% quota + fast Hydrogen edits), and include "💡 Mode tip" when active selector differs (if <plan_execute_protocol> or exit_plan_mode is active in your system prompt, UI is already in Orchestrator · ${activeDisp} — treat active selector as Orchestrator · ${activeDisp} and skip redundant standalone switch advice)!`)
+                ? ` On dense/critical 1–3F or Deep tasks, prefer direct Neon · High (Neon · XHigh only for Deep × Critical-Blast / XL / security); on broad non-critical 4+F tasks, prefer Orchestrator (Neon · Medium/High) (-24% quota + fast Helium edits), and include "💡 Mode tip" when active selector differs (if <plan_execute_protocol> or exit_plan_mode is active in your system prompt, UI is already in Orchestrator · ${activeDisp} — treat active selector as Orchestrator · ${activeDisp} and skip redundant standalone switch advice)!`
+                : ` On dense/critical 1–3F or Deep tasks, prefer direct Neon · High (Neon · XHigh / Carbon · High only for Deep × Critical-Blast / XL / security / long horizon); on broad non-critical 4+F tasks, prefer Orchestrator (Neon · Medium/High) (-24% quota + fast Helium edits), and include "💡 Mode tip" when active selector differs (if <plan_execute_protocol> or exit_plan_mode is active in your system prompt, UI is already in Orchestrator · ${activeDisp} — treat active selector as Orchestrator · ${activeDisp} and skip redundant standalone switch advice)!`)
             : (isProSub
-                ? ` На плотных/критичных 1–3F и Deep-задачах ставь прямой Neon · Высокий (Neon · Сверхвысокий — только для Deep × Critical-Blast / XL / security); на широких некритичных 4+F — Orchestrator (Neon · Средний/Высокий) (-24% квоты + правки на Hydrogen) и добавляй "💡 Совет по режиму" при расхождении селектора (если <plan_execute_protocol> или exit_plan_mode активны в системном промпте, UI уже в Оркестратор · ${activeDisp} — считай его активным и не предлагай лишний переход)!`
-                : ` На плотных/критичных 1–3F и Deep-задачах ставь прямой Neon · Высокий (Neon · Сверхвысокий / Carbon · Высокий — только для Deep × Critical-Blast / XL / security / длинного горизонта); на широких некритичных 4+F — Orchestrator (Neon · Средний/Высокий) (-24% квоты + правки на Hydrogen) и добавляй "💡 Совет по режиму" при расхождении селектора (если <plan_execute_protocol> или exit_plan_mode активны в системном промпте, UI уже в Оркестратор · ${activeDisp} — считай его активным и не предлагай лишний переход)!`))
+                ? ` На плотных/критичных 1–3F и Deep-задачах ставь прямой Neon · Высокий (Neon · Сверхвысокий — только для Deep × Critical-Blast / XL / security); на широких некритичных 4+F — Orchestrator (Neon · Средний/Высокий) (-24% квоты + правки на Helium) и добавляй "💡 Совет по режиму" при расхождении селектора (если <plan_execute_protocol> или exit_plan_mode активны в системном промпте, UI уже в Оркестратор · ${activeDisp} — считай его активным и не предлагай лишний переход)!`
+                : ` На плотных/критичных 1–3F и Deep-задачах ставь прямой Neon · Высокий (Neon · Сверхвысокий / Carbon · Высокий — только для Deep × Critical-Blast / XL / security / длинного горизонта); на широких некритичных 4+F — Orchestrator (Neon · Средний/Высокий) (-24% квоты + правки на Helium) и добавляй "💡 Совет по режиму" при расхождении селектора (если <plan_execute_protocol> или exit_plan_mode активны в системном промпте, UI уже в Оркестратор · ${activeDisp} — считай его активным и не предлагай лишний переход)!`))
         : '';
       const splitTurnRec = isEnLang
         ? (prevTurnSnapshot.selectorRecommendedEn || prevTurnSnapshot.selectorRecommended || 'the optimal model')
@@ -2421,20 +2421,20 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
             : ` [AGY 2.35.2+ Split-Turn] Если после разведки смена модели на ${splitTurnRec} нужна, НЕ вызывай ask_question — выведи план + 3 пронумерованных варианта + компактную 2–3-строчную плашку \`> [!IMPORTANT]\` (\`${activeDisp}\` ⟶ \`${splitTurnRec}\`, пустая строка \`>\`, шкала \`▮▯▯▯..▮▮▮▮\`, причина курсивом + «💡 Совет по режиму») и заверши ход, чтобы следующее сообщение пошло на новой модели (либо добавь вариант "⏸ Завершить ход, чтобы я переключил модель", если ask_question нужен для развилок).`)
         : '';
       const carryExamplesEn = isProSub
-        ? 'Hydrogen · Medium/High, Neon · High/XHigh, Orchestrator (Neon · Medium/High/XHigh)'
-        : 'Hydrogen · Medium/High, Neon · High/XHigh, Carbon · High, Orchestrator (Neon · Medium/High/XHigh), Orchestrator (Carbon · High)';
+        ? 'Helium · Medium/High/XHigh, Hydrogen · Medium/High, Neon · High/XHigh, Orchestrator (Neon · Medium/High/XHigh)'
+        : 'Helium · Medium/High/XHigh, Hydrogen · Medium/High, Neon · High/XHigh, Carbon · High, Orchestrator (Neon · Medium/High/XHigh), Orchestrator (Carbon · High)';
       const carryHeavyEn = isProSub
         ? 'Neon · High/XHigh, Orchestrator (Neon · High)'
         : 'Neon · High/XHigh, Carbon · High, Orchestrator (Neon · High)';
       const carryExamplesRu = isProSub
-        ? 'Hydrogen · Средний/Высокий, Neon · Высокий/Сверхвысокий, Orchestrator (Neon · Средний/Высокий/Сверхвысокий)'
-        : 'Hydrogen · Средний/Высокий, Neon · Высокий/Сверхвысокий, Carbon · Высокий, Orchestrator (Neon · Средний/Высокий/Сверхвысокий), Orchestrator (Carbon · Высокий)';
+        ? 'Helium · Средний/Высокий/Сверхвысокий, Hydrogen · Средний/Высокий, Neon · Высокий/Сверхвысокий, Orchestrator (Neon · Средний/Высокий/Сверхвысокий)'
+        : 'Helium · Средний/Высокий/Сверхвысокий, Hydrogen · Средний/Высокий, Neon · Высокий/Сверхвысокий, Carbon · Высокий, Orchestrator (Neon · Средний/Высокий/Сверхвысокий), Orchestrator (Carbon · Высокий)';
       const carryHeavyRu = isProSub
         ? 'Neon · Высокий/Сверхвысокий, Orchestrator (Neon · Высокий)'
         : 'Neon · Высокий/Сверхвысокий, Carbon · Высокий, Orchestrator (Neon · Высокий)';
       const carryLine = isEnLang
-        ? `🧭 [Post-Scout AI Triage | Active Selector: ${activeDisp}] Base final scope (S/M/L/XL) & optimal model strictly on the files you just inspected (override pre-read ~${prevTurnSnapshot.grade || 'M'} if code is simpler or deeper), and keep EN chat, ask_question ("Scope", "Recommended power", "💡 Mode tip" if optimal != ${activeDisp}), and option #1 100% synchronized; ALWAYS include explicit thinking/planner depth for BOTH standalone models AND Orchestrator (e.g. ${carryExamplesEn} — never bare model or bare Orchestrator names). If post-scout downgrades scope to S (or routine M), MUST also downgrade Recommended power to Hydrogen · Medium (for S) or Hydrogen · Medium/High (for routine M) — NEVER echo a heavy active selector (${carryHeavyEn}) for an S task, and append "💡 Mode tip" when active selector is heavier.${orchReminder}${splitTurnReminder}`
-        : `🧭 [Post-Scout AI Triage | Active Selector: ${activeDisp}] Base final scope (S/M/L/XL) & optimal model strictly on the files you just inspected (override pre-read ~${prevTurnSnapshot.grade || 'M'} if code is simpler or deeper), and keep RU chat, ask_question ("Объём", "Рекомендуемая мощность", "💡 Совет по режиму" if optimal != ${activeDisp}), and option #1 100% synchronized; ALWAYS include explicit thinking/planner depth for BOTH standalone models AND Orchestrator (e.g. ${carryExamplesRu} — never bare model or bare Orchestrator names). Если после разведки объём понижен до S (или рутинного M), ОБЯЗАЛЬНО понизь и «Рекомендуемая мощность» до Hydrogen · Средний (для S) или Hydrogen · Средний/Высокий (для рутинного M) — НИКОГДА не копируй тяжёлый активный селектор (${carryHeavyRu}) для задачи S, и добавь «💡 Совет по режиму» при избыточном селекторе.${orchReminder}${splitTurnReminder}`;
+        ? `🧭 [Post-Scout AI Triage | Active Selector: ${activeDisp}] Base final scope (S/M/L/XL) & optimal model strictly on the files you just inspected (override pre-read ~${prevTurnSnapshot.grade || 'M'} if code is simpler or deeper), and keep EN chat, ask_question ("Scope", "Recommended power", "💡 Mode tip" if optimal != ${activeDisp}), and option #1 100% synchronized; ALWAYS include explicit thinking/planner depth for BOTH standalone models AND Orchestrator (e.g. ${carryExamplesEn} — never bare model or bare Orchestrator names). If post-scout downgrades scope to S (or routine M), MUST also downgrade Recommended power to Helium · Medium (for S) or Helium · Medium/High (for routine M) — NEVER echo a heavy active selector (${carryHeavyEn}) for an S task, and append "💡 Mode tip" when active selector is heavier.${orchReminder}${splitTurnReminder}`
+        : `🧭 [Post-Scout AI Triage | Active Selector: ${activeDisp}] Base final scope (S/M/L/XL) & optimal model strictly on the files you just inspected (override pre-read ~${prevTurnSnapshot.grade || 'M'} if code is simpler or deeper), and keep RU chat, ask_question ("Объём", "Рекомендуемая мощность", "💡 Совет по режиму" if optimal != ${activeDisp}), and option #1 100% synchronized; ALWAYS include explicit thinking/planner depth for BOTH standalone models AND Orchestrator (e.g. ${carryExamplesRu} — never bare model or bare Orchestrator names). Если после разведки объём понижен до S (или рутинного M), ОБЯЗАЛЬНО понизь и «Рекомендуемая мощность» до Helium · Средний (для S) или Helium · Средний/Высокий (для рутинного M) — НИКОГДА не копируй тяжёлый активный селектор (${carryHeavyRu}) для задачи S, и добавь «💡 Совет по режиму» при избыточном селекторе.${orchReminder}${splitTurnReminder}`;
       thinkingBudgetHint = thinkingBudgetHint ? `${thinkingBudgetHint}\n${carryLine}` : carryLine;
       if (!prevTurnSnapshot.carryOverSent) {
         try {
@@ -2754,7 +2754,7 @@ export async function handlePreInvocation(payload = {}, rawState = {}) {
         quotaPacerMod.recordQuotaTurnSample({
           tier: (activeModelProfile?.tier && activeModelProfile.tier !== 'unknown')
             ? activeModelProfile.tier
-            : (activeModelProfile?.isOrchestrator ? 'orchestrator' : 'hydrogen'),
+            : (activeModelProfile?.isOrchestrator ? 'orchestrator' : 'helium'),
           thinkingLevel: activeModelProfile?.thinkingLevel || undefined,
           convoId,
           tokens: Math.round((userInput.length || 0) / 3),
@@ -2875,8 +2875,8 @@ function evaluateSubagentInvokeGuard({ args = {}, convoId = 'default', modelProf
     return {
       decision: 'deny',
       reason: isEn
-        ? `🛡️ [Subagent Schema Guard] Invalid invoke_subagent Model:"${String(args.Model)}". Allowed values are strictly: "inherit", "flash_lite", "flash", "pro" (NEVER "hydrogen", "neon", or "carbon").`
-        : `🛡️ [Subagent Schema Guard] Недопустимое значение invoke_subagent Model:"${String(args.Model)}". Разрешены строго: "inherit", "flash_lite", "flash", "pro" (НИКОГДА "hydrogen", "neon" или "carbon").`,
+        ? `🛡️ [Subagent Schema Guard] Invalid invoke_subagent Model:"${String(args.Model)}". Allowed values are strictly: "inherit", "flash_lite", "flash", "pro" (NEVER "helium", "hydrogen", "neon", or "carbon").`
+        : `🛡️ [Subagent Schema Guard] Недопустимое значение invoke_subagent Model:"${String(args.Model)}". Разрешены строго: "inherit", "flash_lite", "flash", "pro" (НИКОГДА "helium", "hydrogen", "neon" или "carbon").`,
     };
   }
   const workspace = String(args.Workspace || 'inherit').toLowerCase();
@@ -2887,11 +2887,11 @@ function evaluateSubagentInvokeGuard({ args = {}, convoId = 'default', modelProf
   let warningKey = '';
   let reason = '';
 
-  if ((modelProfile?.isOrchestrator || modelProfile?.isHydrogen || modelProfile?.isNeon) && subModel === 'flash' && isWriteWork) {
+  if ((modelProfile?.isOrchestrator || modelProfile?.isHelium || modelProfile?.isHydrogen || modelProfile?.isNeon) && subModel === 'flash' && isWriteWork) {
     warningKey = `flash_downgrade::${convoId}::${typeName}`;
     reason = isEn
-      ? '🛡️ [Hydrogen/Neon/Orchestrator Subagent Guard] Do not downgrade code edits to Model:"flash" (3.8 Flash). Apply edits directly on Hydrogen/Neon or pass Model:"inherit" (a retry will be allowed automatically).'
-      : '🛡️ [Hydrogen/Neon/Orchestrator Subagent Guard] Не понижайте правки кода до Model:"flash" (3.8 Flash). Выполняйте правки напрямую на Hydrogen/Neon или укажите Model:"inherit" (повторный вызов пропустит принудительно).';
+      ? '🛡️ [Helium/Hydrogen/Neon/Orchestrator Subagent Guard] Do not downgrade code edits to Model:"flash" (3.8 Flash). Apply edits directly on Helium/Hydrogen/Neon or pass Model:"inherit" (a retry will be allowed automatically).'
+      : '🛡️ [Helium/Hydrogen/Neon/Orchestrator Subagent Guard] Не понижайте правки кода до Model:"flash" (3.8 Flash). Выполняйте правки напрямую на Helium/Hydrogen/Neon или укажите Model:"inherit" (повторный вызов пропустит принудительно).';
   } else if (isWriteWork && workspace === 'inherit') {
     const guardFile = join(getCacheDir(), 'subagent-guard.json');
     let recentConcurrent = false;
@@ -4233,7 +4233,7 @@ export async function handlePostToolUse(payload = {}, rawState = {}, opts = {}) 
         try {
           await loadDepsByNames(['quotaPacer']);
           quotaPacerMod?.recordComboProviderCooldown?.({
-            modelOrTier: payload.modelName || 'hydrogen',
+            modelOrTier: payload.modelName || 'helium',
             reason: 'quota_429',
           });
         } catch {}

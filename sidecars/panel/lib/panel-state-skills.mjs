@@ -321,7 +321,7 @@ export const DEFAULT_STATE = {
   confirmThreshold: 'M',
   orchestratorSmartSynergy: true,
   swarmMode: 'auto_xl',
-  swarmWorkerTier: 'hydrogen_auto',
+  swarmWorkerTier: 'helium_auto',
   swarmAutoVerifier: true,
   swarmQuotaFailover: true,
   panelTheme: 'glass_teal',
@@ -429,7 +429,7 @@ const VALID_THRESHOLDS = new Set(['ALL', 'S', 'M', 'L', 'XL', 'OFF']);
 
 const VALID_SWARM_MODES = new Set(['auto_xl', 'aggressive_l', 'manual_only', 'off', 'always_ask', 'auto_all']);
 
-const VALID_SWARM_TIERS = new Set(['hydrogen_auto', 'neon_auto', 'inherit', 'carbon_auto']);
+const VALID_SWARM_TIERS = new Set(['helium_auto', 'hydrogen_auto', 'neon_auto', 'inherit', 'carbon_auto']);
 
 const VALID_THEMES = new Set(['glass_teal', 'swiss_mono_light']);
 const VALID_PANEL_VIEW_MODES = new Set(['full', 'lite']);
@@ -580,7 +580,7 @@ export function sanitizeStatePatch(patch = {}, options = {}) {
         break;
       case 'swarmWorkerTier': {
         if (typeof val === 'string') {
-          if (val === 'argon_auto') out[key] = 'hydrogen_auto';
+          if (val === 'argon_auto') out[key] = 'helium_auto';
           else if (VALID_SWARM_TIERS.has(val)) out[key] = val;
         }
         break;
@@ -950,7 +950,7 @@ const SKILL_RU_HINTS = {
   'generative_ui': 'Включается сам, когда полезно показать в чате интерактивную схему, график, диаграмму или HTML-виджет',
   'mcp-app-development': 'Включается сам при создании и отладке интерактивных интерфейсов (Apps / side panes) для MCP-инструментов',
   'permissioned-github': 'Помогает корректно работать с GitHub и запрашивать нужные разрешения при ограничениях доступа',
-  'swarm': 'Включается на масштабных XL-задачах: параллельные авторы на Hydrogen в своих ветках + проверка Ревизором',
+  'swarm': 'Включается на масштабных XL-задачах: параллельные авторы на Helium в своих ветках + проверка Ревизором',
   'swarm_monitor': 'Служебный сторож внутри Роя: будит команду, если все воркеры одновременно замолчали',
   'swarm_narrator': 'Служебный координатор-хроникёр Роя: поддерживает актуальную обзорную сводку (Overview) для пользователя',
   'swarm_pane': 'Обновляет план и скриншот-таймлайн в обзорной вкладке панели Роя (Swarm Overview)',

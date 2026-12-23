@@ -35,9 +35,13 @@
 
     function getSwarmTierHint(tierKey) {
       const map = {
+        helium_auto: L(
+          'авторы правок автоматически сядут на быстрый Gemini Helium (-40% токенов) в ветках share',
+          'workers automatically code on fast Gemini Helium (-40% output tokens) in share workspaces'
+        ),
         hydrogen_auto: L(
-          'авторы правок автоматически сядут на быстрый Gemini 4 Hydrogen в ветках share',
-          'workers automatically code on fast Gemini 4 Hydrogen in share workspaces'
+          'авторы правок автоматически сядут на совместимый Gemini 4 Hydrogen в ветках share',
+          'workers automatically code on legacy Gemini 4 Hydrogen in share workspaces'
         ),
         neon_auto: L(
           'авторы правок будут работать на мощной кодинг-модели Gemini 4 Neon в ветках share',
@@ -52,7 +56,7 @@
           'all Swarm workers inherit the currently selected chat model'
         )
       };
-      return map[tierKey] || map.hydrogen_auto;
+      return map[tierKey] || map.helium_auto;
     }
 
     function renderSwarmTelemetry(sw, s) {
@@ -65,10 +69,10 @@
 
       const activeSub = s && s.subscriptionTier === 'ultra' ? 'ultra' : 'pro';
       const modeKey = (s && s.swarmMode) ? s.swarmMode : 'auto_xl';
-      const rawTierKey = (s && s.swarmWorkerTier) ? s.swarmWorkerTier : 'hydrogen_auto';
+      const rawTierKey = (s && s.swarmWorkerTier) ? s.swarmWorkerTier : 'helium_auto';
       const tierKey = activeSub === 'pro' && rawTierKey === 'carbon_auto'
         ? 'neon_auto'
-        : (rawTierKey === 'hydrogen_auto' || rawTierKey === 'neon_auto' || rawTierKey === 'carbon_auto' || rawTierKey === 'inherit' ? rawTierKey : 'hydrogen_auto');
+        : (rawTierKey === 'helium_auto' || rawTierKey === 'hydrogen_auto' || rawTierKey === 'neon_auto' || rawTierKey === 'carbon_auto' || rawTierKey === 'inherit' ? rawTierKey : 'helium_auto');
       const tierHint = getSwarmTierHint(tierKey);
       const isSwarmActive = Boolean(sw && sw.active && sw.totalSpawned > 0);
       const topSwarmCnt = document.getElementById('behaviorTopCountSwarm');
@@ -81,8 +85,11 @@
         const titlePart = sw.title ? (L('«', '"') + sw.title + L('»', '"')) : L('Активный Рой', 'Active Swarm');
         headEl.textContent = titlePart + L(' · В строю: ', ' · Active: ') + sw.activeWorkers + L(' из ', ' of ') + sw.totalSpawned;
         badgeEl.className = 'swarm-pill';
+        const fastLabel = (sw.heliumWorkers > 0)
+          ? ('Helium: ' + sw.heliumWorkers + (sw.hydrogenWorkers > 0 ? (' · Hydrogen: ' + sw.hydrogenWorkers) : ''))
+          : ('Hydrogen: ' + (sw.hydrogenWorkers || 0));
         const neonPart = (sw.neonWorkers > 0) ? (' · Neon: ' + sw.neonWorkers) : '';
-        badgeEl.textContent = 'Hydrogen: ' + (sw.hydrogenWorkers || 0) + neonPart + L(' · Проверок: ', ' · Verifiers: ') + (sw.verifiers || 0);
+        badgeEl.textContent = fastLabel + neonPart + L(' · Проверок: ', ' · Verifiers: ') + (sw.verifiers || 0);
 
         const extras = [];
         extras.push(L('Авторов: ', 'Authors: ') + (sw.authors || 0));
@@ -97,7 +104,7 @@
         if (aliveMembers.length > 0) {
           chipsBar.style.display = 'flex';
           chipsBar.innerHTML = aliveMembers.slice(0, 10).map((m) => {
-            const cls = m.role === 'verifier' ? 'swarm-chip verifier' : (m.isHydrogen ? 'swarm-chip hydrogen' : (m.isNeon ? 'swarm-chip neon' : 'swarm-chip'));
+            const cls = m.role === 'verifier' ? 'swarm-chip verifier' : ((m.isHelium || m.isHydrogen) ? 'swarm-chip hydrogen' : (m.isNeon ? 'swarm-chip neon' : 'swarm-chip'));
             const wsBadge = m.workspace === 'share' ? ' [share]' : '';
             return '<span class="' + cls + '" title="' + L('Модель: ', 'Model: ') + escapeHtml(m.model || 'inherit') + '">@' + escapeHtml(m.name) + wsBadge + '</span>';
           }).join('');
@@ -114,7 +121,11 @@
 
         const shortTier = tierKey === 'neon_auto'
           ? 'Neon'
-          : (tierKey === 'carbon_auto' ? 'Carbon' : (tierKey === 'inherit' ? L('модель чата', 'chat model') : 'Hydrogen'));
+          : (tierKey === 'carbon_auto'
+              ? 'Carbon'
+              : (tierKey === 'inherit'
+                  ? L('модель чата', 'chat model')
+                  : (tierKey === 'hydrogen_auto' ? 'Hydrogen' : 'Helium')));
         if (modeKey === 'off') {
           headEl.textContent = L('Командный Рой отключён', 'Agent Swarm disabled');
           detailsEl.textContent = L(
@@ -162,8 +173,11 @@
         const isSwarmActive = Boolean(sw && sw.active && sw.totalSpawned > 0);
         if (isSwarmActive) {
           badgeEl.className = 'swarm-pill';
+          const fastLabel = (sw.heliumWorkers > 0)
+            ? ('Helium: ' + sw.heliumWorkers + (sw.hydrogenWorkers > 0 ? (' · Hydrogen: ' + sw.hydrogenWorkers) : ''))
+            : ('Hydrogen: ' + (sw.hydrogenWorkers || 0));
           const neonPart = (sw.neonWorkers > 0) ? (' · Neon: ' + sw.neonWorkers) : '';
-          badgeEl.textContent = 'Hydrogen: ' + (sw.hydrogenWorkers || 0) + neonPart + L(' · Проверок: ', ' · Verifiers: ') + (sw.verifiers || 0);
+          badgeEl.textContent = fastLabel + neonPart + L(' · Проверок: ', ' · Verifiers: ') + (sw.verifiers || 0);
         } else {
           badgeEl.className = 'swarm-pill idle';
           badgeEl.textContent = modeKey === 'off' ? L('Откл.', 'Off') : L('Дежурный', 'Standby');
@@ -182,13 +196,16 @@
 
     function formatComboModelHuman(raw) {
       const s = String(raw || '').trim().toLowerCase();
-      if (!s || s === 'ready') return 'Hydrogen';
+      if (!s || s === 'ready') return 'Helium';
       if (s.includes('local_ollama') || s.includes('ollama')) return L('Локальная GPU', 'Local GPU');
       if (s.includes('orchestrator_carbon')) return 'Orch · Carbon';
       if (s.includes('orchestrator_neon') || s === 'orchestrator') return 'Orch · Neon';
+      if (s.includes('helium')) return 'Helium';
       if (s.includes('hydrogen')) return 'Hydrogen';
       if (s.includes('neon')) return 'Neon';
       if (s.includes('carbon')) return 'Carbon';
+      if (s.includes('claude') && s.includes('opus')) return 'Claude Opus';
+      if (s.includes('claude') && s.includes('sonnet')) return 'Claude Sonnet';
       return String(raw);
     }
 
@@ -645,14 +662,17 @@
 
     function formatQuotaTierDisplay(tierKey) {
       const map = {
+        helium: 'Helium',
         hydrogen: 'Hydrogen',
         orchestrator: 'Orch',
         orchestrator_neon: 'Orch · Neon',
         orchestrator_carbon: 'Orch · Carbon',
         neon: 'Neon',
         carbon: 'Carbon',
+        claude_sonnet: 'Claude Sonnet',
+        claude_opus: 'Claude Opus',
       };
-      return map[tierKey] || 'Hydrogen';
+      return map[tierKey] || 'Helium';
     }
 
     function syncStatsSmartAlertVisibility(status, hasCooldowns) {
@@ -682,7 +702,7 @@
       const comboObj = (qp && qp.combo) || (src && src.combo) || null;
       const comboHuman = comboObj && comboObj.selected
         ? formatComboModelHuman(comboObj.selected)
-        : 'Hydrogen';
+        : 'Helium';
 
       if (statusEl) statusEl.textContent = L('Субагенты (5 ч):', 'Subagents (5h):');
       if (valEl) {
@@ -1740,10 +1760,10 @@
         btn.classList.toggle('active', btn.dataset.val === activeSwarmMode);
       });
 
-      const rawSwarmTier = s.swarmWorkerTier || 'hydrogen_auto';
+      const rawSwarmTier = s.swarmWorkerTier || 'helium_auto';
       const activeSwarmTier = activeSubTier === 'pro' && rawSwarmTier === 'carbon_auto'
         ? 'neon_auto'
-        : (rawSwarmTier === 'hydrogen_auto' || rawSwarmTier === 'neon_auto' || rawSwarmTier === 'carbon_auto' || rawSwarmTier === 'inherit' ? rawSwarmTier : 'hydrogen_auto');
+        : (rawSwarmTier === 'helium_auto' || rawSwarmTier === 'hydrogen_auto' || rawSwarmTier === 'neon_auto' || rawSwarmTier === 'carbon_auto' || rawSwarmTier === 'inherit' ? rawSwarmTier : 'helium_auto');
       document.querySelectorAll('#swarmWorkerTierGroup button').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.val === activeSwarmTier);
       });
@@ -3039,8 +3059,8 @@
               'Ultra Tier: unlocks the full model lineup — including Orchestrator (Carbon), Carbon, and extended Swarm worker tiers.'
             )
           : L(
-              'Подписка Pro: бережёт квоту — Hydrogen на S/M и Orchestrator (Neon) на сложных задачах.',
-              'Pro Tier: saves quota — Hydrogen on S/M and Orchestrator (Neon) on complex tasks.'
+              'Подписка Pro: бережёт квоту — Helium на S/M и Orchestrator (Neon) на сложных задачах.',
+              'Pro Tier: saves quota — Helium on S/M and Orchestrator (Neon) on complex tasks.'
             );
       }
       const gateNoteEl = document.getElementById('subscriptionTierGateNote');
@@ -3067,24 +3087,36 @@
       if (synLblEl) {
         synLblEl.title = cleanTier === 'ultra'
           ? L(
-              'Когда выбран Orchestrator (Neon / Carbon), штатный движок сам передаёт правки на Hydrogen (-24% квоты), поэтому на S/M лишние опросы не показываются',
-              'When Orchestrator (Neon / Carbon) is selected, the native engine delegates edits to Hydrogen (-24% quota), skipping extra S/M prompts'
+              'Когда выбран Orchestrator (Neon / Carbon), штатный движок сам передаёт правки на Helium (-24% квоты), поэтому на S/M лишние опросы не показываются',
+              'When Orchestrator (Neon / Carbon) is selected, the native engine delegates edits to Helium (-24% quota), skipping extra S/M prompts'
             )
           : L(
-              'Когда выбран Orchestrator (Neon), штатный движок сам передаёт правки на Hydrogen (-24% квоты), поэтому на S/M лишние опросы не показываются',
-              'When Orchestrator (Neon) is selected, the native engine delegates edits to Hydrogen (-24% quota), skipping extra S/M prompts'
+              'Когда выбран Orchestrator (Neon), штатный движок сам передаёт правки на Helium (-24% квоты), поэтому на S/M лишние опросы не показываются',
+              'When Orchestrator (Neon) is selected, the native engine delegates edits to Helium (-24% quota), skipping extra S/M prompts'
+            );
+      }
+      const swHelBtn = document.getElementById('btnSwarmTierHelium');
+      if (swHelBtn) {
+        swHelBtn.title = cleanTier === 'ultra'
+          ? L(
+              'Координатор планирует на вашей основной модели (Neon/Carbon), а рабочие авторы пишут код на быстром Gemini Helium (-40% токенов) в изолированных ветках share',
+              'Coordinator plans on your main model (Neon/Carbon) while workers code on fast Gemini Helium (-40% output tokens) in isolated share workspaces'
+            )
+          : L(
+              'Координатор планирует на вашей основной модели (Neon), а рабочие авторы пишут код на быстром Gemini Helium (-40% токенов) в изолированных ветках share',
+              'Coordinator plans on your main model (Neon) while workers code on fast Gemini Helium (-40% output tokens) in isolated share workspaces'
             );
       }
       const swHydBtn = document.getElementById('btnSwarmTierHydrogen');
       if (swHydBtn) {
         swHydBtn.title = cleanTier === 'ultra'
           ? L(
-              'Координатор планирует на вашей основной модели (Neon/Carbon), а рабочие авторы пишут код на быстром Gemini 4 Hydrogen в изолированных ветках share',
-              'Coordinator plans on your main model (Neon/Carbon) while workers code on fast Gemini 4 Hydrogen in isolated share workspaces'
+              'Координатор планирует на вашей основной модели (Neon/Carbon), а рабочие авторы пишут код на совместимом Gemini 4 Hydrogen в изолированных ветках share',
+              'Coordinator plans on your main model (Neon/Carbon) while workers code on legacy Gemini 4 Hydrogen in isolated share workspaces'
             )
           : L(
-              'Координатор планирует на вашей основной модели (Neon), а рабочие авторы пишут код на быстром Gemini 4 Hydrogen в изолированных ветках share',
-              'Coordinator plans on your main model (Neon) while workers code on fast Gemini 4 Hydrogen in isolated share workspaces'
+              'Координатор планирует на вашей основной модели (Neon), а рабочие авторы пишут код на совместимом Gemini 4 Hydrogen в изолированных ветках share',
+              'Coordinator plans on your main model (Neon) while workers code on legacy Gemini 4 Hydrogen in isolated share workspaces'
             );
       }
     }
@@ -3096,12 +3128,13 @@
         patch.swarmWorkerTier = 'neon_auto';
       } else if (
         currentState.swarmWorkerTier &&
+        currentState.swarmWorkerTier !== 'helium_auto' &&
         currentState.swarmWorkerTier !== 'hydrogen_auto' &&
         currentState.swarmWorkerTier !== 'neon_auto' &&
         currentState.swarmWorkerTier !== 'carbon_auto' &&
         currentState.swarmWorkerTier !== 'inherit'
       ) {
-        patch.swarmWorkerTier = 'hydrogen_auto';
+        patch.swarmWorkerTier = 'helium_auto';
       }
       void updateState(patch);
     }

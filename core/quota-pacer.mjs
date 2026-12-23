@@ -18,12 +18,15 @@ const getDefaultCacheDir = () => resolveTunnelCacheDir(PLUGIN_ROOT);
 const BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 const TIER_WEIGHTS = {
+  helium: 0.75,
   hydrogen: 1.0,
   orchestrator: 1.35,
   orchestrator_neon: 1.35,
   orchestrator_carbon: 1.75,
   neon: 2.2,
+  claude_sonnet: 2.2,
   carbon: 3.5,
+  claude_opus: 3.8,
   unknown: 1.4,
 };
 
@@ -81,7 +84,12 @@ function normalizeTierKey(rawTier = '') {
   }
   if (s.includes('carbon') || s.includes('карбон')) return 'carbon';
   if (s.includes('neon') || s.includes('неон')) return 'neon';
+  if (s.includes('helium') || s.includes('гелий')) return 'helium';
   if (s.includes('hydrogen') || s.includes('водород')) return 'hydrogen';
+  if (s.includes('claude')) {
+    if (s.includes('opus')) return 'claude_opus';
+    if (s.includes('sonnet')) return 'claude_sonnet';
+  }
   return 'unknown';
 }
 
@@ -93,6 +101,9 @@ function canonicalizeCooldownKey(rawModelOrTier = '') {
   if (tier.startsWith('orchestrator')) return tier;
 
   const think = normalizeThinkingKey('', trimmed);
+  if (tier === 'helium') {
+    return think ? `gemini-helium-${think}` : 'helium';
+  }
   if (tier === 'hydrogen' || tier === 'neon' || tier === 'carbon') {
     if (trimmed.includes('gemini') || think) {
       return `gemini-4-${tier}-${think || 'medium'}`;
@@ -120,10 +131,10 @@ function resolveCachePaths(cacheDir = '', { createDir = true } = {}) {
 }
 
 export const DEFAULT_COMBO_CHAINS = {
-  deep_architect: ['orchestrator_carbon', 'orchestrator_neon', 'gemini-4-neon-high', 'gemini-4-hydrogen-high'],
-  daily_coding: ['gemini-4-hydrogen-medium', 'orchestrator_neon', 'gemini-4-neon-medium', 'gemini-4-hydrogen-high'],
-  swarm_worker: ['gemini-4-hydrogen-medium', 'gemini-4-neon-medium', 'gemini-4-hydrogen-high'],
-  budget_fast: ['gemini-4-hydrogen-medium', 'gemini-4-hydrogen-low', 'local_ollama'],
+  deep_architect: ['orchestrator_carbon', 'orchestrator_neon', 'gemini-4-neon-high', 'gemini-helium-xhigh', 'gemini-helium-high', 'gemini-4-hydrogen-high'],
+  daily_coding: ['gemini-helium-medium', 'gemini-helium-high', 'orchestrator_neon', 'gemini-4-neon-medium', 'gemini-4-hydrogen-medium'],
+  swarm_worker: ['gemini-helium-medium', 'gemini-helium-high', 'gemini-4-neon-medium', 'gemini-4-hydrogen-medium'],
+  budget_fast: ['gemini-helium-medium', 'gemini-helium-low', 'gemini-4-hydrogen-medium', 'local_ollama'],
 };
 
 const QUOTA_PACER_SCHEMA_VERSION = 2;
@@ -326,18 +337,18 @@ export function computeQuotaBurnForecast(eventsOrSamples = null, state = {}) {
   let recommendationEn = 'Quota burn rate is calm — normal workflow pace is safe.';
   if (status === 'critical') {
     recommendationRu = isUltra
-      ? 'Высокий темп расхода: перенесите рутинные S/M правки на Hydrogen или сделайте паузу между тяжёлыми прогонами.'
-      : 'Критический темп расхода на Pro: переключите рутину S/M на Hydrogen / Orchestrator (Neon), чтобы сберечь лимит.';
+      ? 'Высокий темп расхода: перенесите рутинные S/M правки на Helium или сделайте паузу между тяжёлыми прогонами.'
+      : 'Критический темп расхода на Pro: переключите рутину S/M на Helium / Orchestrator (Neon), чтобы сберечь лимит.';
     recommendationEn = isUltra
-      ? 'High burn rate: offload routine S/M edits to Hydrogen or pause between heavy runs.'
-      : 'Critical burn rate on Pro: switch S/M routine work to Hydrogen / Orchestrator (Neon) to protect quota.';
+      ? 'High burn rate: offload routine S/M edits to Helium or pause between heavy runs.'
+      : 'Critical burn rate on Pro: switch S/M routine work to Helium / Orchestrator (Neon) to protect quota.';
   } else if (status === 'elevated') {
     recommendationRu = isUltra
-      ? 'Повышенный темп: Orchestrator (Carbon) экономит квоту на правках за счёт авто-передачи на Hydrogen.'
-      : 'Повышенный темп квоты: для мелких правок лучше использовать Hydrogen вместо ручного Neon/Carbon.';
+      ? 'Повышенный темп: Orchestrator (Carbon) экономит квоту на правках за счёт авто-передачи на Helium.'
+      : 'Повышенный темп квоты: для мелких правок лучше использовать Helium вместо ручного Neon/Carbon.';
     recommendationEn = isUltra
-      ? 'Elevated burn rate: Orchestrator (Carbon) saves quota by routing edits to Hydrogen.'
-      : 'Elevated burn rate: prefer Hydrogen over manual Neon/Carbon for small edits.';
+      ? 'Elevated burn rate: Orchestrator (Carbon) saves quota by routing edits to Helium.'
+      : 'Elevated burn rate: prefer Helium over manual Neon/Carbon for small edits.';
   }
 
   return {
@@ -536,7 +547,7 @@ export function resolveComboFailoverTarget(opts = {}) {
     ? customChain.map((m) => asStr(m, 96).trim()).filter(Boolean)
     : (Object.hasOwn(DEFAULT_COMBO_CHAINS, comboName) ? [...DEFAULT_COMBO_CHAINS[comboName]] : [...DEFAULT_COMBO_CHAINS.daily_coding]);
   const filteredChain = isProSub ? rawChain.filter((c) => !c.toLowerCase().includes('carbon')) : rawChain;
-  const chain = filteredChain.length > 0 ? filteredChain : ['gemini-4-neon-high', 'gemini-4-hydrogen-medium'];
+  const chain = filteredChain.length > 0 ? filteredChain : ['gemini-4-neon-high', 'gemini-helium-medium'];
 
   const baseCache = asStr(cacheDir, 1024).trim() ? resolve(asStr(cacheDir, 1024).trim()) : getDefaultCacheDir();
   const comboFile = join(baseCache, 'combo-cooldowns.json');
@@ -579,7 +590,7 @@ export function resolveComboFailoverTarget(opts = {}) {
   const localOfflineFallback = allExhausted && localGpuAvailable ? 'local_ollama' : '';
   if (allExhausted) {
     const firstCloud = chain.find((c) => c.toLowerCase() !== 'local_ollama');
-    selected = localOfflineFallback || firstCloud || chain[0] || 'gemini-4-hydrogen-medium';
+    selected = localOfflineFallback || firstCloud || chain[0] || 'gemini-helium-medium';
   }
 
   return {

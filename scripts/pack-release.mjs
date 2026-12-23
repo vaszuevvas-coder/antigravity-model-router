@@ -239,7 +239,7 @@ export function createSanitizedDefaultState(rawState = {}) {
   return {
     ...base,
     subscriptionTier: 'pro',
-    swarmWorkerTier: 'hydrogen_auto',
+    swarmWorkerTier: 'helium_auto',
     panelTheme: 'glass_teal',
     panelCustomColors: {},
     panelViewMode: 'full',

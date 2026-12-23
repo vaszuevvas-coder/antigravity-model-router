@@ -84,32 +84,32 @@ function loadCliRouterState() {
 function mapModelToGemini4Route(grade, recommendedModel = '', { batch = false, subscriptionTier = 'pro' } = {}) {
   const isUltra = subscriptionTier === 'ultra';
   const batchNote = batch
-    ? ' | Batch API (-50%): $0.75/$3.75 (Hydrogen), $1.50/$7.50 (Neon)'
+    ? ' | Batch API (-50%): $0.75/$3.75 (Helium/Hydrogen), $1.50/$7.50 (Neon)'
     : ' | Implicit Cache >=4096 tok prefix & >=2050 tok turn delta';
   if (grade === 'L' || grade === 'XL' || recommendedModel === 'pro') {
     return {
       primary: isUltra
         ? 'Orchestrator (Neon · High/XHigh) / Orchestrator (Carbon · High) / gemini-4-neon (XHigh)'
         : 'Orchestrator (Neon · High/XHigh) / gemini-4-neon (XHigh)',
-      scout: 'gemini-flash-lite (scout) / gemini-4-hydrogen (Medium) or gemini-4-neon (Medium) (workers)',
+      scout: 'gemini-flash-lite (scout) / gemini-helium (Medium/High) or gemini-4-neon (Medium) (workers)',
       mode: isUltra
-        ? `Planner (Neon · High / Carbon · High) + Executor (Hydrogen · Medium)${batch ? ' [Batch Mode]' : ''}`
-        : `Planner (Neon · High) + Executor (Hydrogen · Medium)${batch ? ' [Batch Mode]' : ''}`,
+        ? `Planner (Neon · High / Carbon · High) + Executor (Helium · Medium/High)${batch ? ' [Batch Mode]' : ''}`
+        : `Planner (Neon · High) + Executor (Helium · Medium/High)${batch ? ' [Batch Mode]' : ''}`,
       thinkingBudget: `Unthrottled Compact EN Thinking (set max_output_tokens >= 32768; preserve thoughtSignature)${batchNote}`,
     };
   }
   if (grade === 'M') {
     return {
-      primary: 'gemini-4-hydrogen (Medium/High) at $1.50/$7.50 (escalate to Neon · High $3/$15 only on Deep/Blast)',
+      primary: 'gemini-helium (Medium/High) at $1.50/$7.50 (-40% output tokens vs Hydrogen; escalate to Neon · High $3/$15 only on Deep/Blast)',
       scout: 'gemini-flash-lite',
-      mode: `Direct Hydrogen Editor + CLI Guardrails${batch ? ' [Batch Mode]' : ''}`,
-      thinkingBudget: `Compact EN Thinking (medium default; preserve thoughtSignature)${batchNote}`,
+      mode: `Direct Helium Editor + CLI Guardrails${batch ? ' [Batch Mode]' : ''}`,
+      thinkingBudget: `Compact EN Thinking (medium/high default; preserve thoughtSignature)${batchNote}`,
     };
   }
   return {
-    primary: 'gemini-4-hydrogen (Medium)',
+    primary: 'gemini-helium (Medium)',
     scout: 'none (Zero-Turn CLI)',
-    mode: `Single-Shot Fast Hydrogen${batch ? ' [Batch Mode]' : ''}`,
+    mode: `Single-Shot Fast Helium${batch ? ' [Batch Mode]' : ''}`,
     thinkingBudget: `Minimal/Medium EN Thinking${batchNote}`,
   };
 }
@@ -1273,7 +1273,7 @@ async function main() {
     const bayes = getBayesianSummary(dir, { subscriptionTier: cliState?.subscriptionTier });
     const cb = getCircuitState({ workspaceRoot: dir });
     console.log(status.formatted);
-    console.log(`🤖 [Gemini 4 Profile] Executor: Hydrogen ($1.50/$7.50, Index 51–54) | Coding Sweet-Spot: Neon ($3/$15, Index 61) | Architect: Orchestrator (Neon/Carbon, -24% quota)`);
+    console.log(`🤖 [Gemini 4 Profile] Fast Executor: Helium ($1.50/$7.50, Index 55, -40% out tok) | Legacy: Hydrogen | Coding Sweet-Spot: Neon ($3/$15, Index 61) | Architect: Orchestrator (Neon/Carbon, -24% quota)`);
     console.log(`💾 [Gemini 4 Cache Rules] Prefix floor: >=4,096 tokens | Multi-turn delta: >=2,050 tokens | Interactions API: store:true preserves thoughtSignature`);
     const localPluginRoot = path.resolve(__dirname, '..');
     const installedPluginRoot = path.join(os.homedir(), '.gemini', 'config', 'plugins', 'antigravity-model-router');

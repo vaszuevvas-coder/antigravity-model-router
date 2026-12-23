@@ -960,12 +960,13 @@
           patch.swarmWorkerTier = 'neon_auto';
         } else if (
           currentState.swarmWorkerTier &&
+          currentState.swarmWorkerTier !== 'helium_auto' &&
           currentState.swarmWorkerTier !== 'hydrogen_auto' &&
           currentState.swarmWorkerTier !== 'neon_auto' &&
           currentState.swarmWorkerTier !== 'carbon_auto' &&
           currentState.swarmWorkerTier !== 'inherit'
         ) {
-          patch.swarmWorkerTier = 'hydrogen_auto';
+          patch.swarmWorkerTier = 'helium_auto';
         }
       }
       const presetKey = (draft.preset === 'eco' || draft.preset === 'turbo') ? draft.preset : 'balance';

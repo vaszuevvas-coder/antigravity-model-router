@@ -303,8 +303,13 @@ test('1. Sidecar Panel: validateRequestOrigin, sanitizeSkillModesPatch, CSP UI H
   // Subscription capabilities & saveState clamping invariants
   assert.equal(getSubscriptionCapabilities('pro').supportsCarbon, false);
   assert.equal(getSubscriptionCapabilities('ultra').supportsCarbon, true);
+  assert.ok(getSubscriptionCapabilities('pro').allowedModels.includes('helium'));
+  assert.ok(getSubscriptionCapabilities('pro').allowedSwarmWorkerTiers.includes('helium_auto'));
+  assert.ok(uiHtml.includes('id="btnSwarmTierHelium"'), 'ui.html must include Helium swarm worker button');
   assert.equal(sanitizeSwarmWorkerTierForSubscription('pro', 'carbon_auto'), 'neon_auto');
-  assert.equal(sanitizeSwarmWorkerTierForSubscription('pro', 'argon_auto'), 'hydrogen_auto');
+  assert.equal(sanitizeSwarmWorkerTierForSubscription('pro', 'argon_auto'), 'helium_auto');
+  assert.equal(sanitizeSwarmWorkerTierForSubscription('pro', 'helium_auto'), 'helium_auto');
+  assert.equal(sanitizeSwarmWorkerTierForSubscription('pro', 'hydrogen_auto'), 'hydrogen_auto');
   assert.equal(sanitizeSwarmWorkerTierForSubscription('ultra', 'carbon_auto'), 'carbon_auto');
 
   const tmpSubDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-sub-clamp-'));
@@ -319,7 +324,7 @@ test('1. Sidecar Panel: validateRequestOrigin, sanitizeSkillModesPatch, CSP UI H
     assert.equal(loadState().subscriptionTier, 'pro');
     assert.equal(loadState().swarmWorkerTier, 'neon_auto');
     saveState({ subscriptionTier: 'pro', swarmWorkerTier: 'argon_auto' });
-    assert.equal(loadState().swarmWorkerTier, 'hydrogen_auto');
+    assert.equal(loadState().swarmWorkerTier, 'helium_auto');
   } finally {
     if (prevSubStatePath === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
     else process.env.TUNNEL_TEST_STATE_PATH = prevSubStatePath;

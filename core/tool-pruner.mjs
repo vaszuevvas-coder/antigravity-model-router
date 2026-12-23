@@ -912,7 +912,7 @@ export function buildRoutingDecisionWhy(rawOpts = {}) {
     parts.push('breaker=tripped');
   }
 
-  const target = String(recModel || 'Hydrogen · Medium').trim();
+  const target = String(recModel || 'Helium · Medium').trim();
   return `Why: ${parts.join(', ')} -> ${target}`;
 }
 
@@ -1690,12 +1690,12 @@ export function buildAdaptive3DOptionsBlueprint(rawOpts = {}) {
   } else if (m.breadth === 'wide' && m.depth === 'routine' && !m.isHighBlast) {
     slots = isEn
       ? [
-          `(Recommended) Batch refactor across ${targetLabel} (ast-codemod-refactor${swarmAllowed ? ' / parallel /swarm on Hydrogen' : ''}) + syntax checks (${modelTag})`,
+          `(Recommended) Batch refactor across ${targetLabel} (ast-codemod-refactor${swarmAllowed ? ' / parallel /swarm on Helium' : ''}) + syntax checks (${modelTag})`,
           'Sequential per-file diff pass using a single model without Swarm (quota-saver, strict manual control)',
           'Dry-run first: preview complete replacement list before writing to disk',
         ]
       : [
-          `(Recommended) Пакетный рефакторинг по ${targetLabel} (ast-codemod-refactor${swarmAllowed ? ' / параллельный /swarm на Hydrogen' : ''}) + проверка синтаксиса (${modelTag})`,
+          `(Recommended) Пакетный рефакторинг по ${targetLabel} (ast-codemod-refactor${swarmAllowed ? ' / параллельный /swarm на Helium' : ''}) + проверка синтаксиса (${modelTag})`,
           `Последовательный пофайловый дифф-проход одной моделью без роя (экономно по квоте, строгий контроль)`,
           `Сухой прогон (dry-run): сначала показать полный список точек замены без записи на диск`,
         ];
@@ -1717,12 +1717,12 @@ export function buildAdaptive3DOptionsBlueprint(rawOpts = {}) {
     slots = isEn
       ? [
           `(Recommended) Phased architecture (${modelTag}): unified contract for ${targetLabel} -> implementation & E2E tests`,
-          'Parallel module assembly in share branches (/swarm on Hydrogen) + final @verifier architecture review',
+          'Parallel module assembly in share branches (/swarm on Helium) + final @verifier architecture review',
           'Contract design & plan decomposition only first without modifying source files',
         ]
       : [
           `(Recommended) Поэтапная архитектура (${modelTag}): единый контракт для ${targetLabel} → реализация и сквозные тесты`,
-          `Параллельная сборка модулей в share-ветках (/swarm на Hydrogen) + финальная приёмка архитектором @verifier`,
+          `Параллельная сборка модулей в share-ветках (/swarm на Helium) + финальная приёмка архитектором @verifier`,
           `Сначала только проектирование контрактов и декомпозиция плана без изменения кода`,
         ];
   } else {
@@ -2031,8 +2031,8 @@ export function estimateTaskGradeAndThinkingBudget(userPrompt = '', rawState = {
   const evalComplexity = !signals.isReadOnlyQuestion || Boolean(signals.isModalAnalyticalQuestion);
   const selectorSnapshot = evalComplexity ? formatSelectorSnapshotForPrompt(modelProfile, uiLang) : '';
   const selectorEval = evaluateSelectorMatchForTask({ modelProfile, grade, isDeepAuditOrArch, matrix2D: matrix3D, state });
-  const recModelRu = selectorEval.recommendedRu || 'Hydrogen · Средний/Высокий или Orchestrator (Neon · Средний/Высокий)';
-  const recModelEn = selectorEval.recommendedEn || 'Hydrogen · Medium/High or Orchestrator (Neon · Medium/High)';
+  const recModelRu = selectorEval.recommendedRu || 'Helium · Средний/Высокий или Orchestrator (Neon · Средний/Высокий)';
+  const recModelEn = selectorEval.recommendedEn || 'Helium · Medium/High or Orchestrator (Neon · Medium/High)';
   const recModel = isEnUi ? recModelEn : recModelRu;
   const decisionWhy = buildRoutingDecisionWhy({
     scope,
@@ -2076,14 +2076,14 @@ export function estimateTaskGradeAndThinkingBudget(userPrompt = '', rawState = {
   const subTag = isProSub ? 'Sub: Pro (max: Neon, no Carbon)' : 'Sub: Ultra';
   const modelExamples = isEnUi
     ? (isProSub
-        ? 'Hydrogen · Medium/High, Neon · High/XHigh, or Orchestrator (Neon · Medium/High/XHigh)'
-        : 'Hydrogen · Medium/High, Neon · High/XHigh, Carbon · High, Orchestrator (Neon · Medium/High/XHigh), or Orchestrator (Carbon · High)')
+        ? 'Helium · Medium/High/XHigh, Hydrogen · Medium/High, Neon · High/XHigh, or Orchestrator (Neon · Medium/High/XHigh)'
+        : 'Helium · Medium/High/XHigh, Hydrogen · Medium/High, Neon · High/XHigh, Carbon · High, Orchestrator (Neon · Medium/High/XHigh), or Orchestrator (Carbon · High)')
     : (isProSub
-        ? 'Hydrogen · Средний/Высокий, Neon · Высокий/Сверхвысокий, или Orchestrator (Neon · Средний/Высокий/Сверхвысокий)'
-        : 'Hydrogen · Средний/Высокий, Neon · Высокий/Сверхвысокий, Carbon · Высокий, Orchestrator (Neon · Средний/Высокий/Сверхвысокий), или Orchestrator (Carbon · Высокий)');
+        ? 'Helium · Средний/Высокий/Сверхвысокий, Hydrogen · Средний/Высокий, Neon · Высокий/Сверхвысокий, или Orchestrator (Neon · Средний/Высокий/Сверхвысокий)'
+        : 'Helium · Средний/Высокий/Сверхвысокий, Hydrogen · Средний/Высокий, Neon · Высокий/Сверхвысокий, Carbon · Высокий, Orchestrator (Neon · Средний/Высокий/Сверхвысокий), или Orchestrator (Carbon · Высокий)');
   const noBareRuleEn = isProSub
-    ? 'NEVER write bare Hydrogen/Neon or bare Orchestrator (Neon) without depth; NEVER recommend Carbon on Pro'
-    : 'NEVER write bare Hydrogen/Neon/Carbon or bare Orchestrator (Neon/Carbon) without depth';
+    ? 'NEVER write bare Helium/Hydrogen/Neon or bare Orchestrator (Neon) without depth; NEVER recommend Carbon on Pro'
+    : 'NEVER write bare Helium/Hydrogen/Neon/Carbon or bare Orchestrator (Neon/Carbon) without depth';
   const replyLangCode = isEnUi ? 'EN' : 'RU';
   const effectiveReadOnly = Boolean(signals.isReadOnlyQuestion || matrix3D?.matrixId === 'read_only');
   const semanticTriageLine = formatSemanticTriageHint(matrix3D?.semanticTriageApplied);

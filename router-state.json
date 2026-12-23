@@ -6,7 +6,7 @@
   "confirmThreshold": "M",
   "orchestratorSmartSynergy": true,
   "swarmMode": "auto_xl",
-  "swarmWorkerTier": "hydrogen_auto",
+  "swarmWorkerTier": "helium_auto",
   "swarmAutoVerifier": true,
   "swarmQuotaFailover": true,
   "panelTheme": "glass_teal",

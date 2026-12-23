@@ -66,12 +66,12 @@ test('Model routing calibration benchmark: 96 RU/EN prompts, 504 selector combos
   // End-to-end PreInvocation spot-checks
   const byId = Object.fromEntries(preInvocationSpots.map((s) => [s.id, s]));
   assert.match(byId.e2e_01_github_release.triageLine, /~M\)/);
-  assert.match(byId.e2e_01_github_release.triageLine, /Optimal: Hydrogen · Средний\/Высокий\]/);
+  assert.match(byId.e2e_01_github_release.triageLine, /Optimal: Helium · Средний\/Высокий\]/);
   assert.doesNotMatch(byId.e2e_01_github_release.triageLine, /Orchestrator \(Neon · Средний/);
   assert.equal(byId.e2e_01_github_release.bayesLine, '');
 
   assert.match(byId.e2e_02_typo_security_guard.triageLine, /~S\)/);
-  assert.match(byId.e2e_02_typo_security_guard.triageLine, /Optimal: Hydrogen · Средний/);
+  assert.match(byId.e2e_02_typo_security_guard.triageLine, /Optimal: Helium · Средний/);
   assert.match(byId.e2e_02_typo_security_guard.selectorLine, /Совет по квоте/);
   assert.equal(byId.e2e_02_typo_security_guard.bayesLine, '');
 

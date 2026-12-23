@@ -414,7 +414,7 @@ test('AUD-096: default flash_dispatcher/economy strategy does not ping-pong dens
     state: { strategy: 'flash_dispatcher' },
   });
   assert.equal(routineEval.match, 'overprovisioned');
-  assert.match(routineEval.recommendedEn, /Hydrogen · Medium \(Economy\)/);
+  assert.match(routineEval.recommendedEn, /Helium · Medium \(Economy\)/);
 });
 
 test('AUD-115: extractTopFaultCodePin matches Windows file:///C:/... ESM stack frames while rejecting file://// UNC URLs', () => {

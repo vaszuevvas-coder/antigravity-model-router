@@ -451,7 +451,7 @@
                 <span class="bmx-cell bmx-cell-tail" data-scale="XL" aria-label="XL входит автоматически" title="XL: всегда входит в диапазон подтверждения в режиме Советника"></span>
               </div>
               <div class="bmx-extra">
-                <label class="bmx-inline-switch" id="orchestratorSmartSynergyLabel" title="Когда выбран Orchestrator (Neon), штатный движок сам передаёт правки на Hydrogen (-24% квоты), поэтому на S/M лишние опросы не показываются">
+                <label class="bmx-inline-switch" id="orchestratorSmartSynergyLabel" title="Когда выбран Orchestrator (Neon), штатный движок сам передаёт правки на Helium (-24% квоты), поэтому на S/M лишние опросы не показываются">
                   <span class="bmx-inline-switch-lbl" data-i18n-ru="Умн. связка" data-i18n-en="Smart-Synergy">Умн. связка</span>
                   <input type="checkbox" id="chk-orchestratorSmartSynergy" data-action="toggleOption" data-key="orchestratorSmartSynergy" aria-label="Orchestrator Smart-Synergy" />
                 </label>
@@ -563,17 +563,17 @@
               <div class="bmx-meta">
                 <span class="bmx-title" id="heavyThresholdLabel" title="Что делает: задаёт порог сложности задачи, с которого автопилот переключается на старшую модель (Neon/Carbon).
 Зачем: не тратить тяжёлую модель на мелкие правки.">Порог старшей модели</span>
-                <span class="bmx-sub">Переход с Hydrogen на Neon / Carbon</span>
+                <span class="bmx-sub">Переход с Helium/Hydrogen на Neon / Carbon</span>
               </div>
               <div class="bmx-cells win-btn-group bmx-scale-group" id="thresholdGroup" role="group" aria-label="Порог Neon">
-                <span class="bmx-cell bmx-cell-dim" data-scale="S" aria-label="S идёт на Hydrogen" title="S: мелкие задачи всегда идут на быстром Hydrogen"></span>
+                <span class="bmx-cell bmx-cell-dim" data-scale="S" aria-label="S идёт на Helium" title="S: мелкие задачи всегда идут на быстром Helium"></span>
                 <button type="button" class="win-btn bmx-cell" data-val="M" data-scale="M" data-action="setThreshold" data-arg="M" title="Подключать старшую модель уже со средних задач M и выше">M</button>
                 <button type="button" class="win-btn bmx-cell" data-val="L" data-scale="L" data-action="setThreshold" data-arg="L" title="Подключать старшую модель на многофайловых/сложных задачах L и XL (рекомендуется)">L</button>
                 <button type="button" class="win-btn bmx-cell" data-val="XL" data-scale="XL" data-action="setThreshold" data-arg="XL" title="Подключать старшую модель только на самых масштабных задачах XL">XL</button>
               </div>
               <div class="bmx-extra">
                 <div class="win-btn-group bmx-compact-seg" id="strategyGroup">
-                  <button type="button" class="win-btn" data-val="flash_dispatcher" data-action="selectStrategy" data-arg="flash_dispatcher" title="Направляет большинство задач на быстрый Gemini 4 Hydrogen">Hydrogen</button>
+                  <button type="button" class="win-btn" data-val="flash_dispatcher" data-action="selectStrategy" data-arg="flash_dispatcher" title="Направляет большинство задач на быстрый Gemini Helium (-40% токенов)">Helium</button>
                   <button type="button" class="win-btn" data-val="auto_balance" data-action="selectStrategy" data-arg="auto_balance" title="Автоматически подбирает модель по матрице 3D-триажа">Баланс</button>
                   <button type="button" class="win-btn" id="btnStrategyProArchitect" data-val="pro_architect" data-action="selectStrategy" data-arg="pro_architect" title="Максимальная точность и архитектурный контроль через Orchestrator (Neon) / Neon">Neon</button>
                 </div>
@@ -645,7 +645,8 @@
             <div class="bmx-crew-models">
               <span class="bmx-flat-label" title="Выбирает модель, на которой запускаются рабочие воркеры-авторы в изолированных ветках share при работе Роя">Воркеры:</span>
               <div class="win-btn-group bmx-ghost-seg" id="swarmWorkerTierGroup">
-                <button type="button" class="win-btn" id="btnSwarmTierHydrogen" data-val="hydrogen_auto" data-action="setSwarmWorkerTier" data-arg="hydrogen_auto" title="Координатор планирует на вашей основной модели (Neon), а рабочие авторы пишут код на быстром Gemini 4 Hydrogen в изолированных ветках share">Hydrogen</button>
+                <button type="button" class="win-btn" id="btnSwarmTierHelium" data-val="helium_auto" data-action="setSwarmWorkerTier" data-arg="helium_auto" title="Координатор планирует на вашей основной модели (Neon), а рабочие авторы пишут код на быстром Gemini Helium (-40% токенов) в изолированных ветках share">Helium</button>
+                <button type="button" class="win-btn" id="btnSwarmTierHydrogen" data-val="hydrogen_auto" data-action="setSwarmWorkerTier" data-arg="hydrogen_auto" title="Координатор планирует на вашей основной модели (Neon), а рабочие авторы пишут код на совместимом Gemini 4 Hydrogen в изолированных ветках share">Hydrogen</button>
                 <button type="button" class="win-btn" data-val="neon_auto" data-action="setSwarmWorkerTier" data-arg="neon_auto" title="Авторы правок работают на кодинг-модели Gemini 4 Neon (Medium/High) в изолированных ветках share">Neon</button>
                 <button type="button" class="win-btn" data-min-tier="ultra" data-val="carbon_auto" data-action="setSwarmWorkerTier" data-arg="carbon_auto" title="Авторы правок работают на старшей модели Gemini 4 Carbon (High) в изолированных ветках share">Carbon</button>
                 <button type="button" class="win-btn" data-val="inherit" data-action="setSwarmWorkerTier" data-arg="inherit" title="Все воркеры запускаются на той же модели, что выбрана у вас в чате">Как в чате</button>
@@ -779,7 +780,7 @@
           <div class="stats-u3-alert-footer" id="statsSmartAlertFooter" style="display: none;">
             <span class="stats-u3-advice" id="roiQuotaAdviceText">Временные паузы моделей после 429</span>
             <div id="comboFailoverRow" class="stats-u3-combo-row">
-              <span id="comboFailoverText">Страховка: Hydrogen</span>
+              <span id="comboFailoverText">Страховка: Helium</span>
               <button type="button" class="win-btn" id="btnResetComboCooldowns" style="padding: 1px 6px; font-size: 10px; display: none;" data-action="resetComboCooldowns" title="Сбросить временные паузы (cooldown) моделей после ошибок 429">Сбросить паузы</button>
             </div>
           </div>
@@ -2200,13 +2201,13 @@
           </div>
           <div class="bento-tile bento-control-tile bento-tier-tile">
             <span class="bento-tile-title" title="Что делает: сообщает роутеру ваш уровень подписки Antigravity (Pro или Ultra).
-Зачем: в Pro бережёт лимиты и опирается на Hydrogen/Neon, в Ultra открывает Orchestrator (Carbon) и Carbon.">Тариф подписки</span>
+Зачем: в Pro бережёт лимиты и опирается на Helium/Neon, в Ultra открывает Orchestrator (Carbon) и Carbon.">Тариф подписки</span>
             <div class="win-btn-group" id="subscriptionTierGroup">
-              <button type="button" class="win-btn" data-val="pro" data-action="setSubscriptionTier" data-arg="pro" title="Тариф Pro: экономия квоты — Hydrogen для S/M и типовых задач, Orchestrator (Neon) / Neon для сложных L/XL">Pro</button>
+              <button type="button" class="win-btn" data-val="pro" data-action="setSubscriptionTier" data-arg="pro" title="Тариф Pro: экономия квоты — Helium для S/M и типовых задач, Orchestrator (Neon) / Neon для сложных L/XL">Pro</button>
               <button type="button" class="win-btn" data-val="ultra" data-action="setSubscriptionTier" data-arg="ultra" title="Тариф Ultra: повышенный лимит — раннее подключение Orchestrator (Carbon) и Carbon на сложных задачах">Ultra</button>
             </div>
             <div id="subscriptionTierHint" class="ui-hint-collapsed">
-              Подписка Pro: бережёт квоту — Hydrogen на S/M и Orchestrator (Neon) на сложных задачах.
+              Подписка Pro: бережёт квоту — Helium на S/M и Orchestrator (Neon) на сложных задачах.
             </div>
             <div id="subscriptionTierGateNote" class="ui-hint-collapsed">
               Режим Pro: скрыты настройки моделей Ultra (Carbon).

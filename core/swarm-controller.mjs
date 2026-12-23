@@ -82,7 +82,7 @@ export function unpinSwarmRole(isolationKey) {
 }
 
 export const SWARM_MODES = new Set(['auto_xl', 'aggressive_l', 'manual_only', 'off', 'always_ask', 'auto_all']);
-export const SWARM_WORKER_TIERS = new Set(['hydrogen_auto', 'neon_auto', 'inherit', 'carbon_auto']);
+export const SWARM_WORKER_TIERS = new Set(['helium_auto', 'hydrogen_auto', 'neon_auto', 'inherit', 'carbon_auto']);
 
 const EXPLICIT_SWARM_RE = /(?:^|\s)\/swarm\b|(?:запусти|включи|подними|собери|используй|через)\s+(?:рой|swarm)\b|\bswarm[-\s]?(?:режим|воркер|агент)/i;
 const QUOTA_SIGNAL_RE = /\[quota\]|quota[\s_-]*exhausted|out of quota|resource_exhausted|quota limit|исчерпан[аы]?\s+квот/i;
@@ -467,18 +467,19 @@ export function evaluateSwarmRoutingDirective(rawOpts = {}) {
   const state = rawState && typeof rawState === 'object' ? rawState : {};
   const rawMode = String(state.swarmMode || 'auto_xl').toLowerCase();
   const swarmMode = SWARM_MODES.has(rawMode) ? rawMode : 'auto_xl';
-  const rawTier = String(state.swarmWorkerTier || 'hydrogen_auto').toLowerCase();
-  const baseWorkerTier = SWARM_WORKER_TIERS.has(rawTier) ? rawTier : 'hydrogen_auto';
+  const rawTier = String(state.swarmWorkerTier || 'helium_auto').toLowerCase();
+  const baseWorkerTier = SWARM_WORKER_TIERS.has(rawTier) ? rawTier : 'helium_auto';
   const resolvedSubTier = normalizeSubscriptionTier(state?.subscriptionTier);
   const workerTier = sanitizeSwarmWorkerTierForSubscription(resolvedSubTier, baseWorkerTier);
   const failoverSubTier = resolvedSubTier;
   const autoVerifier = state.swarmAutoVerifier !== false;
   const quotaFailover = state.swarmQuotaFailover !== false;
   const primaryWorkerModelByTier = {
+    helium_auto: 'gemini-helium-medium',
     hydrogen_auto: 'gemini-4-hydrogen-medium',
     neon_auto: 'gemini-4-neon-medium',
     carbon_auto: 'gemini-4-carbon-high',
-    inherit: modelProfile?.rawName || 'gemini-4-hydrogen-medium',
+    inherit: modelProfile?.rawName || 'gemini-helium-medium',
   };
   const resolveSwarmCloudFailover = () => {
     const comboPick = resolveComboFailoverTarget({
@@ -517,7 +518,7 @@ export function evaluateSwarmRoutingDirective(rawOpts = {}) {
       );
     }
     if (swarmCtx.hasQuotaSignal && quotaFailover) {
-      const stalledModel = swarmCtx.failedModel || primaryWorkerModelByTier[workerTier] || 'gemini-4-hydrogen-medium';
+      const stalledModel = swarmCtx.failedModel || primaryWorkerModelByTier[workerTier] || 'gemini-helium-medium';
       try {
         recordComboProviderCooldown({ modelOrTier: stalledModel, reason: 'quota_429', cacheDir });
       } catch {}
@@ -570,7 +571,7 @@ export function evaluateSwarmRoutingDirective(rawOpts = {}) {
 
   // 3. Автоматическое спасение Роя при исчерпании квоты (только в активном Рое / координаторе)
   if (swarmCtx?.hasQuotaSignal && quotaFailover && isActiveCoordinator) {
-    const stalledModel = swarmCtx.failedModel || primaryWorkerModelByTier[workerTier] || 'gemini-4-hydrogen-medium';
+    const stalledModel = swarmCtx.failedModel || primaryWorkerModelByTier[workerTier] || 'gemini-helium-medium';
     try {
       recordComboProviderCooldown({ modelOrTier: stalledModel, reason: 'quota_429', cacheDir });
     } catch {}
@@ -590,7 +591,11 @@ export function evaluateSwarmRoutingDirective(rawOpts = {}) {
 
   // 4. Формируем профессиональный протокол Tiered Swarm с явной санкцией настроек пользователя
   let modelPinRule = 'Keep worker model unset (inherit active selector) unless a specific worker hits quota, using workspace:"share" for concurrent authors.';
-  if (workerTier === 'hydrogen_auto') {
+  if (workerTier === 'helium_auto') {
+    modelPinRule = resolvedSubTier === 'pro'
+      ? 'User-configured Swarm Auto-Tiering is ON (router-state.json -> swarmWorkerTier:"helium_auto"): pin parallel coding authors to model:"gemini-helium-medium" (or "gemini-helium-high" for intricate logic) with workspace:"share" so Pro/Neon quota is preserved!'
+      : 'User-configured Swarm Auto-Tiering is ON (router-state.json -> swarmWorkerTier:"helium_auto"): pin parallel coding authors to model:"gemini-helium-medium" (or "gemini-helium-high" for intricate logic) with workspace:"share" so Carbon/Pro quota is preserved!';
+  } else if (workerTier === 'hydrogen_auto') {
     modelPinRule = resolvedSubTier === 'pro'
       ? 'User-configured Swarm Auto-Tiering is ON (router-state.json -> swarmWorkerTier:"hydrogen_auto"): pin parallel coding authors to model:"gemini-4-hydrogen-medium" (or "gemini-4-hydrogen-high" for intricate logic) with workspace:"share" so Pro/Neon quota is preserved!'
       : 'User-configured Swarm Auto-Tiering is ON (router-state.json -> swarmWorkerTier:"hydrogen_auto"): pin parallel coding authors to model:"gemini-4-hydrogen-medium" (or "gemini-4-hydrogen-high" for intricate logic) with workspace:"share" so Carbon/Pro quota is preserved!';
@@ -609,7 +614,7 @@ export function evaluateSwarmRoutingDirective(rawOpts = {}) {
     : 'Verify worker diffs/tests before landing shared workspaces.';
 
   const coordTip = modelProfile?.isOrchestrator
-    ? 'Use native Swarm ONLY if >=4 disjoint files genuinely run in parallel; for 1–3 files let native Orchestrator Hydrogen execute directly.'
+    ? 'Use native Swarm ONLY if >=4 disjoint files genuinely run in parallel; for 1–3 files let native Orchestrator Helium/Hydrogen execute directly.'
     : 'Size disjoint file ownership strictly (never 2 authors on 1 file), add monitor if swarm_monitor skill exists, cite board posts by #seq, and include open_board link in your reply.';
 
   directives.push(
@@ -635,6 +640,7 @@ export function parseSwarmStatsFromTranscriptLines(lines = []) {
     activeWorkers: 0,
     killedWorkers: 0,
     totalSpawned: 0,
+    heliumWorkers: 0,
     hydrogenWorkers: 0,
     neonWorkers: 0,
     proOrInheritWorkers: 0,
@@ -659,6 +665,7 @@ export function parseSwarmStatsFromTranscriptLines(lines = []) {
     const cleanName = String(name).trim().toLowerCase();
     if (!cleanName) return;
     const lowerModel = String(modelRaw || '').toLowerCase();
+    const isHelium = lowerModel.includes('helium') || lowerModel.includes('гелий');
     const isHydrogen = lowerModel.includes('hydrogen') || lowerModel.includes('flash');
     const isNeon = lowerModel.includes('neon');
     let role = 'author';
@@ -670,6 +677,7 @@ export function parseSwarmStatsFromTranscriptLines(lines = []) {
     memberMap.set(cleanName, {
       name: cleanName,
       model: modelRaw || 'inherit',
+      isHelium,
       isHydrogen,
       isNeon,
       workspace: workspace || 'inherit',
@@ -734,11 +742,13 @@ export function parseSwarmStatsFromTranscriptLines(lines = []) {
             const modelTargetRe = new RegExp(`^${escapedTarget}(?:-\\d+)?$`);
             const nextModel = modelArg;
             const nextLower = nextModel.toLowerCase();
+            const nextIsHelium = nextLower.includes('helium') || nextLower.includes('гелий');
             const nextIsHydrogen = nextLower.includes('hydrogen') || nextLower.includes('flash');
             const nextIsNeon = nextLower.includes('neon');
             for (const [mName, info] of memberMap.entries()) {
               if (mName === target || modelTargetRe.test(mName)) {
                 info.model = nextModel;
+                info.isHelium = nextIsHelium;
                 info.isHydrogen = nextIsHydrogen;
                 info.isNeon = nextIsNeon;
               }
@@ -761,7 +771,8 @@ export function parseSwarmStatsFromTranscriptLines(lines = []) {
       else if (info.role === 'verifier') swarm.verifiers += 1;
       else swarm.authors += 1;
 
-      if (info.isHydrogen) swarm.hydrogenWorkers += 1;
+      if (info.isHelium) swarm.heliumWorkers += 1;
+      else if (info.isHydrogen) swarm.hydrogenWorkers += 1;
       else if (info.isNeon) swarm.neonWorkers += 1;
       else swarm.proOrInheritWorkers += 1;
     } else {

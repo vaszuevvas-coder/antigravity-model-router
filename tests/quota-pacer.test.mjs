@@ -51,7 +51,7 @@ test('Must-have 1: Pro subscription filters carbon models and falls back safely 
       subscriptionTier: 'pro',
       cacheDir: tmpDir,
     });
-    assert.deepEqual(emptyAfterFilter.chain, ['gemini-4-neon-high', 'gemini-4-hydrogen-medium']);
+    assert.deepEqual(emptyAfterFilter.chain, ['gemini-4-neon-high', 'gemini-helium-medium']);
     assert.equal(emptyAfterFilter.selected, 'gemini-4-neon-high');
   } finally {
     cleanupDir(tmpDir);
@@ -383,7 +383,7 @@ test('Edge 4: Unknown combo, empty customChain & allExhausted without local GPU'
       cacheDir: tmpDir,
       nowMs,
     });
-    assert.deepEqual(blankCustomChain.chain, ['gemini-4-neon-high', 'gemini-4-hydrogen-medium']);
+    assert.deepEqual(blankCustomChain.chain, ['gemini-4-neon-high', 'gemini-helium-medium']);
 
     recordComboProviderCooldown({ modelOrTier: 'claude-sonnet-4-6', cacheDir: tmpDir, nowMs });
     const exhaustedNoGpu = resolveComboFailoverTarget({
@@ -543,7 +543,7 @@ test('Regression 5 (AUD-103..105): display-name cooldown canonicalization, past-
 
     // AUD-104: all cloud models exhausted on daily_coding + localGpuAvailable=true preserves 'local_ollama'
     clearExpiredComboCooldowns({ cacheDir: tmpDir, resetAll: true });
-    for (const m of ['gemini-4-hydrogen-medium', 'orchestrator_neon', 'gemini-4-neon-medium', 'gemini-4-hydrogen-high']) {
+    for (const m of DEFAULT_COMBO_CHAINS.daily_coding) {
       recordComboProviderCooldown({ modelOrTier: m, reason: 'quota_429', cooldownMs: 60_000, nowMs, cacheDir: tmpDir });
     }
     const allExhausted = resolveScoreDrivenComboTarget({
@@ -557,20 +557,21 @@ test('Regression 5 (AUD-103..105): display-name cooldown canonicalization, past-
 
     // AUD-102: huge domainScores (>= 8 / 100) must NEVER allow an onCooldown model to beat healthy fallbacks
     clearExpiredComboCooldowns({ cacheDir: tmpDir, resetAll: true });
-    recordComboProviderCooldown({ modelOrTier: 'gemini-4-hydrogen-medium', reason: 'quota_429', cooldownMs: 60_000, nowMs, cacheDir: tmpDir });
+    recordComboProviderCooldown({ modelOrTier: 'gemini-helium-medium', reason: 'quota_429', cooldownMs: 60_000, nowMs, cacheDir: tmpDir });
     const clampedScorePick = resolveScoreDrivenComboTarget({
       combo: 'daily_coding',
-      domainScores: { hydrogen: 100 },
+      domainScores: { helium: 100 },
       nowMs: nowMs + 1000,
       cacheDir: tmpDir,
     });
-    assert.notEqual(clampedScorePick.selected, 'gemini-4-hydrogen-medium');
-    assert.equal(clampedScorePick.selected, 'gemini-4-hydrogen-high');
+    assert.notEqual(clampedScorePick.selected, 'gemini-helium-medium');
+    assert.equal(clampedScorePick.selected, 'gemini-helium-high');
 
-    // AUD-103 & AUD-703: orchestrator slugs & bare gemini-4-* slugs match DEFAULT_COMBO_CHAINS
+    // AUD-103 & AUD-703: orchestrator slugs & bare gemini-* slugs match DEFAULT_COMBO_CHAINS
     clearExpiredComboCooldowns({ cacheDir: tmpDir, resetAll: true });
     recordComboProviderCooldown({ modelOrTier: 'gemini-pro-orchestrator-neon', reason: 'quota_429', cooldownMs: 60_000, nowMs, cacheDir: tmpDir });
     recordComboProviderCooldown({ modelOrTier: 'orchestrator-carbon', reason: 'quota_429', cooldownMs: 60_000, nowMs, cacheDir: tmpDir });
+    recordComboProviderCooldown({ modelOrTier: 'gemini-helium', reason: 'quota_429', cooldownMs: 60_000, nowMs, cacheDir: tmpDir });
     recordComboProviderCooldown({ modelOrTier: 'gemini-4-hydrogen', reason: 'quota_429', cooldownMs: 60_000, nowMs, cacheDir: tmpDir });
     const slugMatched = resolveComboFailoverTarget({
       combo: 'daily_coding',
@@ -579,7 +580,22 @@ test('Regression 5 (AUD-103..105): display-name cooldown canonicalization, past-
     });
     assert.equal(slugMatched.selected, 'gemini-4-neon-medium');
     assert.ok(slugMatched.skippedOnCooldown.some((s) => s.model === 'orchestrator_neon'));
-    assert.ok(slugMatched.skippedOnCooldown.some((s) => s.model === 'gemini-4-hydrogen-medium'));
+    assert.ok(slugMatched.skippedOnCooldown.some((s) => s.model === 'gemini-helium-medium'));
+
+    // Gemini Helium & Claude 5.5 burn-weight calibration
+    const helForecast = computeQuotaBurnForecast(
+      [
+        { ts: nowMs - 60_000, tier: 'helium', thinkingLevel: 'medium' },
+        { ts: nowMs - 30_000, tier: 'claude_sonnet', thinkingLevel: 'medium' },
+        { ts: nowMs - 10_000, tier: 'claude_opus', thinkingLevel: 'medium' },
+      ],
+      { nowMs, subscriptionTier: 'ultra' }
+    );
+    assert.equal(helForecast.ok, true);
+    assert.equal(helForecast.turnsLast5h, 3);
+    assert.equal(helForecast.tierBreakdown.helium, 1);
+    assert.equal(helForecast.tierBreakdown.claude_sonnet, 1);
+    assert.equal(helForecast.tierBreakdown.claude_opus, 1);
 
     // AUD-766: cooled model with maximal domainScores + warmTier must NEVER beat healthy candidate
     clearExpiredComboCooldowns({ cacheDir: tmpDir, resetAll: true });

@@ -157,7 +157,7 @@ test('AUD-038 + AUD-702 + SEAM-037: EN carry-over/Model-Switch deny avoid Russia
 
     const quotaDoc = JSON.parse(fs.readFileSync(path.join(SUITE_CACHE_DIR, 'quota-pacer.json'), 'utf8'));
     const lastSample = quotaDoc.samples[quotaDoc.samples.length - 1];
-    assert.equal(lastSample.tier, 'hydrogen', 'Unknown tier must fall back to hydrogen, not unknown');
+    assert.equal(lastSample.tier, 'helium', 'Unknown tier must fall back to helium, not unknown');
 
     // Also verify modelSwitchPending EN deny uses EN recommendation without Russian text
     const convoSwitch = `w3c-en-switch-${Date.now()}`;

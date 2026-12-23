@@ -402,7 +402,7 @@ test('AUD-347: ended coordinator with board tool calls returns to standalone ins
 test('AUD-349: swarm quota failover never emits local_ollama when all cloud buckets are cooling and gpuEnabled is true', () => {
   const cacheDir = makeTempDir('amr-w09-349-cache-');
   const now = Date.now();
-  for (const model of ['gemini-4-hydrogen-medium', 'gemini-4-neon-medium', 'gemini-4-hydrogen-high']) {
+  for (const model of ['gemini-helium-medium', 'gemini-helium-high', 'gemini-4-neon-medium', 'gemini-4-hydrogen-medium', 'gemini-4-hydrogen-high']) {
     recordComboProviderCooldown({
       modelOrTier: model,
       reason: 'quota_429',
@@ -421,7 +421,7 @@ test('AUD-349: swarm quota failover never emits local_ollama when all cloud buck
   });
   assert.equal(workerFailover.shouldActivateSwarm, true);
   assert.doesNotMatch(workerFailover.directiveEn, /local_ollama/i);
-  assert.match(workerFailover.directiveEn, /swarm\{action:"model",\s*model:"gemini-4-(?:hydrogen|neon)-(?:medium|high)"\}/);
+  assert.match(workerFailover.directiveEn, /swarm\{action:"model",\s*model:"gemini-(?:helium|4-(?:hydrogen|neon))-(?:medium|high)"\}/);
   assert.match(workerFailover.directiveEn, /cooling down/i);
 
   const coordFailover = evaluateSwarmRoutingDirective({
@@ -433,7 +433,7 @@ test('AUD-349: swarm quota failover never emits local_ollama when all cloud buck
   });
   assert.equal(coordFailover.shouldActivateSwarm, true);
   assert.doesNotMatch(coordFailover.directiveEn, /local_ollama/i);
-  assert.match(coordFailover.directiveEn, /swarm\{action:"model",\s*name:"<worker>",\s*model:"gemini-4-(?:hydrogen|neon)-(?:medium|high)"\}/);
+  assert.match(coordFailover.directiveEn, /swarm\{action:"model",\s*name:"<worker>",\s*model:"gemini-(?:helium|4-(?:hydrogen|neon))-(?:medium|high)"\}/);
   assert.match(coordFailover.directiveEn, /cooling down/i);
 });
 

@@ -1029,7 +1029,7 @@ function parseSingleChatDelta(filePath, st, options = {}) {
           if (tcName === 'invoke_subagent') {
             accum.subagents.total += 1;
             const m = String(tc.args?.Model || 'inherit').toLowerCase();
-            if (m.includes('flash') || m.includes('hydrogen')) {
+            if (m.includes('flash') || m.includes('helium') || m.includes('hydrogen')) {
               accum.subagents.flash += 1;
             } else {
               accum.subagents.pro += 1;
@@ -1215,6 +1215,7 @@ function collectTelemetryUncached(configuredThreshold = 120000, options = {}) {
     activeModelTier: 'multi_chat',
     isGemini4: true,
     isOrchestrator: false,
+    isHelium: false,
     isHydrogen: false,
     isNeon: false,
     compactionThresholdTokens: numericThreshold,
@@ -1270,6 +1271,7 @@ function collectTelemetryUncached(configuredThreshold = 120000, options = {}) {
       activeWorkers: 0,
       killedWorkers: 0,
       totalSpawned: 0,
+      heliumWorkers: 0,
       hydrogenWorkers: 0,
       neonWorkers: 0,
       proOrInheritWorkers: 0,
@@ -1451,6 +1453,7 @@ function collectTelemetryUncached(configuredThreshold = 120000, options = {}) {
           : null;
         if (activeProfile && activeProfile.tier !== 'unknown') {
           stats.isOrchestrator = Boolean(activeProfile.isOrchestrator);
+          stats.isHelium = Boolean(activeProfile.isHelium);
           stats.isHydrogen = Boolean(activeProfile.isHydrogen);
           stats.isNeon = Boolean(activeProfile.isNeon);
           if (panelRuntime.modelProfileSync?.evaluateThinkingBurnAdvisory) {
@@ -3595,7 +3598,7 @@ export function collectRoiTimeline(options = {}) {
       windowHours: toFiniteNonNeg(qp.windowHours, 5) || 5,
       window5hCeiling: toFiniteNonNeg(qp.window5hCeiling, 0),
       subscriptionTier: qp.subscriptionTier || '',
-      dominantTier: typeof qp.dominantTier === 'string' ? qp.dominantTier : 'hydrogen',
+      dominantTier: typeof qp.dominantTier === 'string' ? qp.dominantTier : 'helium',
       hourlySlots: Array.isArray(qp.hourlySlots) ? qp.hourlySlots : [],
       tierBreakdown: qp.tierBreakdown && typeof qp.tierBreakdown === 'object' ? qp.tierBreakdown : {},
       recommendationRu: typeof qp.recommendationRu === 'string' ? qp.recommendationRu : '',

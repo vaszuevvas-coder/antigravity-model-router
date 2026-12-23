@@ -36,9 +36,9 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..');
 
 export const TIER_SCALE = [
-  { tier: 0, id: 'hydrogen_low', short: 'T0:Hyd-L', label: 'Hydrogen · Низкий' },
-  { tier: 1, id: 'hydrogen_med', short: 'T1:Hyd-M', label: 'Hydrogen · Средний' },
-  { tier: 2, id: 'hydrogen_high', short: 'T2:Hyd-H', label: 'Hydrogen · Высокий' },
+  { tier: 0, id: 'helium_low', short: 'T0:Hel-L', label: 'Helium / Hydrogen · Низкий' },
+  { tier: 1, id: 'helium_med', short: 'T1:Hel-M', label: 'Helium / Hydrogen · Средний' },
+  { tier: 2, id: 'helium_high', short: 'T2:Hel-H', label: 'Helium / Hydrogen · Высокий' },
   { tier: 3, id: 'orch_neon_med', short: 'T3:OrchN-M', label: 'Orchestrator (Neon · Средний) / Neon · Средний' },
   { tier: 4, id: 'orch_neon_high', short: 'T4:NeonH', label: 'Neon · Высокий / Orchestrator (Neon · Высокий)' },
   { tier: 5, id: 'orch_heavy_xl', short: 'T5:XL/Carb', label: 'Neon · Сверхвысокий / Carbon · Высокий / Orchestrator (XL)' },
@@ -141,7 +141,7 @@ export function classifyModelToken(rawToken = '') {
     return { token: tok, tier: 3, upperTier: 3, isOrchestrator: true, isOrchNeonMed: false };
   }
 
-  if (/^hydrogen/i.test(low)) {
+  if (/^(?:helium|hydrogen)/i.test(low)) {
     const hasLow = /(?:низкий|low)/i.test(low);
     const hasMed = /(?:средний|medium)/i.test(low);
     const hasHigh = /(?:высокий|high|xhigh|сверхвысокий)/i.test(low);
@@ -1614,6 +1614,10 @@ export const BENCHMARK_CASES = [
 // SELECTOR × SUBSCRIPTION × STRATEGY MATRIX AUDIT (504 COMBINATIONS)
 // ============================================================================
 export const SELECTOR_PROFILES = [
+  { id: 'hel_low', name: 'Gemini Helium (Low)', tier: 0 },
+  { id: 'hel_med', name: 'Gemini Helium (Medium)', tier: 1 },
+  { id: 'hel_high', name: 'Gemini Helium (High)', tier: 2 },
+  { id: 'hel_xhigh', name: 'Gemini Helium (XHigh)', tier: 3 },
   { id: 'hyd_low', name: 'Gemini 4 Hydrogen (Low)', tier: 0 },
   { id: 'hyd_med', name: 'Gemini 4 Hydrogen (Medium)', tier: 1 },
   { id: 'hyd_high', name: 'Gemini 4 Hydrogen (High)', tier: 2 },
@@ -1761,7 +1765,7 @@ export function runSelectorMatrixAudit(options = {}) {
             (tensor.id === 'narrow_deep_l' || tensor.id === 'arch_xl') &&
             (strategy === 'auto_balance' || strategy === 'performance')
           ) {
-            const mustFlagUnder = new Set(['hyd_low', 'hyd_med', 'orch_n_low']);
+            const mustFlagUnder = new Set(['hel_low', 'hel_med', 'hyd_low', 'hyd_med', 'orch_n_low']);
             if (mustFlagUnder.has(profSpec.id) && ev.match !== 'underprovisioned') {
               violations.push({
                 kind: 'under_blind_spot_deep_xl',
@@ -1777,7 +1781,8 @@ export function runSelectorMatrixAudit(options = {}) {
           if (tensor.id === 'tiny_s' || tensor.id === 'routine_m') {
             const tipRu = String(ev.tipRu || '');
             const orchIdxTip = tipRu.indexOf('Orchestrator (Neon · Средний');
-            const hydIdxTip = tipRu.indexOf('Hydrogen · Средний');
+            const fastIdxCandidates = [tipRu.indexOf('Helium · Средний'), tipRu.indexOf('Hydrogen · Средний')].filter((i) => i !== -1);
+            const hydIdxTip = fastIdxCandidates.length > 0 ? Math.min(...fastIdxCandidates) : -1;
             const tipPushesOrchFirst = orchIdxTip !== -1 && (hydIdxTip === -1 || orchIdxTip < hydIdxTip);
             const recMentionsOrchOnS = tensor.id === 'tiny_s' && parsedRec.mentionsOrchNeonMed;
             const recMentionsOrchOnRoutineM = tensor.id === 'routine_m' && parsedRec.mentionsOrchNeonMed;
