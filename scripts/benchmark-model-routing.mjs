@@ -7,7 +7,7 @@
  * + End-to-End PreInvocation Hook (hook-runner.mjs) + rules/AGENTS.md bias audit.
  */
 
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -1855,22 +1855,31 @@ export function auditRulesAndPromptsBias(options = {}) {
     }
   });
 
-  const hookLines = readFileSync(hookPath, 'utf8').split(/\r?\n/);
-  hookLines.forEach((line, idx) => {
-    const ln = idx + 1;
-    if (/evaluateTargetsFragility/.test(line)) {
-      const block = hookLines.slice(idx, idx + 8).join('\n');
-      if (/grade:\s*preScope\?\.grade\s*\|\|\s*'M'/.test(block)) {
-        findings.push({
-          file: 'core/hook-runner.mjs',
-          line: ln + 5,
-          kind: 'hook_prescope_grade_always_m',
-          snippet: "grade: preScope?.grade || 'M'",
-          note: 'estimateCodebaseScope() не возвращает поле .grade — в evaluateTargetsFragility всегда передаётся "M" даже для S/L/XL.',
-        });
-      }
+  const hookScanTargets = [{ path: hookPath, label: 'core/hook-runner.mjs' }];
+  if (!options?.hookPath) {
+    const preInvocPath = join(REPO_ROOT, 'core', 'hooks', 'pre-invocation.mjs');
+    if (existsSync(preInvocPath)) {
+      hookScanTargets.push({ path: preInvocPath, label: 'core/hooks/pre-invocation.mjs' });
     }
-  });
+  }
+  for (const target of hookScanTargets) {
+    const hookLines = readFileSync(target.path, 'utf8').split(/\r?\n/);
+    hookLines.forEach((line, idx) => {
+      const ln = idx + 1;
+      if (/evaluateTargetsFragility/.test(line)) {
+        const block = hookLines.slice(idx, idx + 8).join('\n');
+        if (/grade:\s*preScope\?\.grade\s*\|\|\s*'M'/.test(block)) {
+          findings.push({
+            file: target.label,
+            line: ln + 5,
+            kind: 'hook_prescope_grade_always_m',
+            snippet: "grade: preScope?.grade || 'M'",
+            note: 'estimateCodebaseScope() не возвращает поле .grade — в evaluateTargetsFragility всегда передаётся "M" даже для S/L/XL.',
+          });
+        }
+      }
+    });
+  }
 
   const mpLines = readFileSync(modelProfilePath, 'utf8').split(/\r?\n/);
   mpLines.forEach((line, idx) => {

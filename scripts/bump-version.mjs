@@ -109,6 +109,19 @@ const COMPANION_VERSION_RULES = [
     ],
   },
   {
+    rel: 'sidecars/panel/lib/panel-route-context.mjs',
+    patterns: [
+      [reVer("(panelLoadedVersion\\s*=\\s*')", "(')"), (v) => `$1${v}$2`],
+    ],
+  },
+  {
+    rel: 'sidecars/panel/routes/state-telemetry.mjs',
+    patterns: [
+      [reVer("(panelLoadedVersion\\s*=\\s*')", "(')", 'g'), (v) => `$1${v}$2`],
+      [reVer("(return\\s+panelLoadedVersion\\s*\\|\\|\\s*')", "(')"), (v) => `$1${v}$2`],
+    ],
+  },
+  {
     rel: 'sidecars/panel/sidecar.json',
     patterns: [[reVer('((?:пульт управления(?:\\s+Liquid Glass)?|control panel(?:\\s+Liquid Glass)?)\\s+v)', '', 'i'), (v) => `$1${v}`]],
   },
@@ -122,6 +135,22 @@ const COMPANION_VERSION_RULES = [
       [reVer('(# The Tunnel\\s+v)', '', 'g'), (v) => `$1${v}`],
       [reVer("(['`](?:Автопилот|Autopilot)\\s+v)", '', 'g'), (v) => `$1${v}`],
       [reVer('(Когнитивный ИИ-Автопилот\\s+v)'), (v) => `$1${v}`],
+    ],
+  },
+  {
+    rel: 'core/hooks/hook-pure-helpers.mjs',
+    patterns: [
+      [reVer('(# The Tunnel\\s+v)', '', 'g'), (v) => `$1${v}`],
+      [reVer("(['`](?:Автопилот|Autopilot)\\s+v)", '', 'g'), (v) => `$1${v}`],
+      [reVer('(Когнитивный ИИ-Автопилот\\s+v)'), (v) => `$1${v}`],
+    ],
+  },
+  {
+    rel: 'core/hooks/pre-invocation.mjs',
+    patterns: [
+      [reVer('((?:# |for )The Tunnel\\s+v)', '', 'g'), (v) => `$1${v}`],
+      [reVer("(['`](?:Автопилот|Autopilot)\\s+v)", '', 'g'), (v) => `$1${v}`],
+      [reVer('((?:Когнитивный ИИ-Автопилот|Cognitive AI Autopilot)\\s+v)', '', 'g'), (v) => `$1${v}`],
     ],
   },
   {

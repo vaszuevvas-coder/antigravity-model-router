@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
+import { readHookRunnerBundle } from './helpers/source-bundle.mjs';
 import { fileURLToPath } from 'node:url';
 
 import { makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
@@ -714,7 +715,7 @@ test('6. AUD-062: querySingleRamDaemon rejects HTTP 401/500 for failover to next
       res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
       res.end(JSON.stringify({ ok: true, warm: false, slices: [] }));
     });
-    const hookSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'hook-runner.mjs'), 'utf8');
+    const hookSrc = readHookRunnerBundle(ROOT_DIR);
     assert.match(
       hookSrc,
       /if\s*\(!distillRes\?\.ok\s*&&\s*localGpuMod\?\.distillText/,
@@ -1085,7 +1086,7 @@ test('9. SEAM-037: router-cli.mjs skills/learn and hook-runner.mjs PreInvocation
       /Skill Crystallizer|crystalliz/i,
       `Expected PreInvocation to emit Skill Crystallizer hint, got:\n${injectedText}`
     );
-    const hookSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'hook-runner.mjs'), 'utf8');
+    const hookSrc = readHookRunnerBundle(ROOT_DIR);
     assert.match(
       hookSrc,
       /gateFn\(\{[\s\S]{0,220}workspaceRoot:\s*wsPath/,

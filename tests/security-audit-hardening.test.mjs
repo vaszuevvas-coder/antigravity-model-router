@@ -1,4 +1,5 @@
 import { ROOT_DIR, SUITE_CACHE_DIR, makeTempDir as _makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
+import { readHookRunnerBundle } from './helpers/source-bundle.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -561,7 +562,7 @@ test('P1-2: hook-runner enforces fail-closed PreToolUse, AbsolutePath/TargetPath
     const parsedSub = JSON.parse(String(subProc.stdout || '').trim());
     assert.equal(parsedSub.decision, 'deny');
 
-    const hookSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'hook-runner.mjs'), 'utf8');
+    const hookSrc = readHookRunnerBundle(ROOT_DIR);
     assert.match(hookSrc, /TUNNEL_SECURITY_FAIL_OPEN\s*===\s*'1'/);
     assert.match(hookSrc, /Critical error in PreToolUse hook runner/);
   } finally {

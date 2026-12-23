@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { makeTempDir, registerSuiteLifecycle, SUITE_CACHE_DIR } from './helpers/router-test-env.mjs';
+import { readHookRunnerBundle } from './helpers/source-bundle.mjs';
 import {
   handlePreInvocation,
   handlePreToolUse,
@@ -88,7 +89,7 @@ registerSuiteLifecycle(test, {
 // ---------------------------------------------------------------------------
 
 test('AUD-040: recordTurnCriticalCheck passes maxAgeMs and prunes expired conversations', () => {
-  const hookSrc = fs.readFileSync(path.join(process.cwd(), 'core', 'hook-runner.mjs'), 'utf8');
+  const hookSrc = readHookRunnerBundle();
   assert.match(hookSrc, /pruneObjectMapByTimestamp\([\s\S]{0,160}maxAgeMs:\s*TURN_ENTRY_TTL_MS/);
 
   const guardFile = path.join(SUITE_CACHE_DIR, 'post-invocation-guard.json');
