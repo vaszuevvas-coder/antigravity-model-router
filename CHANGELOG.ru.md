@@ -4,7 +4,24 @@
 
 Все заметные изменения в **The Tunnel** (`antigravity-model-router`) документируются в этом файле в формате [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/) и [SemVer](https://semver.org/lang/ru/).
 
-> Хронология с `v3.8.0` по `v4.13.1` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`60` основных / `74` всего ESM-модулей ядра, `11` базовых встроенных навыков и `268` наборов автотестов).
+> Хронология с `v3.8.0` по `v4.13.2` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`60` основных / `74` всего ESM-модулей ядра, `11` базовых встроенных навыков и `268` наборов автотестов).
+
+---
+
+## [4.13.2] — 2026-12-23
+
+### Добавлено и улучшено (Интеграция Gemini Helium, исполнитель Orchestrator Helium, Claude 5.5 и воркеры Роя `helium_auto`)
+- **Профили моделей Gemini Helium и Claude 5.5 (`72047e1`)**:
+  - Добавлена полная поддержка **Gemini Helium** (`Low / Medium / High / Extra High`, окно `1M`, порог компакции `250k`, Implicit Cache `-95%`, метаданные прайсинга и индекса `55` Artificial Analysis) в [core/model-profile.mjs](core/model-profile.mjs).
+  - **Helium** стал основной рекомендуемой быстрой моделью (`S`, рутинные/не-плотные `M`, `Wide × Routine`) и штатным исполнителем **Orchestrator** (`executorTier: 'helium'`), при этом **Hydrogen** полностью сохранён как совместимый фоллбэк без лишних предупреждений. Учтено, что `Helium · XHigh` жизнеспособен на некритичных `M/L` (в отличие от мёртвой зоны `Hydrogen · XHigh`).
+  - Добавлено распознавание и учёт в 3D-триаже для **Claude Opus 5.5** (`tier: 'claude_opus'`), **Claude Sonnet 5.5** (`tier: 'claude_sonnet'`) и новых меток моделей без цифры `4`.
+- **Квоты, цепочки страховки 429 и адаптивный Рой (`72047e1`)**:
+  - В [core/quota-pacer.mjs](core/quota-pacer.mjs) добавлены веса `helium: 0.75` (`-40%` выходных токенов относительно Hydrogen), `claude_sonnet: 2.2` и `claude_opus: 3.8`, а `DEFAULT_COMBO_CHAINS` переведены на приоритетный фоллбэк через `gemini-helium-medium/high`.
+  - Добавлен профиль воркеров Роя `helium_auto` (по умолчанию в шаблоне [router-state.json](router-state.json) и [scripts/pack-release.mjs](scripts/pack-release.mjs)) и счётчик `heliumWorkers` в [core/swarm-controller.mjs](core/swarm-controller.mjs) с полной совместимостью с `hydrogen_auto`.
+  - Обновлены директивы роутинга, байесовские рекомендации и CLI-подсказки в [core/bayesian-router.mjs](core/bayesian-router.mjs), [core/tool-pruner.mjs](core/tool-pruner.mjs), [core/hook-runner.mjs](core/hook-runner.mjs) и [core/ag-cli.mjs](core/ag-cli.mjs).
+- **Панель UI, правила, скилл и калибровочный бенчмарк (`72047e1`)**:
+  - Добавлена кнопка **Helium** в выбор воркеров Роя (рядом с **Hydrogen**, **Neon**, **Carbon** и «Как в чате»), обновлены названия стратегии и RU/EN локализация в [sidecars/panel/lib/panel-state-skills.mjs](sidecars/panel/lib/panel-state-skills.mjs), [sidecars/panel/lib/panel-telemetry-collectors.mjs](sidecars/panel/lib/panel-telemetry-collectors.mjs), [sidecars/panel/ui-src/head-body.html](sidecars/panel/ui-src/head-body.html), [sidecars/panel/ui-src/js/02-telemetry-cards.js](sidecars/panel/ui-src/js/02-telemetry-cards.js) и [sidecars/panel/ui-src/js/00-i18n.js](sidecars/panel/ui-src/js/00-i18n.js), пересобран [sidecars/panel/ui.html](sidecars/panel/ui.html).
+  - Обновлены [rules/AGENTS.md](rules/AGENTS.md), [skills/model-router/SKILL.md](skills/model-router/SKILL.md) (`Skill-Architect: 100/100`), [scripts/benchmark-model-routing.mjs](scripts/benchmark-model-routing.mjs) (все 4 уровня `Gemini Helium`) и регрессионные тесты в `tests/*.test.mjs`.
 
 ---
 

@@ -4,7 +4,24 @@
 
 All notable changes to **The Tunnel** (`antigravity-model-router`) are documented in this file in accordance with [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [SemVer](https://semver.org/).
 
-> The timeline from `v3.8.0` to `v4.13.1` was reconstructed from development logs and verified against the codebase (`60` primary / `74` total core ESM modules, `11` built-in core skills, and `268` automated test suites).
+> The timeline from `v3.8.0` to `v4.13.2` was reconstructed from development logs and verified against the codebase (`60` primary / `74` total core ESM modules, `11` built-in core skills, and `268` automated test suites).
+
+---
+
+## [4.13.2] — 2026-12-23
+
+### Added & Improved (Gemini Helium Integration, Orchestrator Helium Executor, Claude 5.5 & Swarm `helium_auto`)
+- **Gemini Helium & Claude 5.5 Model Profiles (`72047e1`)**:
+  - Added full support for **Gemini Helium** (`Low / Medium / High / Extra High`, `1M` context window, `250k` compaction threshold, Implicit Cache `-95%`, pricing & Artificial Analysis index `55` metadata) in [core/model-profile.mjs](core/model-profile.mjs).
+  - Promoted **Helium** to the primary recommended fast model (`S`, routine/non-dense `M`, `Wide × Routine`) and default **Orchestrator** executor (`executorTier: 'helium'`), keeping **Hydrogen** fully compatible as a legacy fallback with zero unnecessary warnings. Treated `Helium · XHigh` as viable on non-critical `M/L` tasks (unlike the `Hydrogen · XHigh` dead zone).
+  - Added recognition and 3D-triage handling for **Claude Opus 5.5** (`tier: 'claude_opus'`) and **Claude Sonnet 5.5** (`tier: 'claude_sonnet'`), plus model label parsing without the `4` generation digit.
+- **Quota Pacer, 429 Failover Chains & Adaptive Swarm (`72047e1`)**:
+  - Added burn-rate weights `helium: 0.75` (`-40%` output tokens vs Hydrogen), `claude_sonnet: 2.2`, and `claude_opus: 3.8`, and updated `DEFAULT_COMBO_CHAINS` to prioritize `gemini-helium-medium/high` ahead of fallback tiers in [core/quota-pacer.mjs](core/quota-pacer.mjs).
+  - Added the `helium_auto` Swarm worker tier (default in template [router-state.json](router-state.json) and [scripts/pack-release.mjs](scripts/pack-release.mjs)) and `heliumWorkers` telemetry counter in [core/swarm-controller.mjs](core/swarm-controller.mjs) with full `hydrogen_auto` compatibility.
+  - Updated routing directives, Bayesian recommendations, and CLI hints across [core/bayesian-router.mjs](core/bayesian-router.mjs), [core/tool-pruner.mjs](core/tool-pruner.mjs), [core/hook-runner.mjs](core/hook-runner.mjs), and [core/ag-cli.mjs](core/ag-cli.mjs).
+- **Sidecar Panel UI, Rules, Skill & Calibration Benchmark (`72047e1`)**:
+  - Added the **Helium** Swarm worker button (alongside **Hydrogen**, **Neon**, **Carbon**, and chat inherit), updated strategy labels and RU/EN i18n strings in [sidecars/panel/lib/panel-state-skills.mjs](sidecars/panel/lib/panel-state-skills.mjs), [sidecars/panel/lib/panel-telemetry-collectors.mjs](sidecars/panel/lib/panel-telemetry-collectors.mjs), [sidecars/panel/ui-src/head-body.html](sidecars/panel/ui-src/head-body.html), [sidecars/panel/ui-src/js/02-telemetry-cards.js](sidecars/panel/ui-src/js/02-telemetry-cards.js), and [sidecars/panel/ui-src/js/00-i18n.js](sidecars/panel/ui-src/js/00-i18n.js), and rebuilt [sidecars/panel/ui.html](sidecars/panel/ui.html).
+  - Updated [rules/AGENTS.md](rules/AGENTS.md), [skills/model-router/SKILL.md](skills/model-router/SKILL.md) (`Skill-Architect: 100/100`), [scripts/benchmark-model-routing.mjs](scripts/benchmark-model-routing.mjs) (all 4 `Gemini Helium` effort profiles), and regression suites across `tests/*.test.mjs`.
 
 ---
 
