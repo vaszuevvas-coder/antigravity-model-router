@@ -1,4 +1,5 @@
 import { ROOT_DIR, makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
+import { readPanelServerBundle } from './helpers/source-bundle.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -594,7 +595,7 @@ test('38. GPU Model Selector & Model Search Prompt: deduplicated standby tile, s
   assert.ok(prompt.includes('qwen3-embedding:0.6b (0.6 GB)'), 'Prompt must include installed embed model');
   assert.ok(prompt.includes('ollama pull'), 'Prompt must include ollama pull guidance');
 
-  const serverCode = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'server.mjs'), 'utf8');
+  const serverCode = readPanelServerBundle(ROOT_DIR);
   assert.ok(serverCode.includes("action === 'model_search_prompt'"), 'server.mjs must support model_search_prompt');
 
   const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
@@ -949,7 +950,7 @@ test('56. Strict GPU VRAM Cap Enforcement (gpuMaxVramMb): model fit check, selec
   assert.ok(uiHtml.includes('computeClientVramFit'));
   assert.ok(uiHtml.includes('applySuggestedVramModel'));
 
-  const serverJs = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'server.mjs'), 'utf8');
+  const serverJs = readPanelServerBundle(ROOT_DIR);
   assert.ok(serverJs.includes('enforceVramCapInOllama'));
   assert.ok(serverJs.includes("action === 'vram_fit_prompt'"));
 });

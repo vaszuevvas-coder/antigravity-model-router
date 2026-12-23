@@ -1,4 +1,5 @@
 import './helpers/router-test-env.mjs';
+import { readPanelServerBundle } from './helpers/source-bundle.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -126,7 +127,7 @@ test('HIGH-37: safeGetRamCacheStatus does not overwrite corrupted ram-daemon.jso
 });
 
 test('HIGH-38: /api/autocomplete resolves req via AsyncLocalStorage and aborts on client disconnect', async () => {
-  const serverSrc = fs.readFileSync(path.join(ROOT_DIR, 'sidecars/panel/server.mjs'), 'utf8');
+  const serverSrc = readPanelServerBundle(ROOT_DIR);
   const autoIdx = serverSrc.indexOf("app.api('/api/autocomplete'");
   assert.ok(autoIdx > 0);
   const autoSnippet = serverSrc.slice(autoIdx, autoIdx + 4800);

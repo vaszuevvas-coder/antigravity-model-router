@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
+import { readPanelServerBundle } from './helpers/source-bundle.mjs';
 import { fileURLToPath } from 'node:url';
 
 import { knowledgeHub } from '../core/sqlite-knowledge-hub.mjs';
@@ -241,7 +242,7 @@ test('3. [P1] /api/project-graph/open-window uses one-time authCode instead of U
     const ex2 = await exchangeHandler({ authCode }, authReq);
     assert.equal(ex2.ok, false, 'authCode must be single-use');
 
-    const serverSrc = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'server.mjs'), 'utf8');
+    const serverSrc = readPanelServerBundle(ROOT_DIR);
     const launchMatch = serverSrc.match(/const launchStandaloneGraphWindow = [\s\S]*?\n  \};/);
     assert.ok(launchMatch, 'launchStandaloneGraphWindow must exist');
     assert.equal(launchMatch[0].includes("spawn('cmd', ['/c', 'start'"), false, 'Must not launch URL via cmd /c start');
@@ -628,7 +629,7 @@ test('7. open-window reads ANTIGRAVITY_SIDECAR_* env vars & launchStandaloneGrap
     assert.equal(exRes.ok, true);
     assert.equal(exRes.token, 'ag-ui-secret-999');
 
-    const serverSrc = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'server.mjs'), 'utf8');
+    const serverSrc = readPanelServerBundle(ROOT_DIR);
     const launchMatch = serverSrc.match(/const launchStandaloneGraphWindow = [\s\S]*?\n  \};/);
     assert.ok(launchMatch, 'launchStandaloneGraphWindow must exist');
     const spawnCount = (launchMatch[0].match(/\bspawn\(/g) || []).length;

@@ -1,4 +1,5 @@
 import { ROOT_DIR, SUITE_CACHE_DIR, makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
+import { readPanelServerBundle } from './helpers/source-bundle.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -953,7 +954,7 @@ test('7. Cross-module UI/Server/Sentinel contracts: force re-run after clear_fin
     assert.match(uiHtml, /rawItem\.partnerFile/);
     assert.match(uiHtml, /rawItem\.lineHint/);
 
-    const serverJs = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'server.mjs'), 'utf8');
+    const serverJs = readPanelServerBundle(ROOT_DIR);
     assert.match(serverJs, /ALLOWED_SENTINEL_ACTIONS/);
     assert.match(serverJs, /sentinelMod\.sentinel\.runAction\(actionPayload\)/);
   } finally {

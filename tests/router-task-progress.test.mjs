@@ -1,4 +1,5 @@
 import { ROOT_DIR, SUITE_CACHE_DIR, makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
+import { readPanelServerBundle } from './helpers/source-bundle.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -1278,7 +1279,7 @@ test('31. Stage 1-4 Polish Regressions: TAP/Stop/Badge/MCP/GPU/Drift/Pricing/Age
     assert.equal(std.ratesPer1M.carbon.input, 4);
     assert.equal(std.daysRemaining, 0);
 
-    const serverSrc = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'server.mjs'), 'utf8');
+    const serverSrc = readPanelServerBundle(ROOT_DIR);
     assert.ok(serverSrc.includes('pricingPhase: getPricingPhaseStatus()'), 'server.mjs must expose pricingPhase');
 
     // 7. agents/router-verifier.md & packaging inclusion

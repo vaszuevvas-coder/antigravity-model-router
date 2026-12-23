@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
+import { readPanelServerBundle } from './helpers/source-bundle.mjs';
 
 import {
   isSafeCreatableFolderPath,
@@ -302,7 +303,7 @@ test('AUD-030 & AUD-615 (middleware): /api/debug/export normalizes RAM/GPU shape
   let app = null;
   try {
     // Verify server.mjs debug export route maps nested shapes cleanly and middleware allows 2MB on /api/composer/vision
-    const serverSrc = fs.readFileSync(path.resolve('sidecars/panel/server.mjs'), 'utf8');
+    const serverSrc = readPanelServerBundle();
     assert.ok(serverSrc.includes('normalizedRamForBundle'), 'server.mjs must normalize ramStatus for buildDiagnosticBundle');
     assert.ok(serverSrc.includes('normalizedGpuForBundle'), 'server.mjs must normalize gpuStatus for buildDiagnosticBundle');
     assert.ok(serverSrc.includes("'/api/composer/vision': 8 * 1024 * 1024"), 'server.mjs must allow 8MB for /api/composer/vision');

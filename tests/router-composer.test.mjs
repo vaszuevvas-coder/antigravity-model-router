@@ -1,4 +1,5 @@
 import { ROOT_DIR, makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
+import { readPanelServerBundle } from './helpers/source-bundle.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -368,7 +369,7 @@ test('Smart Composer (Ghost Text): two-stage RAM+GPU continuation, overlap sanit
   assert.match(uiHtml, /\.composer-well\s*\{/);
   assert.equal(/\bon(?:click|change|input|keydown|keyup)\s*=/i.test(uiHtml), false, 'ui.html must stay 100% CSP clean');
 
-  const serverSrc = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'server.mjs'), 'utf8');
+  const serverSrc = readPanelServerBundle(ROOT_DIR);
   assert.match(serverSrc, /app\.api\('\/api\/autocomplete'/);
   assert.match(serverSrc, /app\.api\('\/api\/chat-send'/);
 
@@ -932,7 +933,7 @@ test('Smart Chat Queue (Queue class, limit 100, TTL expiry, processNext, Promise
   qPar.dispose();
 
   // 6) Server routes & UI HTML queue contract invariants
-  const serverSrc = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'server.mjs'), 'utf8');
+  const serverSrc = readPanelServerBundle(ROOT_DIR);
   const composerEngineSrc = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'lib', 'panel-composer-engine.mjs'), 'utf8');
   assert.match(composerEngineSrc, /export class Queue\b/);
   assert.match(serverSrc, /\bQueue,/);
@@ -1121,7 +1122,7 @@ test('Local RAG Project Chat (0% cloud quota): runLocalProjectChat budgeting, VR
   }
 
   // 5) Server, CLI & CSP-safe UI contracts
-  const serverSrc = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'server.mjs'), 'utf8');
+  const serverSrc = readPanelServerBundle(ROOT_DIR);
   assert.match(serverSrc, /app\.api\('\/api\/local-chat'/);
   assert.match(serverSrc, /\/ram\/composer-rag/);
   assert.match(serverSrc, /\/gpu\/chat/);

@@ -311,6 +311,51 @@ export function attachSidecarSecurityMiddleware(server, options = {}) {
       req.headers['x-sidecar-token'] = sidecarToken;
     }
 
+    if (
+      (req.method === 'GET' || req.method === 'HEAD') &&
+      (pathname === '/' || pathname === '/graph') &&
+      typeof options.resolveCachedHtml === 'function'
+    ) {
+      let cachedHtml = null;
+      try {
+        cachedHtml = options.resolveCachedHtml(pathname);
+      } catch {
+        cachedHtml = null;
+      }
+      if (cachedHtml && cachedHtml.etag && cachedHtml.htmlBuf) {
+        const baseHeaders = {
+          ...(cachedHtml.headers || {}),
+          ETag: cachedHtml.etag,
+          Vary: 'Accept-Encoding',
+        };
+        const rawInm = typeof req.headers?.['if-none-match'] === 'string' ? req.headers['if-none-match'].trim() : '';
+        if (rawInm) {
+          const tags = rawInm.split(',').map((t) => t.trim());
+          if (tags.includes('*') || tags.includes(cachedHtml.etag)) {
+            res.writeHead(304, baseHeaders);
+            res.end();
+            return;
+          }
+        }
+        const acceptEncoding = String(req.headers?.['accept-encoding'] || '').toLowerCase();
+        if (cachedHtml.gzipBuf && /\bgzip\b(?!\s*;\s*q=0(?:\.0+)?(?:\s*,|\s*$))/.test(acceptEncoding)) {
+          res.writeHead(200, {
+            ...baseHeaders,
+            'Content-Encoding': 'gzip',
+            'Content-Length': String(cachedHtml.gzipBuf.length),
+          });
+          res.end(req.method === 'HEAD' ? undefined : cachedHtml.gzipBuf);
+          return;
+        }
+        res.writeHead(200, {
+          ...baseHeaders,
+          'Content-Length': String(cachedHtml.htmlBuf.length),
+        });
+        res.end(req.method === 'HEAD' ? undefined : cachedHtml.htmlBuf);
+        return;
+      }
+    }
+
     const routeMaxBytes = (
       options.routeMaxBodyBytes &&
       typeof options.routeMaxBodyBytes === 'object' &&

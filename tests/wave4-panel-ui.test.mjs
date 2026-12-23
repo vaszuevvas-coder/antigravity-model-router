@@ -1,4 +1,5 @@
 import './helpers/router-test-env.mjs';
+import { readPanelServerBundle } from './helpers/source-bundle.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -640,7 +641,7 @@ test('Project Graph theme & custom palette sync: accent priority, Canvas token r
   const pgSrc = readUiSrc('js/07-project-graph.js');
   const visSrc = readUiSrc('js/07c-project-graph-visuals.js');
   const spSrc = readUiSrc('js/07d-project-graph-spatial.js');
-  const srvSrc = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'server.mjs'), 'utf8');
+  const srvSrc = readPanelServerBundle(ROOT_DIR);
 
   // 1. buildPanelColorCssVars: accent takes priority for --pg-accent*, statusInfo acts as fallback when accent is absent
   {

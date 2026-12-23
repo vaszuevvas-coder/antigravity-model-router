@@ -1,5 +1,6 @@
 import test from 'node:test';
 import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
+import { readPanelServerBundle } from './helpers/source-bundle.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -452,7 +453,7 @@ test('3F.2 AUD-012, AUD-618, AUD-014 & AUD-013: file:// pinning, /api/gates item
     assert.equal(appliedArgs?.checksumUrl, `${dlUrl}.sha256`);
 
     // AUD-014: verify server.mjs passes { signal: ac.signal, stopOnResponse: true } to postRamDaemonJson and wires client abort
-    const srvSrc = fs.readFileSync(path.resolve('sidecars/panel/server.mjs'), 'utf8');
+    const srvSrc = readPanelServerBundle();
     assert.match(srvSrc, /'\/ram\/composer-rag'[\s\S]{0,160}\{\s*signal:\s*ac\.signal,\s*stopOnResponse:\s*true\s*\}/);
     assert.match(srvSrc, /req\.on\('aborted',\s*onClientAbort\)/);
   } finally {

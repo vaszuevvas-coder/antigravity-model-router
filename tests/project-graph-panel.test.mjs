@@ -1,4 +1,5 @@
 import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
+import { readPanelServerBundle } from './helpers/source-bundle.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -2254,7 +2255,7 @@ test('10. Project switcher: /api/project-graph/workspaces, /api/project-graph/pi
 });
 
 test('15. Standalone graph window launch avoids windowsHide cold-start bug and suppresses browser Translate popup', () => {
-  const serverSrc = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'server.mjs'), 'utf8');
+  const serverSrc = readPanelServerBundle(ROOT_DIR);
   const launchMatch = serverSrc.match(/const launchStandaloneGraphWindow = [\s\S]*?\n  \};/);
   assert.ok(launchMatch, 'launchStandaloneGraphWindow must exist in sidecars/panel/server.mjs');
   const exeBranchMatch = launchMatch[0].match(/if \(exe\) \{[\s\S]*?return \{ ok: true, mode: 'app_window' \};/);

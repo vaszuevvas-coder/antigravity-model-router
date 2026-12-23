@@ -1,4 +1,5 @@
 import { ROOT_DIR, makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
+import { readPanelServerBundle } from './helpers/source-bundle.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -280,7 +281,7 @@ test('1. Sidecar Panel: validateRequestOrigin, sanitizeSkillModesPatch, CSP UI H
   assert.ok(uiHtml.includes('id="colorPaletteContrastWarn"'), 'ui.html must include #colorPaletteContrastWarn');
   assert.equal(/id="telemetrySwarmSpoiler"|id="hardwareResourcesSpoiler"|<details class="expert-spoiler"|<details class="tune-spoiler"/.test(uiHtml), false);
 
-  const serverSource = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'server.mjs'), 'utf8');
+  const serverSource = readPanelServerBundle(ROOT_DIR);
   assert.match(serverSource, /app\.api\('\/api\/telemetry'/);
 
   const scriptMatch = /<script>([\s\S]*?)<\/script>/i.exec(uiHtml);

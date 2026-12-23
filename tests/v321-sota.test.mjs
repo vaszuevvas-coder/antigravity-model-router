@@ -1,4 +1,5 @@
 import { registerSuiteLifecycle } from './helpers/router-test-env.mjs';
+import { readPanelServerBundle } from './helpers/source-bundle.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -521,7 +522,7 @@ test('11. UI & Server v3.21.0 sync: footer version, 32GB/64-thread controls, Swa
   const pkgMeta = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   const ver = String(pkgMeta.version || '');
   const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
-  const serverSrc = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'server.mjs'), 'utf8');
+  const serverSrc = readPanelServerBundle(ROOT_DIR);
 
   assert.ok(uiHtml.includes(`id="footerPluginVersion">The Tunnel v${ver}</div>`), 'ui.html footer must match package.json version');
   assert.ok(serverSrc.includes('pluginVersion: getPluginVersion()'), 'server.mjs must expose pluginVersion to panel API');
