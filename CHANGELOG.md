@@ -4,7 +4,30 @@
 
 All notable changes to **The Tunnel** (`antigravity-model-router`) are documented in this file in accordance with [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [SemVer](https://semver.org/).
 
-> The timeline from `v3.8.0` to `v4.13.2` was reconstructed from development logs and verified against the codebase (`60` primary / `74` total core ESM modules, `11` built-in core skills, and `268` automated test suites).
+> The timeline from `v3.8.0` to `v4.13.3` was reconstructed from development logs and verified against the codebase (`11` built-in core skills and `271` automated test suites).
+
+---
+
+## [4.13.3] — 2026-12-24
+
+### Refactored & Optimized (Modular Architecture, Lazy Loading, Snapshot/ETag Caching & Async Vector I/O)
+- **Wave 0 — Shared Utilities, V8 Compile Cache, Async Vector I/O & Cache Hygiene (`57ee8f9`)**:
+  - Added [core/shared-utils.mjs](core/shared-utils.mjs) (`11` explicit, non-conflicting helpers: `clampIntRound`/`clampIntFloor`, `sanitizeBoundedStr`/`coerceStr`, `normWsKeyStrict`/`normWsKeyOrCwd`, `escapeRegExp` with `RegExp.escape` fallback, `asObj`, `isPlainObject`, `toPosixRel`, `popcnt32`) and exported `ensureCacheDir` in [core/cache-dir.mjs](core/cache-dir.mjs).
+  - Enabled guarded V8 compile cache (`enableCompileCache`, skipped under `NODE_TEST_CONTEXT` and `TUNNEL_DISABLE_COMPILE_CACHE=1`) across [core/ag-cli.mjs](core/ag-cli.mjs), [sidecars/panel/server.mjs](sidecars/panel/server.mjs), [core/ram-memory-mcp.mjs](core/ram-memory-mcp.mjs), and [core/hook-runner.mjs](core/hook-runner.mjs).
+  - Added internal `fs/promises` helpers (`concurrency = 6`) for background indexers in [core/gpu/gpu-vector-skills.mjs](core/gpu/gpu-vector-skills.mjs) while preserving all `29` exports (`18` sync + `11` async).
+  - Added retry cleanup for `amr-release-dist-*` in [tests/router-release.test.mjs](tests/router-release.test.mjs) and [tests/helpers/router-test-env.mjs](tests/helpers/router-test-env.mjs), plus automatic pruning of stale dead-PID `.cache/worktrees/wt_*` (>7 days) in [core/shadow-worktree.mjs](core/shadow-worktree.mjs).
+- **Wave 1 — Sidecar Panel Route Decomposition, Snapshot Memoization & ETag/Gzip (`1caa9ff`)**:
+  - Split [sidecars/panel/server.mjs](sidecars/panel/server.mjs) (`4 915L` → `~300L` facade, `52/52` exports intact) into [sidecars/panel/lib/panel-route-context.mjs](sidecars/panel/lib/panel-route-context.mjs) (`openNativeFolderPicker`, `composerHandoff`, `sharedState`, cleanup registry, epoch-guarded `createMemoizedSnapshot`) and `6` route modules under `sidecars/panel/routes/` (`80` routes: `4` page + `76` api).
+  - Added weak `ETag` / `304 Not Modified` and cached `gzip` (rejecting `gzip;q=0`) for `GET /` and `GET /graph` in [sidecars/panel/lib/panel-security.mjs](sidecars/panel/lib/panel-security.mjs) strictly after host/origin validation, plus [tests/helpers/source-bundle.mjs](tests/helpers/source-bundle.mjs) and [tests/panel-route-caching.test.mjs](tests/panel-route-caching.test.mjs).
+- **Wave 2 — Hook Runner Decomposition & Lazy Async Stages (`8db49cc`)**:
+  - Split [core/hook-runner.mjs](core/hook-runner.mjs) (`5 559L` → `~190L` facade, `23/23` exact sync/async exports intact) into [core/hooks/hook-context.mjs](core/hooks/hook-context.mjs), [core/hooks/hook-pure-helpers.mjs](core/hooks/hook-pure-helpers.mjs), and `4` lazily imported async stage modules (`session-lifecycle`, `pre-invocation`, `pre-tool`, `post-tool`).
+  - Updated `DRIFT_CHECK_FILES`, [scripts/bump-version.mjs](scripts/bump-version.mjs), and [scripts/benchmark-model-routing.mjs](scripts/benchmark-model-routing.mjs) to cover the new module paths.
+- **Wave 3 — UI Monolith Decomposition, Optional `ui-src/css/` & WebView Layout (`8dd0477`)**:
+  - Added optional `ui-src/css/*.css` concatenation (with per-file `</style>` guards) in [core/panel-ui-builder.mjs](core/panel-ui-builder.mjs) (`3/3` exports intact).
+  - Split [07-project-graph.js](sidecars/panel/ui-src/js/07-project-graph.js) (`+07e/07f/07g`), [02-telemetry-cards.js](sidecars/panel/ui-src/js/02-telemetry-cards.js) (`+02b/02c`, keeping all top-level `const`/`let` in the early files to prevent TDZ errors), and [styles.css](sidecars/panel/ui-src/styles.css) (`+css/01..05` in exact cascade order with safe `content-visibility: auto` on heavy non-animated lists), rebuilt [sidecars/panel/ui.html](sidecars/panel/ui.html), and preserved `302 /?view=graph` in [scripts/pack-standalone-graph.mjs](scripts/pack-standalone-graph.mjs).
+- **Wave 4 — In-RAM MCP & Task Progress Decomposition (`181f683`)**:
+  - Extracted `26` IPC endpoints into [core/ram/ram-ipc-router.mjs](core/ram/ram-ipc-router.mjs), MCP tools into [core/ram/ram-mcp-tools.mjs](core/ram/ram-mcp-tools.mjs), and lazy-loaded `5` heavy rare modules via [core/ram/ram-lazy-deps.mjs](core/ram/ram-lazy-deps.mjs) while preserving `24/24` exports on [core/ram-memory-mcp.mjs](core/ram-memory-mcp.mjs).
+  - Split [core/task-progress.mjs](core/task-progress.mjs) (`4 517L` → `60L` facade, `40/40` sync exports intact) into `core/progress/{progress-core,progress-snapshot,progress-transitions}.mjs`.
 
 ---
 

@@ -4,7 +4,30 @@
 
 Все заметные изменения в **The Tunnel** (`antigravity-model-router`) документируются в этом файле в формате [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/) и [SemVer](https://semver.org/lang/ru/).
 
-> Хронология с `v3.8.0` по `v4.13.2` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`60` основных / `74` всего ESM-модулей ядра, `11` базовых встроенных навыков и `268` наборов автотестов).
+> Хронология с `v3.8.0` по `v4.13.3` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`11` базовых встроенных навыков и `271` набор автотестов).
+
+---
+
+## [4.13.3] — 2026-12-24
+
+### Рефакторинг и оптимизация (Модульная архитектура, ленивая загрузка, кэширование снапшотов/ETag и async I/O векторов)
+- **Волна 0 — Общие утилиты, V8 Compile Cache, async I/O и гигиена `.cache/` (`57ee8f9`)**:
+  - Добавлен [core/shared-utils.mjs](core/shared-utils.mjs) (`11` явных непересекающихся утилит: `clampIntRound`/`clampIntFloor`, `sanitizeBoundedStr`/`coerceStr`, `normWsKeyStrict`/`normWsKeyOrCwd`, `escapeRegExp` с фоллбэком `RegExp.escape`, `asObj`, `isPlainObject`, `toPosixRel`, `popcnt32`) и алиас `ensureCacheDir` в [core/cache-dir.mjs](core/cache-dir.mjs).
+  - Подключён защищённый V8 Compile Cache (`enableCompileCache` с пропуском под `NODE_TEST_CONTEXT` и `TUNNEL_DISABLE_COMPILE_CACHE=1`) в [core/ag-cli.mjs](core/ag-cli.mjs), [sidecars/panel/server.mjs](sidecars/panel/server.mjs), [core/ram-memory-mcp.mjs](core/ram-memory-mcp.mjs) и [core/hook-runner.mjs](core/hook-runner.mjs).
+  - В [core/gpu/gpu-vector-skills.mjs](core/gpu/gpu-vector-skills.mjs) добавлены внутренние `fs/promises` хелперы (`concurrency = 6`) для фоновых индексаторов с полным сохранением всех `29` экспортов (`18` sync + `11` async).
+  - Внедрена очистка `amr-release-dist-*` через `removePathWithRetry` в [tests/router-release.test.mjs](tests/router-release.test.mjs) и [tests/helpers/router-test-env.mjs](tests/helpers/router-test-env.mjs), а также авто-прунинг осиротевших `.cache/worktrees/wt_*` (мёртвый PID и TTL > 7 дней) в [core/shadow-worktree.mjs](core/shadow-worktree.mjs).
+- **Волна 1 — Декомпозиция маршрутов панели, мемоизация и ETag/Gzip (`1caa9ff`)**:
+  - [sidecars/panel/server.mjs](sidecars/panel/server.mjs) (`4 915L` → `~300L` фасад, `52/52` экспортов) разделён на [sidecars/panel/lib/panel-route-context.mjs](sidecars/panel/lib/panel-route-context.mjs) (`openNativeFolderPicker`, `composerHandoff`, `sharedState`, реестр cleanup, epoch-защищённый `createMemoizedSnapshot`) и `6` модулей в `sidecars/panel/routes/` (`80` маршрутов: `4` page + `76` api).
+  - Добавлены слабый `ETag` / `304 Not Modified` и кэшированный `gzip` (с отклонением `gzip;q=0`) для `GET /` и `GET /graph` в [sidecars/panel/lib/panel-security.mjs](sidecars/panel/lib/panel-security.mjs) строго после проверок host/origin, а также хелпер [tests/helpers/source-bundle.mjs](tests/helpers/source-bundle.mjs) и тесты [tests/panel-route-caching.test.mjs](tests/panel-route-caching.test.mjs).
+- **Волна 2 — Декомпозиция `core/hook-runner.mjs` и ленивые async-стадии (`8db49cc`)**:
+  - [core/hook-runner.mjs](core/hook-runner.mjs) (`5 559L` → `~190L` фасад, `23/23` точных sync/async-экспортов) разделён на [core/hooks/hook-context.mjs](core/hooks/hook-context.mjs), [core/hooks/hook-pure-helpers.mjs](core/hooks/hook-pure-helpers.mjs) и `4` лениво подгружаемых async-модуля стадий (`session-lifecycle`, `pre-invocation`, `pre-tool`, `post-tool`).
+  - Обновлены `DRIFT_CHECK_FILES`, [scripts/bump-version.mjs](scripts/bump-version.mjs) и [scripts/benchmark-model-routing.mjs](scripts/benchmark-model-routing.mjs) для отслеживания новых модулей.
+- **Волна 3 — Декомпозиция UI-монолитов, опциональный `ui-src/css/` и WebView layout (`8dd0477`)**:
+  - В [core/panel-ui-builder.mjs](core/panel-ui-builder.mjs) (`3/3` экспортов) добавлена опциональная конкатенация `ui-src/css/*.css` поверх `styles.css` с проверкой `</style>` по каждому файлу.
+  - Разделены [07-project-graph.js](sidecars/panel/ui-src/js/07-project-graph.js) (`+07e/07f/07g`), [02-telemetry-cards.js](sidecars/panel/ui-src/js/02-telemetry-cards.js) (`+02b/02c`, с сохранением всех top-level `const`/`let` в ранних файлах против TDZ) и [styles.css](sidecars/panel/ui-src/styles.css) (`+css/01..05` в точном порядке каскада и безопасным `content-visibility: auto` на тяжёлых неанимированных списках); пересобран [sidecars/panel/ui.html](sidecars/panel/ui.html) и сохранён `302 /?view=graph` в [scripts/pack-standalone-graph.mjs](scripts/pack-standalone-graph.mjs).
+- **Волна 4 — Декомпозиция `core/ram-memory-mcp.mjs` и `core/task-progress.mjs` (`181f683`)**:
+  - `26` IPC-эндпоинтов вынесены в [core/ram/ram-ipc-router.mjs](core/ram/ram-ipc-router.mjs), инструменты MCP — в [core/ram/ram-mcp-tools.mjs](core/ram/ram-mcp-tools.mjs), а `5` редких тяжёлых модулей переведены на ленивый импорт через [core/ram/ram-lazy-deps.mjs](core/ram/ram-lazy-deps.mjs) с сохранением `24/24` экспортов [core/ram-memory-mcp.mjs](core/ram-memory-mcp.mjs).
+  - [core/task-progress.mjs](core/task-progress.mjs) (`4 517L` → `60L` фасад, `40/40` sync-экспортов) разделён на `core/progress/{progress-core,progress-snapshot,progress-transitions}.mjs`.
 
 ---
 

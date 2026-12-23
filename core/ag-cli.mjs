@@ -310,7 +310,7 @@ function assertCliFileAllowed(rawFilePath, { toolName = 'read_file', configProte
 function printHelp() {
   console.log(`
 ╔════════════════════════════════════════════════════════════════════════════╗
-║  🚀 THE TUNNEL v4.13.2 — GEMINI 4 + 12GB RAM + LOCAL GPU CLI               ║
+║  🚀 THE TUNNEL v4.13.3 — GEMINI 4 + 12GB RAM + LOCAL GPU CLI               ║
 ╚════════════════════════════════════════════════════════════════════════════╝
 
 Usage: node ag-cli.mjs <command> [arguments]
