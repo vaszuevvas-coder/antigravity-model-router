@@ -110,7 +110,7 @@ export function createPanelRouteContext({
   panelDir,
   pluginRoot,
   uiHtmlPath,
-  panelLoadedVersion = '4.13.3',
+  panelLoadedVersion = '4.13.4',
   panelServerStartedAt = Date.now(),
 }) {
   const resolveUpdaterRoot = () => (

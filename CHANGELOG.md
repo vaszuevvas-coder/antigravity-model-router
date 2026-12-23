@@ -4,7 +4,18 @@
 
 All notable changes to **The Tunnel** (`antigravity-model-router`) are documented in this file in accordance with [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [SemVer](https://semver.org/).
 
-> The timeline from `v3.8.0` to `v4.13.3` was reconstructed from development logs and verified against the codebase (`11` built-in core skills and `271` automated test suites).
+> The timeline from `v3.8.0` to `v4.13.4` was reconstructed from development logs and verified against the codebase (`11` built-in core skills and `271` automated test suites).
+
+---
+
+## [4.13.4] — 2026-12-24
+
+### Optimized (Rules Footprint & SessionStart Deduplication)
+- **Slimmed [rules/AGENTS.md](rules/AGENTS.md) by `44.5%` (`735d357`)**:
+  - Reduced global always-loaded rules from `7 426` bytes (`33` lines, `~2 054` tokens) to `4 119` bytes (`29` lines, `~1 152` tokens), removing benchmark noise, duplicated `PreInvocation` templates, and redundant skill listings while keeping every routing, Dead Zone, tool, and GFM callout contract intact.
+  - Tightened the automated size guard in [tests/wave2-hooks-hygiene-regressions.test.mjs](tests/wave2-hooks-hygiene-regressions.test.mjs) from `<= 7200` to `<= 4500` bytes.
+- **Deduplicated `Chat Callouts` in `SessionStart` (`735d357`)**:
+  - Replaced the repeated full GFM callout block in [core/hooks/hook-pure-helpers.mjs](core/hooks/hook-pure-helpers.mjs) with a concise single-line reference to `rules/AGENTS.md` (single source of truth, saving `~320` chars per session start) and updated [tests/chat-callout-format.test.mjs](tests/chat-callout-format.test.mjs).
 
 ---
 
