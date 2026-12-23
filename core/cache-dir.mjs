@@ -110,6 +110,15 @@ export function ensureTunnelCacheDir(cacheDir) {
 }
 
 /**
+ * Alias for `ensureTunnelCacheDir` providing a concise shared directory-creation helper.
+ * @param {string} cacheDir
+ * @returns {string}
+ */
+export function ensureCacheDir(cacheDir) {
+  return ensureTunnelCacheDir(cacheDir);
+}
+
+/**
  * Resolves and ensures the dedicated temporary sandbox root for The Tunnel (`%TEMP%/antigravity-model-router`),
  * respecting `process.env.TUNNEL_TEMP_DIR` so users can add a single folder to antivirus exclusions.
  * On POSIX, creates directories with mode `0o700`, verifies via `lstatSync` (no symlinks / foreign UID),

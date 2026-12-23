@@ -67,7 +67,7 @@ const MAX_STDIO_BUFFER_BYTES = 32 * 1024 * 1024;
 const PAYLOAD_TOO_LARGE = Symbol('PAYLOAD_TOO_LARGE');
 
 try {
-  if (typeof nodeModule.enableCompileCache === 'function') {
+  if (!process.env.NODE_TEST_CONTEXT && process.env.TUNNEL_DISABLE_COMPILE_CACHE !== '1' && typeof nodeModule.enableCompileCache === 'function') {
     nodeModule.enableCompileCache(join(getCacheDir(), 'v8-compile-cache'));
   }
 } catch {}

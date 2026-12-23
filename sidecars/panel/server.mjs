@@ -6,10 +6,12 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import * as nodeModule from 'node:module';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { resolveTunnelCacheDir } from '../../core/cache-dir.mjs';
 import { safeReadJsonSync, withFileLockSync } from '../../core/safe-json.mjs';
 import { normalizeLang, pickLang } from '../../core/i18n.mjs';
 import { getPricingPhaseStatus } from '../../core/model-profile.mjs';
@@ -126,6 +128,13 @@ import {
 } from './lib/panel-telemetry-collectors.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+const PLUGIN_ROOT = join(__dirname, '..', '..');
+
+try {
+  if (!process.env.NODE_TEST_CONTEXT && process.env.TUNNEL_DISABLE_COMPILE_CACHE !== '1' && typeof nodeModule.enableCompileCache === 'function') {
+    nodeModule.enableCompileCache(join(resolveTunnelCacheDir(PLUGIN_ROOT), 'v8-compile-cache'));
+  }
+} catch {}
 
 export {
   isAllowedLoopbackEndpoint,

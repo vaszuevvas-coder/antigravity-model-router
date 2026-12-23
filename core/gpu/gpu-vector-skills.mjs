@@ -3,8 +3,9 @@
  * @description Int8 MRL workspace vector store, semantic code search, and semantic skill matcher.
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import * as fsp from 'node:fs/promises';
 import os from 'node:os';
 import path, { join } from 'node:path';
 import { extractFileSymbolsWithRanges } from '../repo-mapper.mjs';
@@ -39,6 +40,455 @@ import {
   resolveResidentNumCtx,
   unloadModelsExceedingBudget,
 } from './gpu-vram-runtime.mjs';
+
+const ASYNC_IO_CONCURRENCY = 6;
+const TRANSIENT_FS_ERROR_CODES = new Set(['EPERM', 'EBUSY', 'EACCES', 'EMFILE', 'ENFILE', 'ENOTEMPTY']);
+const NON_RETRYABLE_READ_ERROR_CODES = new Set(['ENOENT', 'EISDIR', 'ENOTDIR', 'EINVAL', 'ENAMETOOLONG', 'ELOOP']);
+const UNRECOVERABLE_MKDIR_ERROR_CODES = new Set(['ENOTDIR', 'EROFS', 'EINVAL', 'ENAMETOOLONG']);
+const TMP_ARTIFACT_SUFFIX_LOCAL_RE = /^\d+\.[a-z0-9]{4,16}\.tmp$/;
+const PROTO_SAFE_REVIVER_LOCAL = (key, value) => (key === '__proto__' ? undefined : value);
+const inProcessAsyncLocks = new Map();
+
+function sleepAsync(ms) {
+  const delay = Number.isFinite(Number(ms)) && Number(ms) > 0 ? Math.round(Number(ms)) : 0;
+  return new Promise((resolve) => setTimeout(resolve, delay));
+}
+
+async function runWithConcurrency(items, concurrency = ASYNC_IO_CONCURRENCY, worker) {
+  const list = Array.isArray(items) ? items : Array.from(items || []);
+  if (list.length === 0) return [];
+  const limit = Math.max(
+    1,
+    Math.min(
+      list.length,
+      Number.isFinite(Number(concurrency)) && Number(concurrency) > 0 ? Math.floor(Number(concurrency)) : ASYNC_IO_CONCURRENCY
+    )
+  );
+  const results = new Array(list.length);
+  let nextIdx = 0;
+  const runWorker = async () => {
+    while (true) {
+      const idx = nextIdx;
+      nextIdx += 1;
+      if (idx >= list.length) break;
+      results[idx] = await worker(list[idx], idx);
+    }
+  };
+  await Promise.all(Array.from({ length: limit }, () => runWorker()));
+  return results;
+}
+
+async function statOrNullAsync(filePath) {
+  if (!filePath || typeof filePath !== 'string') return null;
+  try {
+    return await fsp.stat(filePath);
+  } catch {
+    return null;
+  }
+}
+
+async function pathExistsAsync(filePath) {
+  if (!filePath || typeof filePath !== 'string') return false;
+  try {
+    await fsp.access(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function isUnrecoverableMkdirErrorAsync(err, dir) {
+  if (!err) return false;
+  if (UNRECOVERABLE_MKDIR_ERROR_CODES.has(err.code)) return true;
+  if (err.code === 'ENOENT') {
+    try {
+      const rootPath = path.parse(path.resolve(dir)).root;
+      if (rootPath && !(await pathExistsAsync(rootPath))) return true;
+    } catch {}
+  }
+  return false;
+}
+
+async function removePathWithRetryAsync(targetPath, { recursive = false } = {}) {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      if (recursive) {
+        await fsp.rm(targetPath, { recursive: true, force: true });
+      } else {
+        await fsp.unlink(targetPath);
+      }
+      return true;
+    } catch (err) {
+      if (err?.code === 'ENOENT') return true;
+      if (attempt < 3 && TRANSIENT_FS_ERROR_CODES.has(err?.code)) {
+        await sleepAsync(5 * attempt);
+        continue;
+      }
+      return false;
+    }
+  }
+  return false;
+}
+
+async function sweepOrphanArtifactsAsync(targetPath, minAgeMs = 30000) {
+  try {
+    const dir = path.dirname(targetPath);
+    const base = path.basename(targetPath);
+    const stalePrefix = `${base}.lock.stale.`;
+    const staleFbPrefix = `${base}.lock.fb.stale.`;
+    const tmpPrefix = `${base}.`;
+    const cutoff = Date.now() - Math.max(30000, Number(minAgeMs) || 30000);
+    const entries = await fsp.readdir(dir);
+    for (const name of entries) {
+      const isStaleLock = name.startsWith(stalePrefix) || name.startsWith(staleFbPrefix);
+      const isTmpFile =
+        !isStaleLock &&
+        name.startsWith(tmpPrefix) &&
+        TMP_ARTIFACT_SUFFIX_LOCAL_RE.test(name.slice(tmpPrefix.length));
+      if (!isStaleLock && !isTmpFile) continue;
+      const fullPath = join(dir, name);
+      const st = await statOrNullAsync(fullPath);
+      if (st && st.mtimeMs < cutoff) {
+        await removePathWithRetryAsync(fullPath, { recursive: isStaleLock });
+      }
+    }
+  } catch {}
+}
+
+async function readFileWithWinRetryAsync(filePath, encoding = undefined) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return encoding ? await fsp.readFile(filePath, encoding) : await fsp.readFile(filePath);
+    } catch (err) {
+      if ((err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES') && attempt < 2) {
+        await sleepAsync(25 * (attempt + 1));
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
+async function renameWithWinRetryAsync(srcPath, destPath, maxAttempts = 3, baseDelayMs = 25) {
+  let lastErr = null;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      await fsp.rename(srcPath, destPath);
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (!TRANSIENT_FS_ERROR_CODES.has(err?.code)) {
+        throw err;
+      }
+      if (attempt === 0 && (err.code === 'EPERM' || err.code === 'EACCES')) {
+        try {
+          if ((await fsp.stat(destPath)).isDirectory()) {
+            throw err;
+          }
+        } catch (stErr) {
+          if (stErr === err) throw err;
+        }
+      }
+      if (attempt + 1 < maxAttempts) {
+        await sleepAsync(Math.min(60, baseDelayMs * (attempt + 1)));
+        continue;
+      }
+      throw err;
+    }
+  }
+  if (lastErr) throw lastErr;
+}
+
+function parseJsonProtoSafeLocal(rawText) {
+  return rawText.includes('__proto__') || rawText.includes('\\u')
+    ? JSON.parse(rawText, PROTO_SAFE_REVIVER_LOCAL)
+    : JSON.parse(rawText);
+}
+
+async function safeReadJsonNoHealAsync(filePath) {
+  if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) {
+    return null;
+  }
+  const maxAttempts = 5;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const raw = await fsp.readFile(filePath, 'utf8');
+      const cleaned = raw.charCodeAt(0) === 0xFEFF ? raw.slice(1) : raw;
+      if (cleaned.trim()) {
+        try {
+          return parseJsonProtoSafeLocal(cleaned);
+        } catch {
+          // Possible torn write — retry before giving up
+        }
+      }
+    } catch (err) {
+      if (err && (err.code === 'ENOENT' || NON_RETRYABLE_READ_ERROR_CODES.has(err.code))) {
+        return null;
+      }
+    }
+    if (attempt < maxAttempts) {
+      await sleepAsync(4 * attempt);
+    }
+  }
+  return null;
+}
+
+async function atomicWriteJsonAsync(filePath, data, { spaces = 0 } = {}) {
+  if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) {
+    throw new TypeError('Invalid filePath');
+  }
+  const dir = path.dirname(filePath);
+  try {
+    await fsp.mkdir(dir, { recursive: true });
+  } catch {}
+  const payload = data === undefined ? null : data;
+  let jsonStr = JSON.stringify(payload, null, spaces);
+  if (jsonStr === undefined) jsonStr = 'null';
+  const tmpPath = `${filePath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+  let renamed = false;
+  try {
+    await fsp.writeFile(tmpPath, jsonStr, 'utf8');
+    await renameWithWinRetryAsync(tmpPath, filePath, 16, 6);
+    renamed = true;
+  } finally {
+    if (!renamed) {
+      const cleaned = await removePathWithRetryAsync(tmpPath, { recursive: false });
+      if (!cleaned) {
+        await sweepOrphanArtifactsAsync(filePath, 30000);
+      }
+    }
+  }
+}
+
+async function acquireAndRunFileLockAsync(targetPath, primaryLockDir, fn, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const maxWaitMs = Number.isFinite(Number(opts.maxWaitMs)) && Number(opts.maxWaitMs) > 0
+    ? Number(opts.maxWaitMs)
+    : 5000;
+  const staleLockMs = Number.isFinite(Number(opts.staleLockMs)) && Number(opts.staleLockMs) > 0
+    ? Number(opts.staleLockMs)
+    : 6000;
+  const createDir = opts.createDir !== false;
+
+  const dir = path.dirname(targetPath);
+  if (createDir) {
+    try {
+      await fsp.mkdir(dir, { recursive: true });
+    } catch (mkdirErr) {
+      if (await isUnrecoverableMkdirErrorAsync(mkdirErr, dir)) {
+        throw mkdirErr;
+      }
+    }
+  }
+
+  let activeLockDir = primaryLockDir;
+  let activeOwnerFile = join(activeLockDir, 'owner');
+  let usingFallback = false;
+  let zombieProbeCount = 0;
+  let firstZombieProbeAt = 0;
+  let staleEvictFailCount = 0;
+  let consecutiveEnoentCount = 0;
+  const ownerToken = `${process.pid}:${Date.now()}:${randomBytes(3).toString('hex')}`;
+  const startTime = Date.now();
+  let acquired = false;
+
+  while (Date.now() - startTime < maxWaitMs) {
+    try {
+      await fsp.mkdir(activeLockDir);
+      consecutiveEnoentCount = 0;
+      try {
+        await fsp.writeFile(activeOwnerFile, ownerToken, { encoding: 'utf8', flag: 'wx' });
+        acquired = true;
+        break;
+      } catch (writeErr) {
+        if (writeErr && (writeErr.code === 'EEXIST' || writeErr.code === 'ENOENT' || writeErr.code === 'EINVAL')) {
+          if (writeErr.code === 'EEXIST' || await pathExistsAsync(dir)) {
+            await sleepAsync(3 + Math.floor(Math.random() * 5));
+            continue;
+          }
+          throw writeErr;
+        }
+        try {
+          await fsp.rmdir(activeLockDir);
+        } catch {}
+        throw writeErr;
+      }
+    } catch (err) {
+      if (err && (err.code === 'EEXIST' || err.code === 'EACCES' || err.code === 'EPERM' || err.code === 'EBUSY')) {
+        consecutiveEnoentCount = 0;
+        if (err.code === 'EPERM' || err.code === 'EACCES') {
+          if (!firstZombieProbeAt) firstZombieProbeAt = Date.now();
+          zombieProbeCount++;
+        }
+        try {
+          const st = await fsp.stat(activeLockDir);
+          if (!st.isDirectory()) {
+            const corruptPath = `${activeLockDir}.stale.${process.pid}.${Date.now()}.${randomBytes(2).toString('hex')}`;
+            let removedCorrupt = false;
+            try {
+              await fsp.rename(activeLockDir, corruptPath);
+              removedCorrupt = true;
+              await removePathWithRetryAsync(corruptPath, { recursive: false });
+            } catch {
+              removedCorrupt = await removePathWithRetryAsync(activeLockDir, { recursive: false });
+            }
+            if (removedCorrupt) continue;
+            if (!firstZombieProbeAt) firstZombieProbeAt = Date.now();
+            staleEvictFailCount++;
+          } else {
+            let effectiveStaleMs = staleLockMs;
+            try {
+              const ownerRaw = await fsp.readFile(activeOwnerFile, 'utf8');
+              const parts = String(ownerRaw || '').split(':');
+              const ownerPid = Number(parts[0]);
+              const ownerTs = Number(parts[1]) || st.mtimeMs;
+              if (Number.isInteger(ownerPid) && ownerPid > 0) {
+                try {
+                  process.kill(ownerPid, 0);
+                  effectiveStaleMs = Math.max(staleLockMs, 60000);
+                } catch (killErr) {
+                  if (killErr?.code === 'ESRCH') {
+                    effectiveStaleMs = Math.min(staleLockMs, 50);
+                  } else if (killErr?.code === 'EPERM' && Date.now() - ownerTs < 15000) {
+                    effectiveStaleMs = Math.max(staleLockMs, 60000);
+                  }
+                }
+              }
+            } catch (ownerErr) {
+              if (ownerErr?.code === 'ENOENT') {
+                effectiveStaleMs = Math.min(staleLockMs, 350);
+              } else if (ownerErr?.code === 'EPERM' || ownerErr?.code === 'EACCES') {
+                if (!firstZombieProbeAt) firstZombieProbeAt = Date.now();
+                zombieProbeCount++;
+              }
+            }
+            if (Date.now() - st.mtimeMs > effectiveStaleMs) {
+              const stalePath = `${activeLockDir}.stale.${process.pid}.${Date.now()}.${randomBytes(2).toString('hex')}`;
+              try {
+                await fsp.rename(activeLockDir, stalePath);
+                await removePathWithRetryAsync(stalePath, { recursive: true });
+                await sweepOrphanArtifactsAsync(targetPath, Math.max(staleLockMs, 30000));
+                continue;
+              } catch (evictErr) {
+                if (evictErr && (evictErr.code === 'EPERM' || evictErr.code === 'EACCES' || evictErr.code === 'EBUSY')) {
+                  if (!firstZombieProbeAt) firstZombieProbeAt = Date.now();
+                  staleEvictFailCount++;
+                }
+              }
+            }
+          }
+        } catch (statErr) {
+          if (statErr?.code === 'EPERM' || statErr?.code === 'EACCES' || statErr?.code === 'EBUSY') {
+            if (!firstZombieProbeAt) firstZombieProbeAt = Date.now();
+            zombieProbeCount++;
+          }
+        }
+        if (!usingFallback && firstZombieProbeAt > 0 && Date.now() - firstZombieProbeAt >= 60) {
+          let isDirUnreadableEperm = false;
+          if (zombieProbeCount >= 4) {
+            try {
+              await fsp.readdir(activeLockDir);
+            } catch (rdErr) {
+              isDirUnreadableEperm = rdErr?.code === 'EPERM' || rdErr?.code === 'EACCES' || rdErr?.code === 'EBUSY';
+            }
+          }
+          if ((zombieProbeCount >= 4 && isDirUnreadableEperm) || staleEvictFailCount >= 4) {
+            usingFallback = true;
+            activeLockDir = `${targetPath}.lock.fb`;
+            activeOwnerFile = join(activeLockDir, 'owner');
+            zombieProbeCount = 0;
+            firstZombieProbeAt = 0;
+            staleEvictFailCount = 0;
+            continue;
+          }
+        }
+        await sleepAsync(3 + Math.floor(Math.random() * 6));
+      } else if (err && (err.code === 'ENOENT' || err.code === 'ENOTEMPTY')) {
+        if (err.code === 'ENOENT' && !createDir) throw err;
+        if (err.code === 'ENOENT') consecutiveEnoentCount++;
+        if (createDir) {
+          try {
+            await fsp.mkdir(dir, { recursive: true });
+          } catch (mkdirErr) {
+            if (await isUnrecoverableMkdirErrorAsync(mkdirErr, dir)) {
+              throw mkdirErr;
+            }
+          }
+        }
+        if (err.code === 'ENOENT' && consecutiveEnoentCount >= 5) throw err;
+        await sleepAsync(4);
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  if (!acquired) {
+    throw new Error(`Lock acquisition timeout (${maxWaitMs}ms) for ${targetPath}`);
+  }
+
+  try {
+    return await fn();
+  } finally {
+    const isStillOwnedAsync = async () => {
+      try {
+        return (await fsp.readFile(activeOwnerFile, 'utf8')) === ownerToken;
+      } catch {
+        return false;
+      }
+    };
+    if (await isStillOwnedAsync()) {
+      const releasedPath = `${activeLockDir}.stale.${process.pid}.${Date.now()}.${randomBytes(2).toString('hex')}`;
+      let releasedViaRename = false;
+      let alreadyEvicted = false;
+      try {
+        await fsp.rename(activeLockDir, releasedPath);
+        releasedViaRename = true;
+      } catch (renameErr) {
+        releasedViaRename = false;
+        if (renameErr?.code === 'ENOENT') alreadyEvicted = true;
+      }
+      if (releasedViaRename) {
+        if (!(await removePathWithRetryAsync(releasedPath, { recursive: true }))) {
+          await sweepOrphanArtifactsAsync(targetPath, 30000);
+        }
+      } else if (!alreadyEvicted && (await isStillOwnedAsync())) {
+        if (!(await removePathWithRetryAsync(activeLockDir, { recursive: true })) && (await isStillOwnedAsync())) {
+          try {
+            await fsp.unlink(activeOwnerFile);
+            await fsp.rmdir(activeLockDir);
+          } catch {}
+        }
+      }
+    }
+  }
+}
+
+async function withFileLockAsync(targetPath, fn, options = {}) {
+  if (typeof targetPath !== 'string' || !targetPath.trim() || targetPath.includes('\0')) {
+    throw new TypeError('Invalid targetPath');
+  }
+  const primaryLockDir = `${targetPath}.lock`;
+  const absLock = path.resolve(primaryLockDir);
+  const primaryLockKey = process.platform === 'win32' ? absLock.toLowerCase() : absLock;
+
+  const prevTail = inProcessAsyncLocks.get(primaryLockKey) || Promise.resolve();
+  let releaseQueue = null;
+  const nextTail = new Promise((resolve) => {
+    releaseQueue = resolve;
+  });
+  inProcessAsyncLocks.set(primaryLockKey, nextTail);
+
+  await prevTail;
+  try {
+    return await acquireAndRunFileLockAsync(targetPath, primaryLockDir, fn, options);
+  } finally {
+    if (inProcessAsyncLocks.get(primaryLockKey) === nextTail) {
+      inProcessAsyncLocks.delete(primaryLockKey);
+    }
+    releaseQueue();
+  }
+}
 
 function resolveMrlTargetDim(nativeLen, model, cfg) {
   if (!Number.isFinite(nativeLen) || nativeLen <= 0) return 0;
@@ -387,6 +837,15 @@ function extractFirstSignature(lines, startLine1, endLine1) {
   return '';
 }
 
+function resolveSentinelSymbolCardsPath(wsAbsRoot, cacheDir = '') {
+  if (!wsAbsRoot || typeof wsAbsRoot !== 'string') return '';
+  const absRoot = path.resolve(wsAbsRoot);
+  const normWs = process.platform === 'win32' ? absRoot.toLowerCase() : absRoot;
+  const wsHash = createHash('sha1').update(normWs).digest('hex').slice(0, 16);
+  const baseDir = cacheDir || getGpuCacheDir();
+  return join(baseDir, 'symbol-cards', `${wsHash}.json`);
+}
+
 /**
  * Reads cached Background Sentinel symbol cards for a workspace (read-only, zero background spawns).
  * @param {string} wsAbsRoot
@@ -394,15 +853,21 @@ function extractFirstSignature(lines, startLine1, endLine1) {
  * @returns {Record<string, object>|null}
  */
 export function readCachedSentinelSymbolCards(wsAbsRoot, { cacheDir = '' } = {}) {
-  if (!wsAbsRoot || typeof wsAbsRoot !== 'string') return null;
   try {
-    const absRoot = path.resolve(wsAbsRoot);
-    const normWs = process.platform === 'win32' ? absRoot.toLowerCase() : absRoot;
-    const wsHash = createHash('sha1').update(normWs).digest('hex').slice(0, 16);
-    const baseDir = cacheDir || getGpuCacheDir();
-    const cardsFile = join(baseDir, 'symbol-cards', `${wsHash}.json`);
-    if (!existsSync(cardsFile)) return null;
+    const cardsFile = resolveSentinelSymbolCardsPath(wsAbsRoot, cacheDir);
+    if (!cardsFile || !existsSync(cardsFile)) return null;
     const doc = safeReadJsonSync(cardsFile, () => null, { selfHeal: false });
+    return doc?.files && typeof doc.files === 'object' && !Array.isArray(doc.files) ? doc.files : null;
+  } catch {
+    return null;
+  }
+}
+
+async function readCachedSentinelSymbolCardsAsync(wsAbsRoot, { cacheDir = '' } = {}) {
+  try {
+    const cardsFile = resolveSentinelSymbolCardsPath(wsAbsRoot, cacheDir);
+    if (!cardsFile) return null;
+    const doc = await safeReadJsonNoHealAsync(cardsFile);
     return doc?.files && typeof doc.files === 'object' && !Array.isArray(doc.files) ? doc.files : null;
   } catch {
     return null;
@@ -831,6 +1296,60 @@ export function ensureStoreFlatIndex(store) {
   return buildStoreFlatIndex(store);
 }
 
+function packWorkspaceVectorStoreForSave(store) {
+  let totalDims = 0;
+  let firstVecDim = 0;
+  for (const val of store.files.values()) {
+    for (const c of val.chunks || []) {
+      if (c?.vec?.length > 0) {
+        totalDims += c.vec.length;
+        if (!firstVecDim) firstVecDim = c.vec.length;
+      }
+    }
+  }
+
+  const packed = new Int8Array(totalDims);
+  const metaFiles = {};
+  let cursor = 0;
+  let totalChunks = 0;
+
+  for (const [rel, val] of store.files.entries()) {
+    const chunkTuples = [];
+    for (const c of val.chunks || []) {
+      const len = c?.vec?.length || 0;
+      if (!len) continue;
+      const qVec = quantizeUnitToInt8(c.vec);
+      c.vec = qVec;
+      packed.set(qVec, cursor);
+      chunkTuples.push([c.startLine, c.endLine, cursor, len]);
+      cursor += len;
+      totalChunks += 1;
+    }
+    if (chunkTuples.length > 0 || val.sha1) {
+      metaFiles[rel] = { s: val.sha1 || '', c: chunkTuples };
+    }
+  }
+  store.totalChunks = totalChunks;
+  if (firstVecDim > 0) {
+    store.dim = firstVecDim;
+  }
+  buildStoreFlatIndex(store);
+  return { packed, cursor, firstVecDim, metaFiles };
+}
+
+function buildWorkspaceVectorMetaPayload(wsAbsRoot, store, firstVecDim, metaFiles) {
+  return {
+    format: 'i8bin-v2',
+    workspace: wsAbsRoot,
+    model: store.model,
+    dim: firstVecDim || store.dim || 0,
+    nativeDim: store.nativeDim || 0,
+    configuredDim: store.configuredDim ?? (Number(loadGpuConfig().gpuEmbedDim || 0) || 0),
+    updatedAt: new Date().toISOString(),
+    files: metaFiles,
+  };
+}
+
 export function saveWorkspaceVectorStore(wsAbsRoot, store, saveOpts = {}) {
   try {
     const targetDir = store?.metaPath ? path.dirname(store.metaPath) : getGpuCacheDir();
@@ -846,43 +1365,7 @@ export function saveWorkspaceVectorStore(wsAbsRoot, store, saveOpts = {}) {
         });
       }
 
-      let totalDims = 0;
-      let firstVecDim = 0;
-      for (const val of store.files.values()) {
-        for (const c of val.chunks || []) {
-          if (c?.vec?.length > 0) {
-            totalDims += c.vec.length;
-            if (!firstVecDim) firstVecDim = c.vec.length;
-          }
-        }
-      }
-
-      const packed = new Int8Array(totalDims);
-      const metaFiles = {};
-      let cursor = 0;
-      let totalChunks = 0;
-
-      for (const [rel, val] of store.files.entries()) {
-        const chunkTuples = [];
-        for (const c of val.chunks || []) {
-          const len = c?.vec?.length || 0;
-          if (!len) continue;
-          const qVec = quantizeUnitToInt8(c.vec);
-          c.vec = qVec;
-          packed.set(qVec, cursor);
-          chunkTuples.push([c.startLine, c.endLine, cursor, len]);
-          cursor += len;
-          totalChunks += 1;
-        }
-        if (chunkTuples.length > 0 || val.sha1) {
-          metaFiles[rel] = { s: val.sha1 || '', c: chunkTuples };
-        }
-      }
-      store.totalChunks = totalChunks;
-      if (firstVecDim > 0) {
-        store.dim = firstVecDim;
-      }
-      buildStoreFlatIndex(store);
+      const { packed, cursor, firstVecDim, metaFiles } = packWorkspaceVectorStoreForSave(store);
 
       const tmpBin = `${store.binPath}.${process.pid}.${Date.now()}.tmp`;
       const bakBin = `${store.binPath}.${process.pid}.${Date.now()}.bak`;
@@ -915,16 +1398,7 @@ export function saveWorkspaceVectorStore(wsAbsRoot, store, saveOpts = {}) {
         try {
           atomicWriteJsonSync(
             store.metaPath,
-            {
-              format: 'i8bin-v2',
-              workspace: wsAbsRoot,
-              model: store.model,
-              dim: firstVecDim || store.dim || 0,
-              nativeDim: store.nativeDim || 0,
-              configuredDim: store.configuredDim ?? (Number(loadGpuConfig().gpuEmbedDim || 0) || 0),
-              updatedAt: new Date().toISOString(),
-              files: metaFiles,
-            },
+            buildWorkspaceVectorMetaPayload(wsAbsRoot, store, firstVecDim, metaFiles),
             { spaces: 0 }
           );
         } catch (metaErr) {
@@ -978,6 +1452,98 @@ export function saveWorkspaceVectorStore(wsAbsRoot, store, saveOpts = {}) {
   }
 }
 
+async function saveWorkspaceVectorStoreAsync(wsAbsRoot, store, saveOpts = {}) {
+  try {
+    const targetDir = store?.metaPath ? path.dirname(store.metaPath) : getGpuCacheDir();
+    await fsp.mkdir(targetDir, { recursive: true });
+    let saveError = null;
+    await withFileLockAsync(store.metaPath, async () => {
+      if (saveOpts?.merge && typeof saveOpts.merge === 'object') {
+        await mergeExternalDiskVectorEntriesAsync(store, wsAbsRoot, saveOpts.merge.embedModel || store.model, {
+          updatedRels: saveOpts.merge.updatedRels,
+          removedRels: saveOpts.merge.removedRels,
+          cacheDir: saveOpts.merge.cacheDir || targetDir,
+          cfgOverride: saveOpts.merge.cfgOverride || null,
+          _alreadyLocked: true,
+        });
+      }
+
+      const { packed, cursor, firstVecDim, metaFiles } = packWorkspaceVectorStoreForSave(store);
+
+      const suffix = `${process.pid}.${Date.now()}.${randomBytes(3).toString('hex')}`;
+      const tmpBin = `${store.binPath}.${suffix}.tmp`;
+      const bakBin = `${store.binPath}.${suffix}.bak`;
+      let hadOldBin = false;
+      try {
+        if (await pathExistsAsync(store.binPath)) {
+          try {
+            await fsp.copyFile(store.binPath, bakBin);
+            hadOldBin = true;
+          } catch {}
+        }
+        await fsp.writeFile(tmpBin, Buffer.from(packed.buffer, packed.byteOffset, cursor));
+        await renameWithWinRetryAsync(tmpBin, store.binPath, 3, 25);
+
+        try {
+          await atomicWriteJsonAsync(
+            store.metaPath,
+            buildWorkspaceVectorMetaPayload(wsAbsRoot, store, firstVecDim, metaFiles),
+            { spaces: 0 }
+          );
+        } catch (metaErr) {
+          // Restore previous .bin to keep .bin and .meta.json consistent on meta write failure
+          if (hadOldBin && await pathExistsAsync(bakBin)) {
+            try {
+              await renameWithWinRetryAsync(bakBin, store.binPath, 3, 25);
+            } catch {
+              try {
+                await fsp.copyFile(bakBin, store.binPath);
+              } catch {}
+            }
+          } else if (!hadOldBin && await pathExistsAsync(store.binPath)) {
+            try {
+              await removePathWithRetryAsync(store.binPath);
+            } catch {}
+          }
+          throw metaErr;
+        }
+        const metaSt = await statOrNullAsync(store.metaPath);
+        if (metaSt) store.metaMtimeMs = metaSt.mtimeMs;
+
+        if (store.legacyJsonPath && await pathExistsAsync(store.legacyJsonPath)) {
+          try {
+            await fsp.unlink(store.legacyJsonPath);
+          } catch {}
+        }
+      } catch (innerErr) {
+        saveError = innerErr;
+      } finally {
+        if (await pathExistsAsync(tmpBin)) {
+          try {
+            await fsp.unlink(tmpBin);
+          } catch {}
+        }
+        if (await pathExistsAsync(bakBin)) {
+          try {
+            await fsp.unlink(bakBin);
+          } catch {}
+        }
+      }
+    });
+    if (saveError) {
+      store.lastSaveError = saveError?.message || String(saveError);
+      return { ok: false, error: store.lastSaveError };
+    }
+    store.lastSaveError = '';
+    return { ok: true };
+  } catch (err) {
+    if (store && typeof store === 'object') {
+      store.lastSaveError = err?.message || String(err);
+    }
+    return { ok: false, error: err?.message || String(err) };
+  }
+}
+
 function readFileWithWinRetry(filePath) {
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
@@ -992,7 +1558,7 @@ function readFileWithWinRetry(filePath) {
   }
 }
 
-export function loadWorkspaceVectorStore(wsAbsRoot, embedModel, { cacheDir = '', forceReload = false, skipCache = false, cfgOverride = null, skipPurgeOnMismatch = false } = {}) {
+function resolveWorkspaceVectorStoreInfo(wsAbsRoot, embedModel, cacheDir = '') {
   const absRoot = path.resolve(typeof wsAbsRoot === 'string' && wsAbsRoot.trim() ? wsAbsRoot.trim() : process.cwd());
   const normEmbed = normalizeOllamaTag(embedModel || DEFAULT_GPU_CONFIG.gpuEmbedModel);
   const normWs = process.platform === 'win32' ? absRoot.toLowerCase() : absRoot;
@@ -1005,6 +1571,42 @@ export function loadWorkspaceVectorStore(wsAbsRoot, embedModel, { cacheDir = '',
         binPath: join(cacheDir, path.basename(basePaths.binPath)),
       }
     : basePaths;
+  return { absRoot, cacheKey, paths };
+}
+
+function hydrateWorkspaceVectorFiles(meta, binBuf, files) {
+  let totalChunks = 0;
+  let storedDim = Number(meta.dim || 0);
+  const storedNativeDim = Number(meta.nativeDim || 0);
+  const storedConfiguredDim = Number(meta.configuredDim || 0);
+  const ab = binBuf.buffer.slice(binBuf.byteOffset, binBuf.byteOffset + binBuf.byteLength);
+  const allInt8 = new Int8Array(ab);
+
+  for (const [rel, fData] of Object.entries(meta.files)) {
+    const tuples = fData?.c;
+    if (!fData || !Array.isArray(tuples)) continue;
+    const chunks = [];
+    for (const t of tuples) {
+      if (!Array.isArray(t) || t.length < 4) continue;
+      const [startLine, endLine, offset, len] = t;
+      if (offset < 0 || len <= 0 || offset + len > allInt8.length) continue;
+      if (!storedDim) storedDim = len;
+      chunks.push({
+        startLine,
+        endLine,
+        vec: allInt8.subarray(offset, offset + len),
+      });
+    }
+    if (chunks.length > 0) {
+      files.set(rel, { sha1: fData.s || '', chunks });
+      totalChunks += chunks.length;
+    }
+  }
+  return { totalChunks, storedDim, storedNativeDim, storedConfiguredDim };
+}
+
+export function loadWorkspaceVectorStore(wsAbsRoot, embedModel, { cacheDir = '', forceReload = false, skipCache = false, cfgOverride = null, skipPurgeOnMismatch = false } = {}) {
+  const { cacheKey, paths } = resolveWorkspaceVectorStoreInfo(wsAbsRoot, embedModel, cacheDir);
   let diskMetaMtimeMs = 0;
   try {
     if (existsSync(paths.metaPath)) {
@@ -1050,34 +1652,13 @@ export function loadWorkspaceVectorStore(wsAbsRoot, embedModel, { cacheDir = '',
         const meta = safeReadJsonSync(paths.metaPath, () => null, { selfHeal: false });
         const dimCompatible = isVectorStoreDimCompatible(meta, embedModel, cfg);
         if (meta && meta.format === 'i8bin-v2' && sameEmbedModel(meta.model, embedModel) && dimCompatible && meta.files && typeof meta.files === 'object') {
-          storedDim = Number(meta.dim || 0);
-          storedNativeDim = Number(meta.nativeDim || 0);
-          storedConfiguredDim = Number(meta.configuredDim || 0);
           try {
             const binBuf = readFileWithWinRetry(paths.binPath);
-            const ab = binBuf.buffer.slice(binBuf.byteOffset, binBuf.byteOffset + binBuf.byteLength);
-            const allInt8 = new Int8Array(ab);
-
-            for (const [rel, fData] of Object.entries(meta.files)) {
-              const tuples = fData?.c;
-              if (!fData || !Array.isArray(tuples)) continue;
-              const chunks = [];
-              for (const t of tuples) {
-                if (!Array.isArray(t) || t.length < 4) continue;
-                const [startLine, endLine, offset, len] = t;
-                if (offset < 0 || len <= 0 || offset + len > allInt8.length) continue;
-                if (!storedDim) storedDim = len;
-                chunks.push({
-                  startLine,
-                  endLine,
-                  vec: allInt8.subarray(offset, offset + len),
-                });
-              }
-              if (chunks.length > 0) {
-                files.set(rel, { sha1: fData.s || '', chunks });
-                totalChunks += chunks.length;
-              }
-            }
+            const hydrated = hydrateWorkspaceVectorFiles(meta, binBuf, files);
+            totalChunks = hydrated.totalChunks;
+            storedDim = hydrated.storedDim;
+            storedNativeDim = hydrated.storedNativeDim;
+            storedConfiguredDim = hydrated.storedConfiguredDim;
             loadedFromBinary = true;
           } catch {
             files.clear();
@@ -1146,6 +1727,130 @@ export function loadWorkspaceVectorStore(wsAbsRoot, embedModel, { cacheDir = '',
   return slot;
 }
 
+async function loadWorkspaceVectorStoreAsync(wsAbsRoot, embedModel, { cacheDir = '', forceReload = false, skipCache = false, cfgOverride = null, skipPurgeOnMismatch = false, _alreadyLocked = false } = {}) {
+  const { cacheKey, paths } = resolveWorkspaceVectorStoreInfo(wsAbsRoot, embedModel, cacheDir);
+  const preMetaStat = await statOrNullAsync(paths.metaPath);
+  let diskMetaMtimeMs = preMetaStat ? preMetaStat.mtimeMs : 0;
+
+  const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
+
+  if (!forceReload) {
+    const mem = ramVectorCache.get(cacheKey);
+    const memDimOk = isVectorStoreDimCompatible(mem, embedModel, cfg);
+    if (mem && sameEmbedModel(mem.model, embedModel) && mem.metaMtimeMs === diskMetaMtimeMs && memDimOk) return mem;
+  }
+
+  let slot = null;
+  const files = new TrackedVectorFilesMap(null, () => {
+    if (slot) slot.flatIndex = null;
+  });
+  let totalChunks = 0;
+  let storedDim = 0;
+  let storedNativeDim = 0;
+  let storedConfiguredDim = 0;
+  let loadedFromBinary = false;
+  let loadFailed = false;
+
+  const metaExistsBefore = Boolean(preMetaStat);
+  const binExistsBefore = await pathExistsAsync(paths.binPath);
+  if (metaExistsBefore && binExistsBefore) {
+    const loadUnderLock = async () => {
+      const [metaNow, binNow] = await Promise.all([
+        statOrNullAsync(paths.metaPath),
+        pathExistsAsync(paths.binPath),
+      ]);
+      if (!metaNow || !binNow) {
+        if (metaNow || binNow) {
+          loadFailed = true;
+        } else {
+          diskMetaMtimeMs = 0;
+        }
+        return;
+      }
+      diskMetaMtimeMs = metaNow.mtimeMs;
+      const meta = await safeReadJsonNoHealAsync(paths.metaPath);
+      const dimCompatible = isVectorStoreDimCompatible(meta, embedModel, cfg);
+      if (meta && meta.format === 'i8bin-v2' && sameEmbedModel(meta.model, embedModel) && dimCompatible && meta.files && typeof meta.files === 'object') {
+        try {
+          const binBuf = await readFileWithWinRetryAsync(paths.binPath);
+          const hydrated = hydrateWorkspaceVectorFiles(meta, binBuf, files);
+          totalChunks = hydrated.totalChunks;
+          storedDim = hydrated.storedDim;
+          storedNativeDim = hydrated.storedNativeDim;
+          storedConfiguredDim = hydrated.storedConfiguredDim;
+          loadedFromBinary = true;
+        } catch {
+          files.clear();
+          totalChunks = 0;
+          storedDim = 0;
+          storedNativeDim = 0;
+          storedConfiguredDim = 0;
+          loadFailed = true;
+        }
+      } else if (!skipPurgeOnMismatch && meta && (meta.format !== 'i8bin-v2' || !sameEmbedModel(meta.model, embedModel) || !dimCompatible)) {
+        for (const oldPath of [paths.binPath, paths.metaPath]) {
+          try {
+            if (await pathExistsAsync(oldPath)) await fsp.unlink(oldPath);
+          } catch {}
+        }
+        diskMetaMtimeMs = 0;
+      } else {
+        loadFailed = true;
+      }
+    };
+
+    try {
+      if (_alreadyLocked) {
+        await loadUnderLock();
+      } else {
+        await withFileLockAsync(paths.metaPath, loadUnderLock);
+      }
+    } catch {
+      files.clear();
+      totalChunks = 0;
+      storedDim = 0;
+      storedNativeDim = 0;
+      storedConfiguredDim = 0;
+      loadFailed = true;
+    }
+  } else if (metaExistsBefore || binExistsBefore) {
+    loadFailed = true;
+  }
+
+  if (loadFailed) {
+    diskMetaMtimeMs = 0;
+    storedDim = 0;
+    storedNativeDim = 0;
+    storedConfiguredDim = 0;
+  }
+
+  if (!loadedFromBinary && !loadFailed && await pathExistsAsync(paths.legacyJsonPath)) {
+    try {
+      await fsp.unlink(paths.legacyJsonPath);
+    } catch {}
+  }
+
+  slot = {
+    model: embedModel,
+    dim: storedDim,
+    nativeDim: storedNativeDim,
+    configuredDim: storedConfiguredDim || Number(cfg.gpuEmbedDim || 0) || 0,
+    metaMtimeMs: diskMetaMtimeMs,
+    files,
+    totalChunks,
+    flatIndex: null,
+    metaPath: paths.metaPath,
+    binPath: paths.binPath,
+    legacyJsonPath: paths.legacyJsonPath,
+  };
+  buildStoreFlatIndex(slot);
+
+  if (!skipCache && !loadFailed) {
+    ramVectorCache.set(cacheKey, slot);
+  }
+  return slot;
+}
+
 function mergeExternalDiskVectorEntries(store, wsAbsRoot, embedModel, { updatedRels = null, removedRels = null, cacheDir = '', cfgOverride = null } = {}) {
   try {
     if (!store?.metaPath || !existsSync(store.metaPath)) return;
@@ -1158,6 +1863,33 @@ function mergeExternalDiskVectorEntries(store, wsAbsRoot, embedModel, { updatedR
       skipCache: true,
       cfgOverride,
       skipPurgeOnMismatch: true,
+    });
+    let mergedAny = false;
+    for (const [rel, val] of diskStore.files.entries()) {
+      if (updatedRels?.has(rel) || removedRels?.has(rel)) continue;
+      store.files.set(rel, val);
+      mergedAny = true;
+    }
+    if (mergedAny) {
+      invalidateStoreFlatIndex(store);
+    }
+    store.metaMtimeMs = diskStore.metaMtimeMs;
+  } catch {}
+}
+
+async function mergeExternalDiskVectorEntriesAsync(store, wsAbsRoot, embedModel, { updatedRels = null, removedRels = null, cacheDir = '', cfgOverride = null, _alreadyLocked = false } = {}) {
+  try {
+    if (!store?.metaPath) return;
+    const st = await statOrNullAsync(store.metaPath);
+    if (!st || st.mtimeMs === store.metaMtimeMs) return;
+    const effectiveCacheDir = cacheDir || (store.metaPath ? path.dirname(store.metaPath) : '');
+    const diskStore = await loadWorkspaceVectorStoreAsync(wsAbsRoot, embedModel, {
+      cacheDir: effectiveCacheDir,
+      forceReload: true,
+      skipCache: true,
+      cfgOverride,
+      skipPurgeOnMismatch: true,
+      _alreadyLocked,
     });
     let mergedAny = false;
     for (const [rel, val] of diskStore.files.entries()) {
@@ -1219,14 +1951,80 @@ export function getVectorBlobCachePaths(embedModel = '', dim = 0, { cacheDir = '
   };
 }
 
-function loadVectorBlobCache(embedModel, dim = 0, { cacheDir = '' } = {}) {
-  const paths = getVectorBlobCachePaths(embedModel, dim, { cacheDir });
-  let diskMtime = 0;
-  try {
-    if (existsSync(paths.metaPath)) {
-      diskMtime = statSync(paths.metaPath).mtimeMs;
+function hydrateVectorBlobCache(meta, binBuf, maxDim, blobs, chunks) {
+  const metaDim = Number(meta?.dim || 0);
+  const ab = binBuf.buffer.slice(binBuf.byteOffset, binBuf.byteOffset + binBuf.byteLength);
+  const allInt8 = new Int8Array(ab);
+  let expectedVecLen = metaDim > 0 ? metaDim : 0;
+
+  if (meta.blobs && typeof meta.blobs === 'object') {
+    for (const [bHash, entry] of Object.entries(meta.blobs)) {
+      if (!entry || !Array.isArray(entry.c)) continue;
+      const restoredChunks = [];
+      let dimMismatch = false;
+      for (const t of entry.c) {
+        if (!Array.isArray(t) || t.length < 4) continue;
+        const [startLine, endLine, offset, len] = t;
+        if (offset < 0 || len <= 0 || offset + len > allInt8.length) continue;
+        if (maxDim > 0 && len > maxDim) {
+          dimMismatch = true;
+          break;
+        }
+        if (!expectedVecLen) expectedVecLen = len;
+        if (len !== expectedVecLen) {
+          dimMismatch = true;
+          break;
+        }
+        restoredChunks.push({
+          startLine,
+          endLine,
+          vec: allInt8.subarray(offset, offset + len),
+        });
+      }
+      if (!dimMismatch && restoredChunks.length > 0 && restoredChunks.length === entry.c.length) {
+        blobs.set(bHash, {
+          nativeDim: Number(entry.d || 0),
+          lastUsedMs: Number(entry.t || 0),
+          chunks: restoredChunks,
+        });
+      }
     }
-  } catch {}
+  }
+
+  if (meta.chunks && typeof meta.chunks === 'object') {
+    for (const [cHash, entry] of Object.entries(meta.chunks)) {
+      const tuple = entry?.v;
+      if (!Array.isArray(tuple) || tuple.length < 2) continue;
+      const [offset, len] = tuple;
+      if (offset < 0 || len <= 0 || offset + len > allInt8.length) continue;
+      if (maxDim > 0 && len > maxDim) continue;
+      if (!expectedVecLen) expectedVecLen = len;
+      if (len !== expectedVecLen) continue;
+      chunks.set(cHash, {
+        lastUsedMs: Number(entry.t || 0),
+        vec: allInt8.subarray(offset, offset + len),
+      });
+    }
+  }
+  return expectedVecLen || metaDim || 0;
+}
+
+function isVectorBlobMetaValid(meta, embedModel, maxDim) {
+  const metaDim = Number(meta?.dim || 0);
+  return Boolean(
+    meta &&
+    meta.format === 'i8blob-v1' &&
+    sameEmbedModel(meta.model, embedModel) &&
+    Number.isFinite(metaDim) &&
+    metaDim >= 0 &&
+    !(maxDim > 0 && metaDim > maxDim)
+  );
+}
+
+async function loadVectorBlobCacheAsync(embedModel, dim = 0, { cacheDir = '' } = {}) {
+  const paths = getVectorBlobCachePaths(embedModel, dim, { cacheDir });
+  const preMetaStat = await statOrNullAsync(paths.metaPath);
+  let diskMtime = preMetaStat ? preMetaStat.mtimeMs : 0;
 
   const mem = ramBlobVectorCache.get(paths.metaPath);
   if (mem && sameEmbedModel(mem.model, embedModel) && mem.metaMtimeMs === diskMtime) {
@@ -1239,90 +2037,31 @@ function loadVectorBlobCache(embedModel, dim = 0, { cacheDir = '' } = {}) {
   let storedDim = 0;
   let loadFailed = false;
 
-  const metaExistsBefore = existsSync(paths.metaPath);
-  const binExistsBefore = existsSync(paths.binPath);
+  const metaExistsBefore = Boolean(preMetaStat);
+  const binExistsBefore = await pathExistsAsync(paths.binPath);
   if (metaExistsBefore && binExistsBefore) {
     try {
-      withFileLockSync(paths.metaPath, () => {
-        if (!existsSync(paths.metaPath) || !existsSync(paths.binPath)) {
-          if (existsSync(paths.metaPath) || existsSync(paths.binPath)) {
+      await withFileLockAsync(paths.metaPath, async () => {
+        const [metaNow, binNow] = await Promise.all([
+          statOrNullAsync(paths.metaPath),
+          pathExistsAsync(paths.binPath),
+        ]);
+        if (!metaNow || !binNow) {
+          if (metaNow || binNow) {
             loadFailed = true;
           } else {
             diskMtime = 0;
           }
           return;
         }
-        try {
-          diskMtime = statSync(paths.metaPath).mtimeMs;
-        } catch {}
-        const meta = safeReadJsonSync(paths.metaPath, () => null, { selfHeal: false });
-        const metaDim = Number(meta?.dim || 0);
-        if (
-          !meta ||
-          meta.format !== 'i8blob-v1' ||
-          !sameEmbedModel(meta.model, embedModel) ||
-          !Number.isFinite(metaDim) ||
-          metaDim < 0 ||
-          (maxDim > 0 && metaDim > maxDim)
-        ) {
+        diskMtime = metaNow.mtimeMs;
+        const meta = await safeReadJsonNoHealAsync(paths.metaPath);
+        if (!isVectorBlobMetaValid(meta, embedModel, maxDim)) {
           loadFailed = true;
           return;
         }
-        const binBuf = readFileWithWinRetry(paths.binPath);
-        const ab = binBuf.buffer.slice(binBuf.byteOffset, binBuf.byteOffset + binBuf.byteLength);
-        const allInt8 = new Int8Array(ab);
-        let expectedVecLen = metaDim > 0 ? metaDim : 0;
-
-        if (meta.blobs && typeof meta.blobs === 'object') {
-          for (const [bHash, entry] of Object.entries(meta.blobs)) {
-            if (!entry || !Array.isArray(entry.c)) continue;
-            const restoredChunks = [];
-            let dimMismatch = false;
-            for (const t of entry.c) {
-              if (!Array.isArray(t) || t.length < 4) continue;
-              const [startLine, endLine, offset, len] = t;
-              if (offset < 0 || len <= 0 || offset + len > allInt8.length) continue;
-              if (maxDim > 0 && len > maxDim) {
-                dimMismatch = true;
-                break;
-              }
-              if (!expectedVecLen) expectedVecLen = len;
-              if (len !== expectedVecLen) {
-                dimMismatch = true;
-                break;
-              }
-              restoredChunks.push({
-                startLine,
-                endLine,
-                vec: allInt8.subarray(offset, offset + len),
-              });
-            }
-            if (!dimMismatch && restoredChunks.length > 0 && restoredChunks.length === entry.c.length) {
-              blobs.set(bHash, {
-                nativeDim: Number(entry.d || 0),
-                lastUsedMs: Number(entry.t || 0),
-                chunks: restoredChunks,
-              });
-            }
-          }
-        }
-
-        if (meta.chunks && typeof meta.chunks === 'object') {
-          for (const [cHash, entry] of Object.entries(meta.chunks)) {
-            const tuple = entry?.v;
-            if (!Array.isArray(tuple) || tuple.length < 2) continue;
-            const [offset, len] = tuple;
-            if (offset < 0 || len <= 0 || offset + len > allInt8.length) continue;
-            if (maxDim > 0 && len > maxDim) continue;
-            if (!expectedVecLen) expectedVecLen = len;
-            if (len !== expectedVecLen) continue;
-            chunks.set(cHash, {
-              lastUsedMs: Number(entry.t || 0),
-              vec: allInt8.subarray(offset, offset + len),
-            });
-          }
-        }
-        storedDim = expectedVecLen || metaDim || 0;
+        const binBuf = await readFileWithWinRetryAsync(paths.binPath);
+        storedDim = hydrateVectorBlobCache(meta, binBuf, maxDim, blobs, chunks);
       });
     } catch {
       blobs.clear();
@@ -1362,91 +2101,87 @@ function pruneMapByTimestamp(mapObj, maxEntries) {
   }
 }
 
-function saveVectorBlobCache(blobCache) {
+function packVectorBlobCacheForSave(blobCache) {
+  pruneMapByTimestamp(blobCache.blobs, MAX_BLOB_CACHE_FILES);
+  pruneMapByTimestamp(blobCache.chunks, MAX_BLOB_CACHE_CHUNKS);
+
+  let totalDims = 0;
+  let firstDim = 0;
+  for (const b of blobCache.blobs.values()) {
+    for (const c of b?.chunks || []) {
+      if (c?.vec?.length > 0) {
+        totalDims += c.vec.length;
+        if (!firstDim) firstDim = c.vec.length;
+      }
+    }
+  }
+  for (const ch of blobCache.chunks.values()) {
+    if (ch?.vec?.length > 0) {
+      totalDims += ch.vec.length;
+      if (!firstDim) firstDim = ch.vec.length;
+    }
+  }
+  if (!firstDim) {
+    firstDim = Number(blobCache.dim || 0);
+  }
+
+  const packed = new Int8Array(totalDims);
+  let cursor = 0;
+  const metaBlobs = {};
+  for (const [bHash, b] of blobCache.blobs.entries()) {
+    const tuples = [];
+    for (const c of b?.chunks || []) {
+      const len = c?.vec?.length || 0;
+      if (!len) continue;
+      const qVec = quantizeUnitToInt8(c.vec);
+      c.vec = qVec;
+      packed.set(qVec, cursor);
+      tuples.push([c.startLine, c.endLine, cursor, len]);
+      cursor += len;
+    }
+    if (tuples.length > 0) {
+      metaBlobs[bHash] = { d: b.nativeDim || 0, t: b.lastUsedMs || Date.now(), c: tuples };
+    }
+  }
+
+  const metaChunks = {};
+  for (const [cHash, ch] of blobCache.chunks.entries()) {
+    const len = ch?.vec?.length || 0;
+    if (!len) continue;
+    const qVec = quantizeUnitToInt8(ch.vec);
+    ch.vec = qVec;
+    packed.set(qVec, cursor);
+    metaChunks[cHash] = { t: ch.lastUsedMs || Date.now(), v: [cursor, len] };
+    cursor += len;
+  }
+
+  return { packed, cursor, firstDim, metaBlobs, metaChunks };
+}
+
+async function saveVectorBlobCacheAsync(blobCache) {
   if (!blobCache || !blobCache.metaPath || !blobCache.binPath) return;
   try {
     const dir = path.dirname(blobCache.metaPath);
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-    pruneMapByTimestamp(blobCache.blobs, MAX_BLOB_CACHE_FILES);
-    pruneMapByTimestamp(blobCache.chunks, MAX_BLOB_CACHE_CHUNKS);
-
-    let totalDims = 0;
-    let firstDim = 0;
-    for (const b of blobCache.blobs.values()) {
-      for (const c of b?.chunks || []) {
-        if (c?.vec?.length > 0) {
-          totalDims += c.vec.length;
-          if (!firstDim) firstDim = c.vec.length;
-        }
-      }
-    }
-    for (const ch of blobCache.chunks.values()) {
-      if (ch?.vec?.length > 0) {
-        totalDims += ch.vec.length;
-        if (!firstDim) firstDim = ch.vec.length;
-      }
-    }
-    if (!firstDim) {
-      firstDim = Number(blobCache.dim || 0);
-    }
-
-    const packed = new Int8Array(totalDims);
-    let cursor = 0;
-    const metaBlobs = {};
-    for (const [bHash, b] of blobCache.blobs.entries()) {
-      const tuples = [];
-      for (const c of b?.chunks || []) {
-        const len = c?.vec?.length || 0;
-        if (!len) continue;
-        const qVec = quantizeUnitToInt8(c.vec);
-        c.vec = qVec;
-        packed.set(qVec, cursor);
-        tuples.push([c.startLine, c.endLine, cursor, len]);
-        cursor += len;
-      }
-      if (tuples.length > 0) {
-        metaBlobs[bHash] = { d: b.nativeDim || 0, t: b.lastUsedMs || Date.now(), c: tuples };
-      }
-    }
-
-    const metaChunks = {};
-    for (const [cHash, ch] of blobCache.chunks.entries()) {
-      const len = ch?.vec?.length || 0;
-      if (!len) continue;
-      const qVec = quantizeUnitToInt8(ch.vec);
-      ch.vec = qVec;
-      packed.set(qVec, cursor);
-      metaChunks[cHash] = { t: ch.lastUsedMs || Date.now(), v: [cursor, len] };
-      cursor += len;
-    }
+    await fsp.mkdir(dir, { recursive: true });
+    const { packed, cursor, firstDim, metaBlobs, metaChunks } = packVectorBlobCacheForSave(blobCache);
 
     let blobSaveErr = null;
-    withFileLockSync(blobCache.metaPath, () => {
-      const tmpBin = `${blobCache.binPath}.${process.pid}.${Date.now()}.tmp`;
-      const bakBin = `${blobCache.binPath}.${process.pid}.${Date.now()}.bak`;
+    await withFileLockAsync(blobCache.metaPath, async () => {
+      const suffix = `${process.pid}.${Date.now()}.${randomBytes(3).toString('hex')}`;
+      const tmpBin = `${blobCache.binPath}.${suffix}.tmp`;
+      const bakBin = `${blobCache.binPath}.${suffix}.bak`;
       let hadOldBin = false;
       try {
-        if (existsSync(blobCache.binPath)) {
+        if (await pathExistsAsync(blobCache.binPath)) {
           try {
-            copyFileSync(blobCache.binPath, bakBin);
+            await fsp.copyFile(blobCache.binPath, bakBin);
             hadOldBin = true;
           } catch {}
         }
-        writeFileSync(tmpBin, Buffer.from(packed.buffer, packed.byteOffset, cursor));
-        for (let attempt = 0; attempt < 3; attempt++) {
-          try {
-            renameSync(tmpBin, blobCache.binPath);
-            break;
-          } catch (err) {
-            if ((err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES') && attempt < 2) {
-              sleepSync(25 * (attempt + 1));
-              continue;
-            }
-            throw err;
-          }
-        }
+        await fsp.writeFile(tmpBin, Buffer.from(packed.buffer, packed.byteOffset, cursor));
+        await renameWithWinRetryAsync(tmpBin, blobCache.binPath, 3, 25);
         try {
-          atomicWriteJsonSync(
+          await atomicWriteJsonAsync(
             blobCache.metaPath,
             {
               format: 'i8blob-v1',
@@ -1459,25 +2194,30 @@ function saveVectorBlobCache(blobCache) {
             { spaces: 0 }
           );
         } catch (metaErr) {
-          if (hadOldBin && existsSync(bakBin)) {
-            try { renameSync(bakBin, blobCache.binPath); } catch {}
-          } else if (!hadOldBin && existsSync(blobCache.binPath)) {
-            try { unlinkSync(blobCache.binPath); } catch {}
+          if (hadOldBin && await pathExistsAsync(bakBin)) {
+            try {
+              await renameWithWinRetryAsync(bakBin, blobCache.binPath, 3, 25);
+            } catch {
+              try { await fsp.copyFile(bakBin, blobCache.binPath); } catch {}
+            }
+          } else if (!hadOldBin && await pathExistsAsync(blobCache.binPath)) {
+            try { await removePathWithRetryAsync(blobCache.binPath); } catch {}
           }
           throw metaErr;
         }
-        try {
-          blobCache.metaMtimeMs = statSync(blobCache.metaPath).mtimeMs;
+        const metaSt = await statOrNullAsync(blobCache.metaPath);
+        if (metaSt) {
+          blobCache.metaMtimeMs = metaSt.mtimeMs;
           blobCache.dim = firstDim || blobCache.dim || 0;
-        } catch {}
+        }
       } catch (innerErr) {
         blobSaveErr = innerErr;
       } finally {
-        if (existsSync(tmpBin)) {
-          try { unlinkSync(tmpBin); } catch {}
+        if (await pathExistsAsync(tmpBin)) {
+          try { await fsp.unlink(tmpBin); } catch {}
         }
-        if (existsSync(bakBin)) {
-          try { unlinkSync(bakBin); } catch {}
+        if (await pathExistsAsync(bakBin)) {
+          try { await fsp.unlink(bakBin); } catch {}
         }
       }
     });
@@ -1509,12 +2249,12 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, options = {}) {
   if (signal?.aborted) {
     return { ok: false, aborted: true, error: 'Workspace vector indexing aborted' };
   }
-  const store = loadWorkspaceVectorStore(absRoot, cfg.gpuEmbedModel, { cacheDir, cfgOverride });
+  const store = await loadWorkspaceVectorStoreAsync(absRoot, cfg.gpuEmbedModel, { cacheDir, cfgOverride });
   if (cfg.gpuEmbedDim) {
     store.configuredDim = Number(cfg.gpuEmbedDim) || 0;
   }
   const targetBlobDim = /qwen3/i.test(cfg.gpuEmbedModel || '') ? (Number(cfg.gpuEmbedDim) || 512) : Number(store.dim || 0);
-  const blobCache = loadVectorBlobCache(cfg.gpuEmbedModel, targetBlobDim, { cacheDir });
+  const blobCache = await loadVectorBlobCacheAsync(cfg.gpuEmbedModel, targetBlobDim, { cacheDir });
   const isIgnoredVecRel = (rel) => /^(?:scratch|\.cache|\.git|\.agents|backups|\.shadow)[\\/]/i.test(rel);
 
   // Collect stale/ignored entries without mutating store before persistence is ready
@@ -1557,7 +2297,7 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, options = {}) {
   if (pendingFiles.length === 0 && toRemove.length > 0) {
     const removedSetOnly = new Set(toRemove);
     for (const rel of toRemove) store.files.delete(rel);
-    const saveRes = saveWorkspaceVectorStore(absRoot, store, {
+    const saveRes = await saveWorkspaceVectorStoreAsync(absRoot, store, {
       merge: {
         embedModel: cfg.gpuEmbedModel,
         updatedRels: new Set(),
@@ -1632,7 +2372,7 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, options = {}) {
   // Fast 0-ms exit when all changed/moved files hit SHA-256 blob cache (zero Ollama calls!)
   if (missPending.length === 0) {
     const removed = applyPendingStoreMutations();
-    const saveRes = saveWorkspaceVectorStore(absRoot, store, {
+    const saveRes = await saveWorkspaceVectorStoreAsync(absRoot, store, {
       merge: {
         embedModel: cfg.gpuEmbedModel,
         updatedRels,
@@ -1641,7 +2381,7 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, options = {}) {
         cfgOverride: cfg,
       },
     });
-    if (blobCacheDirty) saveVectorBlobCache(blobCache);
+    if (blobCacheDirty) await saveVectorBlobCacheAsync(blobCache);
     return {
       ok: saveRes.ok !== false,
       ...(saveRes.ok === false ? { error: saveRes.error } : {}),
@@ -1694,7 +2434,7 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, options = {}) {
     const removed = applyPendingStoreMutations();
     let saveRes = { ok: true };
     if (removed > 0 || blobCacheHits > 0) {
-      saveRes = saveWorkspaceVectorStore(absRoot, store, {
+      saveRes = await saveWorkspaceVectorStoreAsync(absRoot, store, {
         merge: {
           embedModel: cfg.gpuEmbedModel,
           updatedRels,
@@ -1720,7 +2460,7 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, options = {}) {
     };
   }
 
-  const sentinelCards = readCachedSentinelSymbolCards(absRoot, { cacheDir });
+  const sentinelCards = await readCachedSentinelSymbolCardsAsync(absRoot, { cacheDir });
   const embedPriorityOpts = {
     ...(priority ? { priority } : {}),
     ...(signal ? { signal } : {}),
@@ -1950,7 +2690,7 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, options = {}) {
     }
   }
 
-  const saveRes = saveWorkspaceVectorStore(absRoot, store, {
+  const saveRes = await saveWorkspaceVectorStoreAsync(absRoot, store, {
     merge: {
       embedModel: cfg.gpuEmbedModel,
       updatedRels,
@@ -1960,7 +2700,7 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, options = {}) {
     },
   });
   if (blobCacheDirty) {
-    saveVectorBlobCache(blobCache);
+    await saveVectorBlobCacheAsync(blobCache);
   }
 
   recordGpuTelemetryPatch((cur) => ({
@@ -2016,7 +2756,7 @@ export async function indexSingleFileVector(wsAbsRoot, relPath, bufOrText, optio
   const runPromise = prev
     .catch(() => {})
     .then(async () => {
-      const store = loadWorkspaceVectorStore(absRoot, cfg.gpuEmbedModel, { cacheDir, cfgOverride });
+      const store = await loadWorkspaceVectorStoreAsync(absRoot, cfg.gpuEmbedModel, { cacheDir, cfgOverride });
       if (cfg.gpuEmbedDim) {
         store.configuredDim = Number(cfg.gpuEmbedDim) || 0;
       }
@@ -2027,7 +2767,7 @@ export async function indexSingleFileVector(wsAbsRoot, relPath, bufOrText, optio
       }
 
       const targetBlobDim = /qwen3/i.test(cfg.gpuEmbedModel || '') ? (Number(cfg.gpuEmbedDim) || 512) : Number(store.dim || 0);
-      const blobCache = loadVectorBlobCache(cfg.gpuEmbedModel, targetBlobDim, { cacheDir });
+      const blobCache = await loadVectorBlobCacheAsync(cfg.gpuEmbedModel, targetBlobDim, { cacheDir });
       const blobHash = createHash('sha256').update(buf).digest('hex');
       const nowMs = Date.now();
       const cachedBlob = blobCache.blobs.get(blobHash);
@@ -2044,7 +2784,7 @@ export async function indexSingleFileVector(wsAbsRoot, relPath, bufOrText, optio
           store.nativeDim = blobNative;
         }
         store.files.set(cleanRel, { sha1, chunks: clonedChunks });
-        const saveRes = saveWorkspaceVectorStore(absRoot, store, {
+        const saveRes = await saveWorkspaceVectorStoreAsync(absRoot, store, {
           merge: {
             embedModel: cfg.gpuEmbedModel,
             updatedRels: new Set([cleanRel]),
@@ -2054,7 +2794,7 @@ export async function indexSingleFileVector(wsAbsRoot, relPath, bufOrText, optio
           },
         });
         cachedBlob.lastUsedMs = nowMs;
-        saveVectorBlobCache(blobCache);
+        await saveVectorBlobCacheAsync(blobCache);
         return {
           ok: saveRes.ok !== false,
           ...(saveRes.ok === false ? { error: saveRes.error } : {}),
@@ -2097,11 +2837,11 @@ export async function indexSingleFileVector(wsAbsRoot, relPath, bufOrText, optio
         }
       }
 
-      const sentinelCards = readCachedSentinelSymbolCards(absRoot, { cacheDir });
+      const sentinelCards = await readCachedSentinelSymbolCardsAsync(absRoot, { cacheDir });
       const chunks = chunkFileForVectors(cleanRel, buf.toString('utf8'), { sentinelRole: sentinelCards?.[cleanRel] || '' });
       if (chunks.length === 0) {
         store.files.delete(cleanRel);
-        const saveRes = saveWorkspaceVectorStore(absRoot, store, {
+        const saveRes = await saveWorkspaceVectorStoreAsync(absRoot, store, {
           merge: {
             embedModel: cfg.gpuEmbedModel,
             updatedRels: new Set(),
@@ -2171,10 +2911,10 @@ export async function indexSingleFileVector(wsAbsRoot, relPath, bufOrText, optio
         lastUsedMs: nowMs,
         chunks: packedChunks.map((c) => ({ startLine: c.startLine, endLine: c.endLine, vec: new Int8Array(c.vec) })),
       });
-      saveVectorBlobCache(blobCache);
+      await saveVectorBlobCacheAsync(blobCache);
 
       store.files.set(cleanRel, { sha1, chunks: packedChunks });
-      const saveRes = saveWorkspaceVectorStore(absRoot, store, {
+      const saveRes = await saveWorkspaceVectorStoreAsync(absRoot, store, {
         merge: {
           embedModel: cfg.gpuEmbedModel,
           updatedRels: new Set([cleanRel]),
@@ -2223,7 +2963,7 @@ export async function semanticSearchWorkspace(wsAbsRoot, query, topK = 8, { cfgO
     return { ok: false, error: 'GPU semantic search disabled', hits: [] };
   }
   const absRoot = path.resolve(wsAbsRoot);
-  const store = loadWorkspaceVectorStore(absRoot, cfg.gpuEmbedModel, { cacheDir, cfgOverride: cfg });
+  const store = await loadWorkspaceVectorStoreAsync(absRoot, cfg.gpuEmbedModel, { cacheDir, cfgOverride: cfg });
   if (store.files.size === 0) {
     return { ok: true, empty: true, hits: [] };
   }
@@ -2708,6 +3448,16 @@ function isDirectoryOrSymlinkDir(parentDir, entry) {
   return false;
 }
 
+async function isDirectoryOrSymlinkDirAsync(parentDir, entry) {
+  if (!entry || !entry.name) return false;
+  if (entry.isDirectory?.()) return true;
+  if (entry.isSymbolicLink?.()) {
+    const st = await statOrNullAsync(join(parentDir, entry.name));
+    return Boolean(st?.isDirectory());
+  }
+  return false;
+}
+
 function resolveSkillDiscoveryDirs(customRoot = '', options = {}) {
   if (customRoot) {
     return [path.resolve(customRoot)];
@@ -2790,6 +3540,154 @@ function resolveSkillDiscoveryDirs(customRoot = '', options = {}) {
   return candidates;
 }
 
+async function resolveSkillDiscoveryDirsAsync(customRoot = '', options = {}) {
+  if (customRoot) {
+    return [path.resolve(customRoot)];
+  }
+  const homeDir = options?.homeDir ? path.resolve(options.homeDir) : os.homedir();
+  const candidates = [];
+  const seen = new Set();
+  const pushDir = (dirPath) => {
+    if (!dirPath || typeof dirPath !== 'string') return;
+    const resolved = path.resolve(dirPath);
+    const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push(resolved);
+  };
+
+  if (!options?.homeDir) {
+    pushDir(join(PLUGIN_ROOT, 'skills'));
+  }
+  pushDir(join(homeDir, '.gemini', 'config', 'plugins', 'antigravity-model-router', 'skills'));
+
+  if (options?.wsAbsRoot) {
+    const wsRoot = path.resolve(options.wsAbsRoot);
+    pushDir(join(wsRoot, '.agents', 'skills'));
+    pushDir(join(wsRoot, '.gemini', 'skills'));
+  }
+
+  const configPath = options?.configPath || join(homeDir, '.gemini', 'config', 'config.json');
+  const pluginsDir = options?.pluginsDir || join(homeDir, '.gemini', 'config', 'plugins');
+  const builtinPluginsDir = options?.builtinPluginsDir || join(homeDir, '.gemini', 'antigravity', 'builtin', 'plugins');
+
+  const [cfgPlugins, pluginDirEntries, builtinPluginEntries] = await Promise.all([
+    (async () => {
+      try {
+        const parsedCfg = JSON.parse(await fsp.readFile(configPath, 'utf8'));
+        return parsedCfg?.plugins && typeof parsedCfg.plugins === 'object' ? parsedCfg.plugins : null;
+      } catch {
+        return null;
+      }
+    })(),
+    (async () => {
+      try {
+        const raw = await fsp.readdir(pluginsDir, { withFileTypes: true });
+        const checked = await runWithConcurrency(raw, ASYNC_IO_CONCURRENCY, async (p) =>
+          (await isDirectoryOrSymlinkDirAsync(pluginsDir, p)) ? p : null
+        );
+        const sorted = checked.filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
+        const withManifest = await runWithConcurrency(sorted, ASYNC_IO_CONCURRENCY, async (p) => {
+          const pluginDir = join(pluginsDir, p.name);
+          return (await pathExistsAsync(join(pluginDir, 'plugin.json'))) ? { name: p.name, pluginDir } : null;
+        });
+        return withManifest.filter(Boolean);
+      } catch {
+        return [];
+      }
+    })(),
+    (async () => {
+      try {
+        const raw = await fsp.readdir(builtinPluginsDir, { withFileTypes: true });
+        const checked = await runWithConcurrency(raw, ASYNC_IO_CONCURRENCY, async (bp) =>
+          (await isDirectoryOrSymlinkDirAsync(builtinPluginsDir, bp)) ? bp : null
+        );
+        return checked.filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
+      } catch {
+        return [];
+      }
+    })(),
+  ]);
+
+  for (const p of pluginDirEntries) {
+    if (cfgPlugins && Object.hasOwn(cfgPlugins, p.name) && cfgPlugins[p.name]?.enabled === false) {
+      continue;
+    }
+    pushDir(join(p.pluginDir, 'skills'));
+  }
+
+  pushDir(join(homeDir, '.gemini', 'config', 'skills'));
+  pushDir(join(homeDir, '.gemini', 'antigravity', 'skills'));
+
+  const builtinSkillsDir = options?.builtinSkillsDir || join(homeDir, '.gemini', 'antigravity', 'builtin', 'skills');
+  pushDir(builtinSkillsDir);
+
+  for (const bp of builtinPluginEntries) {
+    pushDir(join(builtinPluginsDir, bp.name, 'skills'));
+  }
+
+  if (Array.isArray(options?.extraDirs)) {
+    for (const extra of options.extraDirs) {
+      pushDir(extra);
+    }
+  }
+
+  return candidates;
+}
+
+function buildSkillSemanticEntry(entryName, folder, skillFile, rawSkillMd, rawEvals = '') {
+  const fm = parseSkillFrontmatterSimple(rawSkillMd);
+  const slug = normalizeSkillSlug(fm.name) || normalizeSkillSlug(entryName);
+  if (!slug || INTERNAL_AUTO_SKIP_SLUGS.has(slug)) return null;
+
+  const cleanBody = fm.body.replace(/```[\s\S]*?```/g, '');
+  const chunks = [
+    { kind: 'desc', text: `${slug}: ${fm.description || fm.name || entryName}` },
+  ];
+
+  const sections = cleanBody
+    .split(/^##+\s+/m)
+    .map((s) => s.split(/\r?\n/).filter((l) => !l.trim().startsWith('|')).join('\n').trim())
+    .filter((s) => s.length > 30)
+    .slice(0, 5);
+  for (const sec of sections) {
+    chunks.push({ kind: 'sec', text: `${slug} — ${sec.slice(0, 420)}` });
+  }
+
+  if (rawEvals) {
+    try {
+      const parsedEvals = JSON.parse(rawEvals);
+      const posList = Array.isArray(parsedEvals?.positive) ? parsedEvals.positive.slice(0, 4) : [];
+      for (const item of posList) {
+        if (typeof item === 'string' && item.trim()) {
+          chunks.push({ kind: 'sec', text: `${slug} — ${item.trim().slice(0, 320)}` });
+        }
+      }
+      const negList = Array.isArray(parsedEvals?.negative) ? parsedEvals.negative.slice(0, 4) : [];
+      for (const item of negList) {
+        if (typeof item === 'string' && item.trim()) {
+          chunks.push({ kind: 'neg', text: item.trim().slice(0, 320) });
+        }
+      }
+    } catch {}
+  }
+
+  const sha1 = createHash('sha1')
+    .update(`${slug}\n${rawSkillMd}\n${rawEvals}`)
+    .digest('hex')
+    .slice(0, 16);
+
+  return {
+    slug,
+    name: fm.name || entryName,
+    description: fm.description || '',
+    path: folder,
+    skillFile: skillFile.replace(/\\/g, '/'),
+    sha1,
+    chunks,
+  };
+}
+
 /**
  * Сканирует каталоги скиллов (текущий плагин, воркспейс, активные плагины, личные и встроенные)
  * и формирует мульти-секционные текстовые профили (desc + sections + evals).
@@ -2824,62 +3722,75 @@ export function discoverSkillSemanticEntries(customRoot = '', options = {}) {
         continue;
       }
 
-      const fm = parseSkillFrontmatterSimple(rawSkillMd);
-      const slug = normalizeSkillSlug(fm.name) || normalizeSkillSlug(entry.name);
-      if (!slug || bySlug.has(slug) || INTERNAL_AUTO_SKIP_SLUGS.has(slug)) continue;
-
-      const cleanBody = fm.body.replace(/```[\s\S]*?```/g, '');
-      const chunks = [
-        { kind: 'desc', text: `${slug}: ${fm.description || fm.name || entry.name}` },
-      ];
-
-      const sections = cleanBody
-        .split(/^##+\s+/m)
-        .map((s) => s.split(/\r?\n/).filter((l) => !l.trim().startsWith('|')).join('\n').trim())
-        .filter((s) => s.length > 30)
-        .slice(0, 5);
-      for (const sec of sections) {
-        chunks.push({ kind: 'sec', text: `${slug} — ${sec.slice(0, 420)}` });
-      }
-
       let rawEvals = '';
       const evalsFile = join(folder, 'evals', 'evals.json');
       if (existsSync(evalsFile)) {
         try {
           rawEvals = readFileSync(evalsFile, 'utf8');
-          const parsedEvals = JSON.parse(rawEvals);
-          const posList = Array.isArray(parsedEvals?.positive) ? parsedEvals.positive.slice(0, 4) : [];
-          for (const item of posList) {
-            if (typeof item === 'string' && item.trim()) {
-              chunks.push({ kind: 'sec', text: `${slug} — ${item.trim().slice(0, 320)}` });
-            }
-          }
-          const negList = Array.isArray(parsedEvals?.negative) ? parsedEvals.negative.slice(0, 4) : [];
-          for (const item of negList) {
-            if (typeof item === 'string' && item.trim()) {
-              chunks.push({ kind: 'neg', text: item.trim().slice(0, 320) });
-            }
-          }
         } catch {}
       }
 
-      const sha1 = createHash('sha1')
-        .update(`${slug}\n${rawSkillMd}\n${rawEvals}`)
-        .digest('hex')
-        .slice(0, 16);
-
-      bySlug.set(slug, {
-        slug,
-        name: fm.name || entry.name,
-        description: fm.description || '',
-        path: folder,
-        skillFile: skillFile.replace(/\\/g, '/'),
-        sha1,
-        chunks,
-      });
+      const parsed = buildSkillSemanticEntry(entry.name, folder, skillFile, rawSkillMd, rawEvals);
+      if (!parsed || bySlug.has(parsed.slug)) continue;
+      bySlug.set(parsed.slug, parsed);
     }
   }
 
+  return Array.from(bySlug.values());
+}
+
+async function discoverSkillSemanticEntriesAsync(customRoot = '', options = {}) {
+  const dirs = await resolveSkillDiscoveryDirsAsync(customRoot, options);
+  const perDirFolders = await runWithConcurrency(dirs, ASYNC_IO_CONCURRENCY, async (dir) => {
+    if (!dir) return [];
+    let subEntries = [];
+    try {
+      subEntries = await fsp.readdir(dir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+    const validEntries = await runWithConcurrency(subEntries, ASYNC_IO_CONCURRENCY, async (entry) =>
+      (await isDirectoryOrSymlinkDirAsync(dir, entry)) ? entry : null
+    );
+    return validEntries
+      .filter(Boolean)
+      .map((entry) => {
+        const folder = join(dir, entry.name);
+        return {
+          entryName: entry.name,
+          folder,
+          skillFile: join(folder, 'SKILL.md'),
+          evalsFile: join(folder, 'evals', 'evals.json'),
+        };
+      });
+  });
+
+  const candidateFolders = [];
+  for (const list of perDirFolders) {
+    for (const item of list) {
+      candidateFolders.push(item);
+    }
+  }
+
+  const parsedEntries = await runWithConcurrency(candidateFolders, ASYNC_IO_CONCURRENCY, async (cand) => {
+    let rawSkillMd = '';
+    try {
+      rawSkillMd = await fsp.readFile(cand.skillFile, 'utf8');
+    } catch {
+      return null;
+    }
+    let rawEvals = '';
+    try {
+      rawEvals = await fsp.readFile(cand.evalsFile, 'utf8');
+    } catch {}
+    return buildSkillSemanticEntry(cand.entryName, cand.folder, cand.skillFile, rawSkillMd, rawEvals);
+  });
+
+  const bySlug = new Map();
+  for (const item of parsedEntries) {
+    if (!item || bySlug.has(item.slug)) continue;
+    bySlug.set(item.slug, item);
+  }
   return Array.from(bySlug.values());
 }
 
@@ -2917,15 +3828,60 @@ function countRealSkills(entriesMap) {
   return count;
 }
 
-function loadSkillVectorStore(embedModel, customRoot = '', { wsAbsRoot = '', cfgOverride = null } = {}) {
+function hydrateSkillVectorEntries(raw, entries) {
+  let dim = Number(raw.dim || 0);
+  const nativeDim = Number(raw.nativeDim || 0);
+  const storedConfiguredDim = Number(raw.configuredDim || 0);
+  for (const [slug, val] of Object.entries(raw.entries)) {
+    if (!val || !Array.isArray(val.chunks)) continue;
+    const hydratedChunks = [];
+    for (const c of val.chunks) {
+      if (!c || !Array.isArray(c.vec) || c.vec.length === 0) continue;
+      if (!dim) dim = c.vec.length;
+      hydratedChunks.push({
+        kind: String(c.kind || 'sec'),
+        vec: Int8Array.from(c.vec),
+      });
+    }
+    if (hydratedChunks.length > 0) {
+      entries.set(slug, {
+        sha1: String(val.sha1 || ''),
+        skillFile: typeof val.skillFile === 'string' ? val.skillFile : '',
+        chunks: hydratedChunks,
+      });
+    }
+  }
+  return { dim, nativeDim, storedConfiguredDim };
+}
+
+function serializeSkillVectorStorePayload(store) {
+  const serialized = {};
+  for (const [slug, val] of store.entries.entries()) {
+    serialized[slug] = {
+      sha1: val.sha1 || '',
+      skillFile: val.skillFile || '',
+      chunks: (val.chunks || []).map((c) => ({
+        kind: c.kind || 'sec',
+        vec: Array.from(c.vec || []),
+      })),
+    };
+  }
+  return {
+    format: 'skill-i8-v1',
+    model: store.model,
+    dim: store.dim || 0,
+    nativeDim: store.nativeDim || 0,
+    configuredDim: Number(store.configuredDim || loadGpuConfig().gpuEmbedDim || 0) || 0,
+    updatedAt: new Date().toISOString(),
+    entries: serialized,
+  };
+}
+
+async function loadSkillVectorStoreAsync(embedModel, customRoot = '', { wsAbsRoot = '', cfgOverride = null } = {}) {
   const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
   const { cacheKey, scopeKey, storePath } = getSkillVectorStoreMeta(embedModel, customRoot, wsAbsRoot);
-  let diskMtimeMs = 0;
-  if (storePath && existsSync(storePath)) {
-    try {
-      diskMtimeMs = statSync(storePath).mtimeMs;
-    } catch {}
-  }
+  const preStat = storePath ? await statOrNullAsync(storePath) : null;
+  let diskMtimeMs = preStat ? preStat.mtimeMs : 0;
 
   const mem = ramSkillVectorCache.get(cacheKey);
   const memDimOk = isVectorStoreDimCompatible(mem, embedModel, cfg);
@@ -2938,41 +3894,22 @@ function loadSkillVectorStore(embedModel, customRoot = '', { wsAbsRoot = '', cfg
   let nativeDim = 0;
   let storedConfiguredDim = 0;
   let loadFailed = false;
-  if (storePath && existsSync(storePath)) {
+  if (storePath && preStat) {
     try {
-      withFileLockSync(storePath, () => {
-        if (!existsSync(storePath)) {
+      await withFileLockAsync(storePath, async () => {
+        const stNow = await statOrNullAsync(storePath);
+        if (!stNow) {
           diskMtimeMs = 0;
           return;
         }
-        try {
-          diskMtimeMs = statSync(storePath).mtimeMs;
-        } catch {}
-        const raw = safeReadJsonSync(storePath, () => null, { selfHeal: false });
+        diskMtimeMs = stNow.mtimeMs;
+        const raw = await safeReadJsonNoHealAsync(storePath);
         const dimOk = isVectorStoreDimCompatible(raw, embedModel, cfg);
         if (raw && raw.format === 'skill-i8-v1' && sameEmbedModel(raw.model, embedModel) && dimOk && raw.entries && typeof raw.entries === 'object') {
-          dim = Number(raw.dim || 0);
-          nativeDim = Number(raw.nativeDim || 0);
-          storedConfiguredDim = Number(raw.configuredDim || 0);
-          for (const [slug, val] of Object.entries(raw.entries)) {
-            if (!val || !Array.isArray(val.chunks)) continue;
-            const hydratedChunks = [];
-            for (const c of val.chunks) {
-              if (!c || !Array.isArray(c.vec) || c.vec.length === 0) continue;
-              if (!dim) dim = c.vec.length;
-              hydratedChunks.push({
-                kind: String(c.kind || 'sec'),
-                vec: Int8Array.from(c.vec),
-              });
-            }
-            if (hydratedChunks.length > 0) {
-              entries.set(slug, {
-                sha1: String(val.sha1 || ''),
-                skillFile: typeof val.skillFile === 'string' ? val.skillFile : '',
-                chunks: hydratedChunks,
-              });
-            }
-          }
+          const hydrated = hydrateSkillVectorEntries(raw, entries);
+          dim = hydrated.dim;
+          nativeDim = hydrated.nativeDim;
+          storedConfiguredDim = hydrated.storedConfiguredDim;
         } else {
           loadFailed = true;
         }
@@ -3011,41 +3948,17 @@ function loadSkillVectorStore(embedModel, customRoot = '', { wsAbsRoot = '', cfg
   return slot;
 }
 
-function saveSkillVectorStore(store) {
+async function saveSkillVectorStoreAsync(store) {
   if (!store || !store.storePath) {
     return { ok: false, error: 'Missing skill vector storePath' };
   }
   try {
     const storeDir = path.dirname(store.storePath);
-    if (!existsSync(storeDir)) mkdirSync(storeDir, { recursive: true });
-    withFileLockSync(store.storePath, () => {
-      const serialized = {};
-      for (const [slug, val] of store.entries.entries()) {
-        serialized[slug] = {
-          sha1: val.sha1 || '',
-          skillFile: val.skillFile || '',
-          chunks: (val.chunks || []).map((c) => ({
-            kind: c.kind || 'sec',
-            vec: Array.from(c.vec || []),
-          })),
-        };
-      }
-      atomicWriteJsonSync(
-        store.storePath,
-        {
-          format: 'skill-i8-v1',
-          model: store.model,
-          dim: store.dim || 0,
-          nativeDim: store.nativeDim || 0,
-          configuredDim: Number(store.configuredDim || loadGpuConfig().gpuEmbedDim || 0) || 0,
-          updatedAt: new Date().toISOString(),
-          entries: serialized,
-        },
-        { spaces: 0 }
-      );
-      try {
-        store.metaMtimeMs = statSync(store.storePath).mtimeMs;
-      } catch {}
+    await fsp.mkdir(storeDir, { recursive: true });
+    await withFileLockAsync(store.storePath, async () => {
+      await atomicWriteJsonAsync(store.storePath, serializeSkillVectorStorePayload(store), { spaces: 0 });
+      const st = await statOrNullAsync(store.storePath);
+      if (st) store.metaMtimeMs = st.mtimeMs;
     });
     store.lastSaveError = '';
     return { ok: true };
@@ -3056,14 +3969,8 @@ function saveSkillVectorStore(store) {
   }
 }
 
-/**
- * Проверяет, разошёлся ли кэш векторов скиллов с текущими установленными SKILL.md (новые, удалённые, изменённые или без skillFile).
- * @param {object} skillStore
- * @param {object} [opts={}]
- */
-export function hasSkillIndexDrift(skillStore, { wsAbsRoot = '', discoveryOptions = null } = {}) {
+function hasSkillIndexDriftAgainstEntries(skillStore, entries) {
   if (!skillStore || !skillStore.entries || skillStore.skillsCount === 0) return true;
-  const entries = discoverSkillSemanticEntries('', { wsAbsRoot, ...(discoveryOptions || {}) });
   if (skillStore.skillsCount !== entries.length) return true;
   for (const e of entries) {
     const cached = skillStore.entries.get(e.slug);
@@ -3072,6 +3979,23 @@ export function hasSkillIndexDrift(skillStore, { wsAbsRoot = '', discoveryOption
     }
   }
   return false;
+}
+
+/**
+ * Проверяет, разошёлся ли кэш векторов скиллов с текущими установленными SKILL.md (новые, удалённые, изменённые или без skillFile).
+ * @param {object} skillStore
+ * @param {object} [opts={}]
+ */
+export function hasSkillIndexDrift(skillStore, { wsAbsRoot = '', discoveryOptions = null } = {}) {
+  if (!skillStore || !skillStore.entries || skillStore.skillsCount === 0) return true;
+  const entries = discoverSkillSemanticEntries('', { wsAbsRoot, ...(discoveryOptions || {}) });
+  return hasSkillIndexDriftAgainstEntries(skillStore, entries);
+}
+
+async function hasSkillIndexDriftAsync(skillStore, { wsAbsRoot = '', discoveryOptions = null } = {}) {
+  if (!skillStore || !skillStore.entries || skillStore.skillsCount === 0) return true;
+  const entries = await discoverSkillSemanticEntriesAsync('', { wsAbsRoot, ...(discoveryOptions || {}) });
+  return hasSkillIndexDriftAgainstEntries(skillStore, entries);
 }
 
 /**
@@ -3100,8 +4024,10 @@ export async function indexSkillVectors({
   const effectivePriority = priority || (isBackground ? 'background' : '');
   const effectiveBackground = Boolean(isBackground || effectivePriority === 'background');
 
-  const skillEntries = discoverSkillSemanticEntries(customRoot, { wsAbsRoot, ...(discoveryOptions || {}) });
-  const store = loadSkillVectorStore(cfg.gpuEmbedModel, customRoot, { wsAbsRoot, cfgOverride: cfg });
+  const [skillEntries, store] = await Promise.all([
+    discoverSkillSemanticEntriesAsync(customRoot, { wsAbsRoot, ...(discoveryOptions || {}) }),
+    loadSkillVectorStoreAsync(cfg.gpuEmbedModel, customRoot, { wsAbsRoot, cfgOverride: cfg }),
+  ]);
 
   if (skillEntries.length === 0) {
     store.configuredDim = Number(cfg.gpuEmbedDim || 0) || 0;
@@ -3109,8 +4035,8 @@ export async function indexSkillVectors({
     store.entries.clear();
     store.skillsCount = 0;
     let saveRes = { ok: true };
-    if (store.storePath && (hadEntries || existsSync(store.storePath))) {
-      saveRes = saveSkillVectorStore(store);
+    if (store.storePath && (hadEntries || await pathExistsAsync(store.storePath))) {
+      saveRes = await saveSkillVectorStoreAsync(store);
     }
     return {
       ok: saveRes.ok !== false,
@@ -3279,7 +4205,7 @@ export async function indexSkillVectors({
   ramSkillVectorCache.set(store.cacheKey, store);
   let saveRes = { ok: true };
   if (store.storePath && (toEmbedEntries.length > 0 || prunedCount > 0 || metaDirty)) {
-    saveRes = saveSkillVectorStore(store);
+    saveRes = await saveSkillVectorStoreAsync(store);
   }
 
   let chunksCount = 0;
@@ -3419,10 +4345,14 @@ export async function peekWarmSemanticBundle(
       return empty;
     }
 
-    const codeStore = includeCode && wsAbsRoot
-      ? loadWorkspaceVectorStore(path.resolve(wsAbsRoot), cfg.gpuEmbedModel, { cfgOverride: cfg })
-      : null;
-    const skillStore = includeSkills ? loadSkillVectorStore(cfg.gpuEmbedModel, '', { wsAbsRoot, cfgOverride: cfg }) : null;
+    const [codeStore, skillStore] = await Promise.all([
+      includeCode && wsAbsRoot
+        ? loadWorkspaceVectorStoreAsync(path.resolve(wsAbsRoot), cfg.gpuEmbedModel, { cfgOverride: cfg })
+        : Promise.resolve(null),
+      includeSkills
+        ? loadSkillVectorStoreAsync(cfg.gpuEmbedModel, '', { wsAbsRoot, cfgOverride: cfg })
+        : Promise.resolve(null),
+    ]);
     const triageStore = includeTriage && String(query).trim().length >= 10
       ? loadSemanticTriageStore(cfg.gpuEmbedModel, { cacheDir: triageCacheDir })
       : null;
@@ -3444,7 +4374,7 @@ export async function peekWarmSemanticBundle(
         if (shouldCheckDrift) {
           gpuRuntime.lastSkillSyncCheckByScope.set(scopeKey, nowTs);
           gpuRuntime.lastSkillSyncCheckTs = nowTs;
-          if (needsEmptyWarm || hasSkillIndexDrift(skillStore, { wsAbsRoot })) {
+          if (needsEmptyWarm || await hasSkillIndexDriftAsync(skillStore, { wsAbsRoot })) {
             pendingBgSkillSyncScope = scopeKey;
           }
         }
@@ -3821,7 +4751,7 @@ export async function matchSkillsAi(
   } = {}
 ) {
   const cleanQuery = String(queryText || '').trim();
-  const skills = discoverSkillSemanticEntries(customRoot, { wsAbsRoot });
+  const skills = await discoverSkillSemanticEntriesAsync(customRoot, { wsAbsRoot });
   if (!cleanQuery || skills.length === 0) {
     return { ok: true, source: 'empty', bestSlug: '', candidates: [] };
   }

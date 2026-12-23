@@ -10,9 +10,9 @@ import { createHash } from 'node:crypto';
 import fs, { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveTunnelCacheDir } from './cache-dir.mjs';
+import { isPidAlive, resolveTunnelCacheDir } from './cache-dir.mjs';
 import { maskTerminalOutput } from './obs-masker.mjs';
-import { atomicWriteJsonSync, safeReadJsonSync, withFileLockSync } from './safe-json.mjs';
+import { atomicWriteJsonSync, removePathWithRetry, safeReadJsonSync, withFileLockSync } from './safe-json.mjs';
 import { checkCommandSecurity } from './security-guard.mjs';
 import { createShadowCheckpoint, rollbackCheckpoint } from './shadow-guard.mjs';
 
@@ -20,6 +20,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = join(__dirname, '..');
 const BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_WORKTREES = 12;
+const ORPHAN_WORKTREE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 function asObj(val) {
   return val && typeof val === 'object' && !Array.isArray(val) ? val : {};
@@ -101,6 +102,271 @@ function loadIndex(indexFile, { throwOnIoError = false } = {}) {
   return Array.isArray(raw?.entries) ? raw.entries : [];
 }
 
+function normWorktreeName(name = '') {
+  const s = String(name || '');
+  return process.platform === 'win32' ? s.toLowerCase() : s;
+}
+
+function parseTimestampMs(val) {
+  if (typeof val === 'number' && Number.isFinite(val) && val > 0) return val;
+  if (typeof val === 'string' && val.trim()) {
+    const parsed = Date.parse(val.trim());
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return NaN;
+}
+
+function resolveEntryTimestampMs(entry) {
+  const updated = parseTimestampMs(entry?.updatedAt);
+  if (Number.isFinite(updated)) return updated;
+  const created = parseTimestampMs(entry?.createdAt);
+  if (Number.isFinite(created)) return created;
+  if (entry?.worktreePath) {
+    try {
+      const st = lstatSync(entry.worktreePath);
+      if (Number.isFinite(st.mtimeMs) && st.mtimeMs > 0) return st.mtimeMs;
+    } catch {}
+  }
+  return NaN;
+}
+
+function hasOwnerPid(entry) {
+  if (!entry || entry.ownerPid === undefined || entry.ownerPid === null || entry.ownerPid === '') return false;
+  const pidNum = Number(entry.ownerPid);
+  return Number.isInteger(pidNum) && pidNum > 0;
+}
+
+function resolvePruneOptions(safeOpts = {}) {
+  const maxAgeMs = safeOpts.pruneMaxAgeMs !== undefined && Number.isFinite(Number(safeOpts.pruneMaxAgeMs)) && Number(safeOpts.pruneMaxAgeMs) >= 0
+    ? Number(safeOpts.pruneMaxAgeMs)
+    : ORPHAN_WORKTREE_MAX_AGE_MS;
+  const now = safeOpts.now !== undefined && Number.isFinite(Number(safeOpts.now))
+    ? Number(safeOpts.now)
+    : Date.now();
+  return { maxAgeMs, now };
+}
+
+function isTrackedEntryStale(entry, { maxAgeMs = ORPHAN_WORKTREE_MAX_AGE_MS, now = Date.now() } = {}) {
+  if (!entry || !entry.id || !entry.worktreePath) return { stale: true, missing: true };
+  if (!existsSync(entry.worktreePath)) return { stale: true, missing: true };
+  if (!hasOwnerPid(entry)) return { stale: false, missing: false };
+  if (isPidAlive(entry.ownerPid, { treatSelfAsAlive: true })) return { stale: false, missing: false };
+  const entryTs = resolveEntryTimestampMs(entry);
+  if (!Number.isFinite(entryTs)) return { stale: false, missing: false };
+  if ((now - entryTs) > maxAgeMs) return { stale: true, missing: false };
+  return { stale: false, missing: false };
+}
+
+function resolveOrphanWorktreeRepoRoot(dirPath) {
+  try {
+    const dotGitPath = join(dirPath, '.git');
+    if (!existsSync(dotGitPath)) return '';
+    const st = lstatSync(dotGitPath);
+    if (!st.isFile() || st.isSymbolicLink() || st.size > 4096) return '';
+    const content = readFileSync(dotGitPath, 'utf8');
+    const m = /^gitdir:\s*(.+)$/m.exec(content);
+    if (!m || !m[1]) return '';
+    const rawGitDir = m[1].trim();
+    const resolvedGitDir = isAbsolute(rawGitDir) ? resolve(rawGitDir) : resolve(dirPath, rawGitDir);
+    const parentDir = dirname(resolvedGitDir);
+    if (basename(parentDir).toLowerCase() === 'worktrees') {
+      const dotGitDir = dirname(parentDir);
+      if (basename(dotGitDir).toLowerCase() === '.git') {
+        const candidateRepo = dirname(dotGitDir);
+        if (candidateRepo && existsSync(candidateRepo)) return candidateRepo;
+      } else if (dotGitDir && existsSync(dotGitDir)) {
+        return dotGitDir;
+      }
+    }
+  } catch {}
+  return '';
+}
+
+function removeWorktreeDirSafe(dirPath, repoRoot = '') {
+  if (!dirPath) return true;
+  if (repoRoot && existsSync(repoRoot) && !basename(repoRoot).toLowerCase().endsWith('.git')) {
+    try {
+      runGit(['worktree', 'remove', '--force', dirPath], repoRoot, 8000);
+    } catch {}
+  }
+  if (existsSync(dirPath)) {
+    if (!removePathWithRetry(dirPath, { recursive: true })) {
+      try {
+        rmSync(dirPath, { recursive: true, force: true, maxRetries: 6, retryDelay: 40 });
+      } catch {}
+    }
+  }
+  return !existsSync(dirPath);
+}
+
+function pruneGitWorktreesSafe(repoOrGitDir) {
+  if (!repoOrGitDir || !existsSync(repoOrGitDir)) return;
+  try {
+    const base = basename(repoOrGitDir).toLowerCase();
+    if (base === '.git' || base.endsWith('.git') || existsSync(join(repoOrGitDir, 'HEAD'))) {
+      runGit(['--git-dir', repoOrGitDir, 'worktree', 'prune'], repoOrGitDir, 4000);
+    } else {
+      runGit(['worktree', 'prune'], repoOrGitDir, 4000);
+    }
+  } catch {}
+}
+
+function hasStaleUnindexedOrphanDir(paths, trackedEntries = [], { maxAgeMs = ORPHAN_WORKTREE_MAX_AGE_MS, now = Date.now() } = {}) {
+  if (!paths?.worktreesDir || !existsSync(paths.worktreesDir)) return false;
+  const trackedNames = new Set();
+  const trackedPaths = new Set();
+  for (const item of trackedEntries) {
+    if (item?.id) trackedNames.add(normWorktreeName(item.id));
+    if (item?.worktreePath) {
+      trackedPaths.add(normWsKey(item.worktreePath));
+      trackedNames.add(normWorktreeName(basename(item.worktreePath)));
+    }
+  }
+  let dirEntries = [];
+  try {
+    dirEntries = fs.readdirSync(paths.worktreesDir, { withFileTypes: true });
+  } catch {
+    return false;
+  }
+  for (const dirent of dirEntries) {
+    const name = dirent?.name || '';
+    if (!validateSafeWorktreeId(name)) continue;
+    const dirPath = join(paths.worktreesDir, name);
+    if (trackedNames.has(normWorktreeName(name)) || trackedPaths.has(normWsKey(dirPath))) continue;
+    try {
+      const st = lstatSync(dirPath);
+      if (st.isDirectory() && !st.isSymbolicLink() && Number.isFinite(st.mtimeMs) && (now - st.mtimeMs) > maxAgeMs) {
+        return true;
+      }
+    } catch {}
+  }
+  return false;
+}
+
+function pruneOrphanedWorktrees(
+  paths,
+  {
+    maxAgeMs = ORPHAN_WORKTREE_MAX_AGE_MS,
+    now = Date.now(),
+    excludeIds = null,
+    lockMaxWaitMs = 12000,
+  } = {}
+) {
+  const safeMaxAgeMs = Number.isFinite(Number(maxAgeMs)) && Number(maxAgeMs) >= 0
+    ? Number(maxAgeMs)
+    : ORPHAN_WORKTREE_MAX_AGE_MS;
+  const safeNow = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+  const excluded = excludeIds instanceof Set ? excludeIds : new Set();
+  const result = {
+    ok: true,
+    prunedEntries: [],
+    prunedOrphanDirs: [],
+    entries: null,
+  };
+
+  const reposToPrune = new Set();
+  let trackedEntries = [];
+
+  if (existsSync(paths.indexFile)) {
+    try {
+      withFileLockSync(paths.indexFile, () => {
+        const latest = loadIndex(paths.indexFile, { throwOnIoError: true });
+        const kept = [];
+        let changed = false;
+
+        for (const item of latest) {
+          if (!item || !item.id || !item.worktreePath) {
+            changed = true;
+            continue;
+          }
+          if (excluded.has(item.id)) {
+            kept.push(item);
+            continue;
+          }
+          const check = isTrackedEntryStale(item, { maxAgeMs: safeMaxAgeMs, now: safeNow });
+          if (!check.stale) {
+            kept.push(item);
+            continue;
+          }
+          if (check.missing) {
+            changed = true;
+            result.prunedEntries.push(item.id);
+            if (item.repoRoot) reposToPrune.add(item.repoRoot);
+            continue;
+          }
+          // Dead ownerPid + age > maxAgeMs with directory still on disk
+          const removed = removeWorktreeDirSafe(item.worktreePath, item.repoRoot || '');
+          if (item.repoRoot) reposToPrune.add(item.repoRoot);
+          if (removed) {
+            changed = true;
+            result.prunedEntries.push(item.id);
+          } else {
+            kept.push(item);
+          }
+        }
+
+        if (changed) {
+          atomicWriteJsonSync(paths.indexFile, { entries: kept });
+        }
+        trackedEntries = kept;
+        result.entries = kept;
+      }, { maxWaitMs: lockMaxWaitMs });
+    } catch {
+      // Abort before Phase 2 if locked read failed so tracked dirs are never misclassified as unindexed orphans
+      result.ok = false;
+      return result;
+    }
+  }
+
+  if (existsSync(paths.worktreesDir)) {
+    const trackedNames = new Set();
+    const trackedPaths = new Set();
+    for (const id of excluded) {
+      trackedNames.add(normWorktreeName(id));
+    }
+    for (const item of trackedEntries) {
+      if (item?.id) trackedNames.add(normWorktreeName(item.id));
+      if (item?.worktreePath) {
+        trackedPaths.add(normWsKey(item.worktreePath));
+        trackedNames.add(normWorktreeName(basename(item.worktreePath)));
+      }
+    }
+
+    let dirEntries = [];
+    try {
+      dirEntries = fs.readdirSync(paths.worktreesDir, { withFileTypes: true });
+    } catch {
+      dirEntries = [];
+    }
+
+    for (const dirent of dirEntries) {
+      const name = dirent?.name || '';
+      if (!validateSafeWorktreeId(name)) continue;
+      const dirPath = join(paths.worktreesDir, name);
+      if (trackedNames.has(normWorktreeName(name)) || trackedPaths.has(normWsKey(dirPath))) continue;
+
+      try {
+        const st = lstatSync(dirPath);
+        if (!st.isDirectory() || st.isSymbolicLink()) continue;
+        if (!Number.isFinite(st.mtimeMs) || (safeNow - st.mtimeMs) <= safeMaxAgeMs) continue;
+
+        const orphanRepo = resolveOrphanWorktreeRepoRoot(dirPath);
+        const removed = removeWorktreeDirSafe(dirPath, orphanRepo);
+        if (orphanRepo) reposToPrune.add(orphanRepo);
+        if (removed) {
+          result.prunedOrphanDirs.push(name);
+        }
+      } catch {}
+    }
+  }
+
+  for (const repo of reposToPrune) {
+    pruneGitWorktreesSafe(repo);
+  }
+
+  return result;
+}
+
 function findEntryInList(entries = [], safeOpts = {}) {
   const rawId = asStr(safeOpts.id, 80).trim();
   const id = validateSafeWorktreeId(rawId);
@@ -175,23 +441,20 @@ export function createShadowWorktree(opts = {}) {
 
   const paths = resolvePaths(safeOpts.cacheDir);
   ensureStorageDirs(paths);
+  const pruneOpts = resolvePruneOptions(safeOpts);
+
+  // Best-effort auto-prune stale worktrees before adding a new one
+  try {
+    pruneOrphanedWorktrees(paths, pruneOpts);
+  } catch {}
 
   const id = `wt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   const wtDir = join(paths.worktreesDir, id);
   const label = asStr(safeOpts.label, 120).replace(/\s+/g, ' ').trim() || (isEn ? `Sandbox ${basename(repoRoot)}` : `Песочница ${basename(repoRoot)}`);
 
   const cleanupOrphanWorktree = (dir, repo) => {
-    try {
-      runGit(['worktree', 'remove', '--force', dir], repo, 6000);
-    } catch {}
-    try {
-      if (existsSync(dir)) {
-        rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 40 });
-      }
-    } catch {}
-    try {
-      runGit(['worktree', 'prune'], repo, 4000);
-    } catch {}
+    removeWorktreeDirSafe(dir, repo);
+    pruneGitWorktreesSafe(repo);
   };
 
   const addRes = runGit(['worktree', 'add', '--detach', wtDir, headRes.stdout], repoRoot, 15000);
@@ -207,6 +470,7 @@ export function createShadowWorktree(opts = {}) {
     workspaceRoot: resolve(rawWs),
     worktreePath: wtDir,
     baseHead: headRes.stdout,
+    ownerPid: process.pid,
     createdAt: new Date().toISOString(),
   };
 
@@ -229,19 +493,12 @@ export function createShadowWorktree(opts = {}) {
   }
 
   for (const old of evicted) {
-    try {
-      runGit(['worktree', 'remove', '--force', old.worktreePath], old.repoRoot || repoRoot, 6000);
-      if (existsSync(old.worktreePath)) {
-        rmSync(old.worktreePath, { recursive: true, force: true, maxRetries: 6, retryDelay: 40 });
-      }
-    } catch {}
+    removeWorktreeDirSafe(old.worktreePath, old.repoRoot || repoRoot);
   }
   if (evicted.length > 0) {
     const pruneRepos = new Set(evicted.map((old) => old.repoRoot || repoRoot));
     for (const r of pruneRepos) {
-      try {
-        runGit(['worktree', 'prune'], r, 4000);
-      } catch {}
+      pruneGitWorktreesSafe(r);
     }
   }
 
@@ -257,34 +514,42 @@ export function createShadowWorktree(opts = {}) {
 export function listShadowWorktrees(workspaceRoot = '', opts = {}) {
   const safeOpts = asObj(opts);
   const paths = resolvePaths(safeOpts.cacheDir);
-  if (!existsSync(paths.indexFile)) return [];
+  const pruneOpts = resolvePruneOptions(safeOpts);
   const wsFilter = normWsKey(workspaceRoot);
+
+  if (!existsSync(paths.indexFile)) {
+    try {
+      if (hasStaleUnindexedOrphanDir(paths, [], pruneOpts)) {
+        pruneOrphanedWorktrees(paths, pruneOpts);
+      }
+    } catch {}
+    return [];
+  }
+
   const raw = loadIndex(paths.indexFile);
   const alive = [];
   let dirty = false;
   for (const item of raw) {
-    if (!item || !item.id || !item.worktreePath) {
-      dirty = true;
-      continue;
-    }
-    if (!existsSync(item.worktreePath)) {
+    const check = isTrackedEntryStale(item, pruneOpts);
+    if (check.stale) {
       dirty = true;
       continue;
     }
     alive.push(item);
   }
-  if (dirty) {
+
+  let effectiveEntries = alive;
+  if (dirty || hasStaleUnindexedOrphanDir(paths, raw, pruneOpts)) {
     try {
-      withFileLockSync(paths.indexFile, () => {
-        const latest = loadIndex(paths.indexFile, { throwOnIoError: true }).filter(
-          (e) => e && e.id && e.worktreePath && existsSync(e.worktreePath)
-        );
-        atomicWriteJsonSync(paths.indexFile, { entries: latest });
-      }, { maxWaitMs: 12000 });
+      const pruneRes = pruneOrphanedWorktrees(paths, pruneOpts);
+      if (pruneRes.ok && Array.isArray(pruneRes.entries)) {
+        effectiveEntries = pruneRes.entries;
+      }
     } catch {}
   }
-  if (!wsFilter) return alive;
-  return alive.filter(
+
+  if (!wsFilter) return effectiveEntries;
+  return effectiveEntries.filter(
     (e) => normWsKey(e.workspaceRoot) === wsFilter || normWsKey(e.repoRoot) === wsFilter
   );
 }

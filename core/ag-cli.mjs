@@ -7,6 +7,7 @@
  */
 
 import fs from 'node:fs';
+import * as nodeModule from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -53,6 +54,13 @@ import { extractVariableSlice } from '../skills/program-slicer-ocd/scripts/slice
 import { runCodemod } from '../skills/ast-codemod-refactor/scripts/run-codemod.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PLUGIN_ROOT = path.join(__dirname, '..');
+
+try {
+  if (!process.env.NODE_TEST_CONTEXT && process.env.TUNNEL_DISABLE_COMPILE_CACHE !== '1' && typeof nodeModule.enableCompileCache === 'function') {
+    nodeModule.enableCompileCache(path.join(resolveTunnelCacheDir(PLUGIN_ROOT), 'v8-compile-cache'));
+  }
+} catch {}
 
 function loadCliRouterState() {
   const installedStateFile = path.join(os.homedir(), '.gemini', 'config', 'plugins', 'antigravity-model-router', 'router-state.json');

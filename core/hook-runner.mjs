@@ -76,7 +76,7 @@ function detectSystemWakeupOrPlanReview(payload = {}, userInput = '') {
 }
 
 try {
-  if (typeof nodeModule.enableCompileCache === 'function') {
+  if (!process.env.NODE_TEST_CONTEXT && process.env.TUNNEL_DISABLE_COMPILE_CACHE !== '1' && typeof nodeModule.enableCompileCache === 'function') {
     nodeModule.enableCompileCache(join(getCacheDir(), 'v8-compile-cache'));
   }
 } catch {}

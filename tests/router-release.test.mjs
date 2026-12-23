@@ -13,6 +13,7 @@ import {
 } from '../install.js';
 import { buildReleasePackages, createSanitizedDefaultState, createSanitizedMcpConfig } from '../scripts/pack-release.mjs';
 import { computeMaxRamBudgetMb, detectCpuAndRam } from '../core/hardware-profiler.mjs';
+import { removePathWithRetry } from '../core/safe-json.mjs';
 
 registerSuiteLifecycle(test);
 
@@ -212,9 +213,17 @@ test('15. Release Packaging & Auto-Installer Lifecycle (install, backup, uninsta
       assert.equal(fs.existsSync(exeBackupPath), false);
     }
     } finally {
-      try { fs.rmSync(tmpDist, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }); } catch {}
+      try {
+        if (!removePathWithRetry(tmpDist, { recursive: true })) {
+          fs.rmSync(tmpDist, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
+        }
+      } catch {}
     }
   } finally {
-    try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }); } catch {}
+    try {
+      if (!removePathWithRetry(tmpRoot, { recursive: true })) {
+        fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
+      }
+    } catch {}
   }
 });

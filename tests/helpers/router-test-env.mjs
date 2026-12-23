@@ -2,8 +2,105 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveTunnelTempDir } from '../../core/cache-dir.mjs';
+import { removePathWithRetry } from '../../core/safe-json.mjs';
 
 export const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+const STALE_RELEASE_DIST_PREFIX = 'amr-release-dist-';
+const STALE_RELEASE_PARENT_PREFIX = 'amr-release-';
+const STALE_RELEASE_DIST_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+function removeDirBestEffort(targetDir) {
+  try {
+    if (!removePathWithRetry(targetDir, { recursive: true })) {
+      fs.rmSync(targetDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    }
+  } catch {}
+}
+
+export function cleanupStaleReleaseDistDirs({
+  roots = null,
+  maxAgeMs = STALE_RELEASE_DIST_MAX_AGE_MS,
+  now = Date.now(),
+} = {}) {
+  const safeMaxAgeMs = Number.isFinite(Number(maxAgeMs)) && Number(maxAgeMs) >= 0
+    ? Number(maxAgeMs)
+    : STALE_RELEASE_DIST_MAX_AGE_MS;
+  const safeNow = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+  const searchRoots = new Set();
+  if (Array.isArray(roots)) {
+    for (const r of roots) {
+      if (typeof r === 'string' && r.trim()) searchRoots.add(r.trim());
+    }
+  } else {
+    try {
+      const tempDir = resolveTunnelTempDir();
+      if (tempDir) searchRoots.add(tempDir);
+    } catch {}
+    searchRoots.add(path.join(ROOT_DIR, '.cache'));
+  }
+
+  const isStaleDir = (fullPath) => {
+    try {
+      const st = fs.lstatSync(fullPath);
+      if (!st.isDirectory() || st.isSymbolicLink()) return false;
+      return Number.isFinite(st.mtimeMs) && (safeNow - st.mtimeMs) > safeMaxAgeMs;
+    } catch {
+      return false;
+    }
+  };
+
+  for (const root of searchRoots) {
+    let entries;
+    try {
+      if (!fs.existsSync(root)) continue;
+      entries = fs.readdirSync(root, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const dirent of entries) {
+      const name = dirent?.name || '';
+      if (!name) continue;
+      const full = path.join(root, name);
+      if (name.startsWith(STALE_RELEASE_DIST_PREFIX)) {
+        if (isStaleDir(full)) {
+          removeDirBestEffort(full);
+        }
+        continue;
+      }
+      // Also clean stale nested amr-release-dist-* left under amr-release-* temp roots
+      if (name.startsWith(STALE_RELEASE_PARENT_PREFIX)) {
+        let parentWasStale = false;
+        let subEntries;
+        try {
+          const parentSt = fs.lstatSync(full);
+          if (!parentSt.isDirectory() || parentSt.isSymbolicLink()) continue;
+          parentWasStale = Number.isFinite(parentSt.mtimeMs) && (safeNow - parentSt.mtimeMs) > safeMaxAgeMs;
+          subEntries = fs.readdirSync(full, { withFileTypes: true });
+        } catch {
+          continue;
+        }
+        let removedAny = false;
+        for (const sub of subEntries) {
+          const subName = sub?.name || '';
+          if (!subName.startsWith(STALE_RELEASE_DIST_PREFIX)) continue;
+          const subFull = path.join(full, subName);
+          if (isStaleDir(subFull)) {
+            removeDirBestEffort(subFull);
+            removedAny = true;
+          }
+        }
+        if (removedAny && parentWasStale) {
+          try {
+            if (fs.readdirSync(full).length === 0) {
+              removeDirBestEffort(full);
+            }
+          } catch {}
+        }
+      }
+    }
+  }
+}
 
 function isPidAliveSafe(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -58,15 +155,21 @@ if (!process.env.TUNNEL_CACHE_DIR) {
 
 export const SUITE_CACHE_DIR = process.env.TUNNEL_CACHE_DIR;
 
+// Best-effort sweep of stale (>24h) amr-release-dist-* leftovers from prior runs
+try {
+  cleanupStaleReleaseDistDirs();
+} catch {}
+
 const createdTempDirs = new Set();
 
 function cleanupCreatedTempDirs() {
   for (const dir of Array.from(createdTempDirs)) {
     createdTempDirs.delete(dir);
-    try {
-      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
-    } catch {}
+    removeDirBestEffort(dir);
   }
+  try {
+    cleanupStaleReleaseDistDirs();
+  } catch {}
 }
 
 process.once('exit', cleanupCreatedTempDirs);
