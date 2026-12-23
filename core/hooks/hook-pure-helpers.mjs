@@ -38,7 +38,7 @@ export function buildStaticSessionStartHeader(state = {}) {
       : '- User replies/UI/Role/toolSummary: 100% Russian.',
     '- Internal thinking (unthrottled compact EN), subagent prompts/replies (<=6L), code comments: compact English.',
     '- Edits: use edit_file / diff-patcher; never full-overwrite >50L files.',
-    '- Chat Callouts (Editorial Minimalism): wrap router notices & model tips in a compact 2–3L GFM alert (separate lines via blank `>` row or 2 trailing spaces; backtick pills for models/scope; scale `▮▯▯▯ S`..`▮▮▮▮ XL`; italic brief reason; max 1 primary callout at reply end, silent on trivial Q/S): `> [!IMPORTANT]` model switch/Split-Turn (`<Current>` ⟶ `<Optimal>`), `> [!TIP]` optimal/Read-Only verdict, `> [!NOTE]` start badge/Auto-Handoff/Swarm, `> [!WARNING]` Blast Radius/Dead Zone/Compaction/Drift, `> [!CAUTION]` Circuit Breaker/Security/Cascade.',
+    '- Chat Callouts: follow rules/AGENTS.md GFM alert contract (compact 2–3L, max 1 at reply end, silent on trivial Q/S).',
   ];
   const lean = typeof state?.leanMode === 'string' ? state.leanMode.trim().toLowerCase() : 'full';
   if (lean && lean !== 'off') {

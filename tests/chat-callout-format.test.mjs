@@ -23,16 +23,15 @@ test('Variant A Editorial Minimalism callouts: rules/AGENTS.md, SessionStart, an
     assert.ok(rulesText.includes(token), `rules/AGENTS.md must include ${token}`);
   }
 
-  // 2. SessionStart banner injects Variant A callout rule in both EN (zero Cyrillic) and RU
+  // 2. SessionStart banner points to rules/AGENTS.md (single source of truth) in both EN (zero Cyrillic) and RU
   const tmpWs = makeTempDir('amr-callout-');
   const enSess = await handleSessionStart(
     { workspacePath: tmpWs, conversationId: 'callout-en' },
     { uiLanguage: 'en', repoMap: false, pitfallLedger: false, sessionHandoff: false }
   );
   const enSessText = (enSess?.injectSteps || []).map((s) => s?.systemMessage?.systemMessage || '').join('\n');
-  assert.match(enSessText, /Chat Callouts \(Editorial Minimalism\)/);
-  assert.match(enSessText, /> \[!IMPORTANT\]/);
-  assert.match(enSessText, /> \[!CAUTION\]/);
+  assert.match(enSessText, /Chat Callouts: follow rules\/AGENTS\.md GFM alert contract/);
+  assert.doesNotMatch(enSessText, /Chat Callouts \(Editorial Minimalism\)/);
   assert.doesNotMatch(enSessText, CYRILLIC_RE, 'EN SessionStart must not contain Cyrillic');
 
   const ruSess = await handleSessionStart(
@@ -40,7 +39,7 @@ test('Variant A Editorial Minimalism callouts: rules/AGENTS.md, SessionStart, an
     { uiLanguage: 'ru', repoMap: false, pitfallLedger: false, sessionHandoff: false }
   );
   const ruSessText = (ruSess?.injectSteps || []).map((s) => s?.systemMessage?.systemMessage || '').join('\n');
-  assert.match(ruSessText, /Chat Callouts \(Editorial Minimalism\)/);
+  assert.match(ruSessText, /Chat Callouts: follow rules\/AGENTS\.md GFM alert contract/);
 
   // 3. Read-Only / Modal Triage includes compact GFM callout instruction
   const modalRes = estimateTaskGradeAndThinkingBudget(

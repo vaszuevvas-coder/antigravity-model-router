@@ -280,7 +280,7 @@ test('5. decisionWhy deterministically explains model selection and surfaces in 
   );
 });
 
-test('8. Wave 1: External GitHub URL review classifies as READ_ONLY without local Zero-Turn/Swarm/github-publish-guard noise; rules/AGENTS.md <= 7200 bytes', async () => {
+test('8. Wave 1: External GitHub URL review classifies as READ_ONLY without local Zero-Turn/Swarm/github-publish-guard noise; rules/AGENTS.md <= 4500 bytes', async () => {
   const reviewPrompt =
     'https://github.com/vaszuevvas-coder/antigravity-model-router Найди этот репозиторий в интернете, посмотри описание, проанализируй его, можешь скачать, просканировать код, скажи мне, насколько это расширение необходимо, и оцени его как профессиональный разработчик.';
 
@@ -355,6 +355,6 @@ test('8. Wave 1: External GitHub URL review classifies as READ_ONLY without loca
   const agentsPath = path.join(ROOT_DIR, 'rules', 'AGENTS.md');
   const agentsBytes = fs.statSync(agentsPath).size;
   const agentsLines = fs.readFileSync(agentsPath, 'utf8').trim().split(/\r?\n/).length;
-  assert.ok(agentsBytes <= 7200, `rules/AGENTS.md must stay <= 7200 bytes, got ${agentsBytes}`);
+  assert.ok(agentsBytes <= 4500, `rules/AGENTS.md must stay <= 4500 bytes, got ${agentsBytes}`);
   assert.ok(agentsLines <= 42, `rules/AGENTS.md must stay <= 42 lines, got ${agentsLines}`);
 });
