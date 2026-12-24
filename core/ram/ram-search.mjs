@@ -4,10 +4,13 @@
  */
 
 import { expandQueryBilingualStems, rerankCandidates } from '../cpu-reranker.mjs';
+import { computeBipartiteSymbolPPR, mineGitCoChangeGraph } from '../cpu-graph-contracts.mjs';
 import { loadCpuConfig } from '../cpu-worker-pool.mjs';
 import { indexWorkspaceVectors, loadGpuConfig, semanticSearchWorkspace } from '../local-gpu-engine.mjs';
 import { offsetToLine1 } from '../cpu-sbfl-healer.mjs';
 import { expandRuQueryToEnTerms } from '../ru-en-lexicon.mjs';
+import { knowledgeHub } from '../sqlite-knowledge-hub.mjs';
+import { classifyQueryRoutingProfile } from '../trace-feedback.mjs';
 import {
   BM25F_B,
   BM25F_K1,
@@ -18,6 +21,202 @@ import {
   selectDiverseSlicesWithTelemetry,
   sliceBufferLines,
 } from './ram-index-helpers.mjs';
+
+const MAX_GRAPH_BOOST = 0.012;
+const MAX_COCHANGE_BOOST = 0.009;
+const MAX_TRACE_BOOST = 0.014;
+const LEX_MULTI_BOOST_SCALE = 40;
+
+const QUERY_PROFILE_WEIGHTS = Object.freeze({
+  exact_symbol: Object.freeze({ lex: 1.15, sem: 1.0, ppr: 0.5, coChange: 0.5, trace: 0.6 }),
+  error_trace: Object.freeze({ lex: 1.15, sem: 1.0, ppr: 0.5, coChange: 0.5, trace: 0.6 }),
+  conceptual_arch: Object.freeze({ lex: 1.0, sem: 1.25, ppr: 1.25, coChange: 1.0, trace: 1.0 }),
+  balanced: Object.freeze({ lex: 1.0, sem: 1.0, ppr: 1.0, coChange: 1.0, trace: 1.0 }),
+});
+
+function resolveQueryProfileWeights(queryProfile = 'balanced') {
+  return Object.hasOwn(QUERY_PROFILE_WEIGHTS, queryProfile)
+    ? QUERY_PROFILE_WEIGHTS[queryProfile]
+    : QUERY_PROFILE_WEIGHTS.balanced;
+}
+
+function buildBoostLookup(source) {
+  if (!source) return null;
+  if (source instanceof Map) {
+    if (source.size === 0) return null;
+    let lowerMap = null;
+    if (process.platform === 'win32') {
+      lowerMap = new Map();
+      for (const [k, v] of source.entries()) {
+        const n = Number(v || 0);
+        if (!Number.isFinite(n) || n <= 0) continue;
+        const lk = String(k).toLowerCase();
+        if (n > (lowerMap.get(lk) || 0)) lowerMap.set(lk, n);
+      }
+    }
+    return { source, isMap: true, lowerMap };
+  }
+  if (typeof source === 'object') {
+    const keys = Object.keys(source);
+    if (keys.length === 0) return null;
+    let lowerMap = null;
+    if (process.platform === 'win32') {
+      lowerMap = new Map();
+      for (const k of keys) {
+        const n = Number(source[k] || 0);
+        if (!Number.isFinite(n) || n <= 0) continue;
+        const lk = String(k).toLowerCase();
+        if (n > (lowerMap.get(lk) || 0)) lowerMap.set(lk, n);
+      }
+    }
+    return { source, isMap: false, lowerMap };
+  }
+  return null;
+}
+
+function readNormalizedFileBoost(lookupOrSource, relPath) {
+  if (!lookupOrSource || !relPath) return 0;
+  let raw = 0;
+  if (Object.hasOwn(lookupOrSource, 'isMap')) {
+    if (lookupOrSource.isMap) {
+      raw = Number(lookupOrSource.source.get(relPath) || 0);
+    } else if (Object.hasOwn(lookupOrSource.source, relPath)) {
+      raw = Number(lookupOrSource.source[relPath] || 0);
+    }
+    if ((!Number.isFinite(raw) || raw <= 0) && lookupOrSource.lowerMap) {
+      raw = Number(lookupOrSource.lowerMap.get(String(relPath).toLowerCase()) || 0);
+    }
+  } else if (lookupOrSource instanceof Map) {
+    raw = Number(lookupOrSource.get(relPath) || 0);
+    if ((!Number.isFinite(raw) || raw <= 0) && process.platform === 'win32') {
+      const targetLower = String(relPath).toLowerCase();
+      for (const [k, v] of lookupOrSource.entries()) {
+        if (String(k).toLowerCase() === targetLower) {
+          raw = Number(v || 0);
+          break;
+        }
+      }
+    }
+  } else if (typeof lookupOrSource === 'object') {
+    if (Object.hasOwn(lookupOrSource, relPath)) {
+      raw = Number(lookupOrSource[relPath] || 0);
+    } else if (process.platform === 'win32') {
+      const targetLower = String(relPath).toLowerCase();
+      for (const k of Object.keys(lookupOrSource)) {
+        if (k.toLowerCase() === targetLower) {
+          raw = Number(lookupOrSource[k] || 0);
+          break;
+        }
+      }
+    }
+  }
+  return Number.isFinite(raw) && raw > 0 ? Math.min(1, raw) : 0;
+}
+
+function computeBoundedFileBoosts(relPath, { graphLookup, coChangeLookup, traceLookup, profileWeights }) {
+  const rawGraph = readNormalizedFileBoost(graphLookup, relPath);
+  const rawCoChange = readNormalizedFileBoost(coChangeLookup, relPath);
+  const rawTrace = readNormalizedFileBoost(traceLookup, relPath);
+  const graphBoost = rawGraph > 0 ? Math.min(MAX_GRAPH_BOOST, rawGraph * MAX_GRAPH_BOOST * profileWeights.ppr) : 0;
+  const coChangeBoost = rawCoChange > 0 ? Math.min(MAX_COCHANGE_BOOST, rawCoChange * MAX_COCHANGE_BOOST * profileWeights.coChange) : 0;
+  const traceBoost = rawTrace > 0 ? Math.min(MAX_TRACE_BOOST, rawTrace * MAX_TRACE_BOOST * profileWeights.trace) : 0;
+  const traceNorm = rawTrace > 0 ? Math.min(1, rawTrace * profileWeights.trace) : 0;
+  return { graphBoost, coChangeBoost, traceBoost, traceNorm };
+}
+
+/**
+ * Collects zero-VRAM warm PPR, cache-only Git co-change (single cache lookup, zero FS syscalls when cold),
+ * and SQLite interaction-trace boosts without ever triggering cold AST graph builds or cold git log execution.
+ */
+function collectWarmMultiChannelBoosts(engine, ws, query = '', anchorFiles = [], precomputedProfile = '') {
+  const queryProfile = precomputedProfile || classifyQueryRoutingProfile(query);
+  const seedAnchors = Array.from(new Set((Array.isArray(anchorFiles) ? anchorFiles : []).filter(Boolean))).slice(0, 8);
+
+  const graphBoostByFile = new Map();
+  if (ws?.symbolGraph?.definedSymbols instanceof Map && ws.symbolGraph.definedSymbols.size > 0) {
+    try {
+      const ppr = computeBipartiteSymbolPPR(ws.files, ws.symbolGraph, {
+        query,
+        dirtyFiles: seedAnchors.slice(0, 6),
+        topK: 16,
+      });
+      if (ppr?.ok) {
+        const allNodes = [...(ppr.rankedSymbols || []), ...(ppr.bridgeNodes || [])];
+        let maxPpr = 0;
+        const rawByFile = new Map();
+        for (const node of allNodes) {
+          if (!node?.file || !ws.files.has(node.file)) continue;
+          const sc = Number(node.pprScore || 0);
+          if (sc > (rawByFile.get(node.file) || 0)) {
+            rawByFile.set(node.file, sc);
+            if (sc > maxPpr) maxPpr = sc;
+          }
+        }
+        if (maxPpr > 0) {
+          for (const [rel, sc] of rawByFile.entries()) {
+            graphBoostByFile.set(rel, Math.min(1, sc / maxPpr));
+          }
+        }
+      }
+    } catch {}
+  }
+
+  const coChangeBoostByFile = new Map();
+  if (ws?.absRoot && seedAnchors.length > 0) {
+    try {
+      const coGraph = mineGitCoChangeGraph(ws.absRoot, { cacheOnly: true });
+      if (coGraph?.ok && coGraph.pairs instanceof Map) {
+        const isWin = process.platform === 'win32';
+        for (const anchor of seedAnchors.slice(0, 4)) {
+          const normAnchor = String(anchor).replace(/\\/g, '/').replace(/^\.\//, '');
+          let partners = coGraph.pairs.get(normAnchor);
+          if (!partners && isWin && coGraph.pairsLower instanceof Map) {
+            partners = coGraph.pairsLower.get(normAnchor.toLowerCase());
+          }
+          if (!Array.isArray(partners) || partners.length === 0) continue;
+          let added = 0;
+          for (const partner of partners) {
+            if (!partner?.file) continue;
+            if ((partner.coCommits || 0) < 2) continue;
+            const conf = Math.max(0, Math.min(1, Number(partner.confidence ?? partner.score ?? 0)));
+            if (conf < 0.42) continue;
+            if (!ws.files.has(partner.file)) continue;
+            if (conf > (coChangeBoostByFile.get(partner.file) || 0)) {
+              coChangeBoostByFile.set(partner.file, conf);
+            }
+            added += 1;
+            if (added >= 6) break;
+          }
+        }
+      }
+    } catch {}
+  }
+
+  let traceBoostByFile = new Map();
+  if (engine?.sqliteKnowledgeEnabled !== false && ws?.absRoot) {
+    const hub = engine?.knowledgeHub || knowledgeHub;
+    if (hub && typeof hub.queryInteractionTraceBoosts === 'function') {
+      try {
+        const qMap = hub.queryInteractionTraceBoosts({
+          workspaceRoot: ws.absRoot,
+          anchorFiles: seedAnchors,
+          excludeAnchors: false,
+          maxResults: 24,
+        });
+        if (qMap instanceof Map && qMap.size > 0) {
+          traceBoostByFile = qMap;
+        }
+      } catch {}
+    }
+  }
+
+  return {
+    queryProfile,
+    graphBoostByFile,
+    coChangeBoostByFile,
+    traceBoostByFile,
+  };
+}
 
 export function toBucketKey40(rel, startLine) {
   return `${rel}#b${Math.floor(Math.max(0, Number(startLine) || 0) / 40)}`;
@@ -66,9 +265,13 @@ export function mergeHybridSourcesIntoMap(
     maxSemPerFile = 2,
     mergedMap = new Map(),
     bucketToKey = new Map(),
+    semWeightScale = 1.0,
+    lexWeightScale = 1.0,
   } = {}
 ) {
   const RRF_K = 60;
+  const effSemScale = Number.isFinite(Number(semWeightScale)) && Number(semWeightScale) > 0 ? Number(semWeightScale) : 1.0;
+  const effLexScale = Number.isFinite(Number(lexWeightScale)) && Number(lexWeightScale) > 0 ? Number(lexWeightScale) : 1.0;
   const semCountByFile = new Map();
 
   semList.forEach((h, idx) => {
@@ -87,7 +290,7 @@ export function mergeHybridSourcesIntoMap(
         startLine: fLine,
         endLine: fEnd,
         similarity: Number(h.similarity ?? h.score ?? 0),
-        rrfScore: 1 / (RRF_K + idx + 1),
+        rrfScore: (1 / (RRF_K + idx + 1)) * effSemScale,
       });
       return;
     }
@@ -110,7 +313,7 @@ export function mergeHybridSourcesIntoMap(
       startLine: sLine,
       endLine: eLine,
       similarity: Number(h.similarity ?? h.score ?? 0),
-      rrfScore: 1 / (RRF_K + idx + 1),
+      rrfScore: (1 / (RRF_K + idx + 1)) * effSemScale,
     });
   });
 
@@ -126,7 +329,7 @@ export function mergeHybridSourcesIntoMap(
       const rStart = Math.max(1, Math.min(entry.lineCount, Number(r.startLine || r.line) || 1));
       const rEnd = Math.max(rStart, Math.min(entry.lineCount, Number(r.endLine) || rStart));
       const rLine = Math.max(1, Math.min(entry.lineCount, Number(r.line || rStart) || 1));
-      const lexRrf = (1 / (RRF_K + idx + 1)) * weightScale;
+      const lexRrf = (1 / (RRF_K + idx + 1)) * weightScale * effLexScale;
       if (bucketMode === 'file') {
         const existing = mergedMap.get(r.file);
         if (existing) {
@@ -210,8 +413,13 @@ export function fuseHybridCandidates(
     useRerank = true,
     skipRerankTelemetry = false,
     applyMmr = true,
+    graphBoostByFile = null,
+    traceBoostByFile = null,
+    coChangeBoostByFile = null,
+    queryProfile = 'balanced',
   } = {}
 ) {
+  const profileWeights = resolveQueryProfileWeights(queryProfile);
   let mergedMap;
   let lexScoreByFile;
   if (preMergedMap) {
@@ -224,10 +432,16 @@ export function fuseHybridCandidates(
       bucketMode,
       maxSemPerFile,
       bucketToKey: preBucketToKey || new Map(),
+      semWeightScale: profileWeights.sem,
+      lexWeightScale: profileWeights.lex,
     });
     mergedMap = merged.mergedMap;
     lexScoreByFile = merged.lexScoreByFile;
   }
+
+  const graphLookup = buildBoostLookup(graphBoostByFile);
+  const coChangeLookup = buildBoostLookup(coChangeBoostByFile);
+  const traceLookup = buildBoostLookup(traceBoostByFile);
 
   const chosen = Array.from(mergedMap.entries())
     .filter(([, item]) => Boolean(item?.entry?.buf && item.entry.lineOffsets))
@@ -244,6 +458,12 @@ export function fuseHybridCandidates(
       const symBoost = explicitSymSliceKeys?.has(sliceKey)
         ? 0.50
         : (contextSymSliceKeys?.has(sliceKey) ? 0.28 : 0);
+      const { graphBoost, coChangeBoost, traceBoost, traceNorm } = computeBoundedFileBoosts(item.relPath, {
+        graphLookup,
+        coChangeLookup,
+        traceLookup,
+        profileWeights,
+      });
       const startP = Math.max(1, Math.min(item.entry.lineCount, item.startLine - 4));
       const endP = Math.max(startP, Math.min(item.entry.lineCount, item.endLine + extraEndPad));
       return {
@@ -254,7 +474,11 @@ export function fuseHybridCandidates(
         symbols: item.entry.symbols || [],
         exportedSymbols: item.entry.exportedSymbols || [],
         snippetText: sliceBufferLines(buf, item.entry.lineOffsets, startP, endP),
-        hybridScore: Number((item.rrfScore + cBias + depBoost + simTie + expBoost + symBoost).toFixed(5)),
+        graphBoost: Number(graphBoost.toFixed(5)),
+        coChangeBoost: Number(coChangeBoost.toFixed(5)),
+        traceBoost: Number(traceBoost.toFixed(5)),
+        ...(traceNorm > 0 ? { traceNorm: Number(traceNorm.toFixed(4)) } : {}),
+        hybridScore: Number((item.rrfScore + cBias + depBoost + simTie + expBoost + symBoost + graphBoost + coChangeBoost + traceBoost).toFixed(5)),
       };
     });
 
@@ -343,7 +567,7 @@ export function searchWorkspace(
   engine,
   rootDir,
   query = '',
-  { maxResults = 12, contextLines = 2, fastMode = false, _skipStats = false, startWatcher } = {}
+  { maxResults = 12, contextLines = 2, fastMode = false, _skipStats = false, _skipBoosts = false, startWatcher } = {}
 ) {
   if (!_skipStats) engine.stats.searches += 1;
   const t0 = performance.now();
@@ -506,7 +730,9 @@ export function searchWorkspace(
   const isDocsQuery = /\b(?:docs?|readme|tutorial|guide|changelog|markdown)\b|(?<![а-яё])(?:перевод[а-яё]*|документац[а-яё]*)(?![а-яё])/i.test(query);
   const hasNonAsciiQuery = /[^\x00-\x7f]/.test(query);
   const useCsrConjBoost = rawQueryTokens.size >= 2 && csrConjSet && csrConjSet.size > 0;
-  const ranked = Array.from(scoreMap.entries())
+  const queryProfile = classifyQueryRoutingProfile(query);
+  const profileWeights = resolveQueryProfileWeights(queryProfile);
+  const baseRanked = Array.from(scoreMap.entries())
     .map(([rel, bmScore]) => {
       const entry = ws.files.get(rel);
       const symBoost = (entry?.symbols || []).some((s) => s.signature?.toLowerCase().includes(needleLower)) ? 2.5 : 0;
@@ -528,8 +754,39 @@ export function searchWorkspace(
       return { rel, entry, bm25fScore: bmScore, score: rawScore };
     })
     .filter((r) => r.entry)
-    .sort((a, b) => b.score - a.score || a.rel.localeCompare(b.rel))
-    .slice(0, fastMode ? maxResults : Math.max(maxResults * 2, 16));
+    .sort((a, b) => b.score - a.score || a.rel.localeCompare(b.rel));
+
+  let warmBoosts = null;
+  if (!fastMode && !_skipBoosts && baseRanked.length > 0) {
+    const topLexAnchors = baseRanked.slice(0, 5).map((r) => r.rel);
+    warmBoosts = collectWarmMultiChannelBoosts(engine, ws, query, topLexAnchors, queryProfile);
+  }
+
+  const lexGraphLookup = warmBoosts ? buildBoostLookup(warmBoosts.graphBoostByFile) : null;
+  const lexCoChangeLookup = warmBoosts ? buildBoostLookup(warmBoosts.coChangeBoostByFile) : null;
+  const lexTraceLookup = warmBoosts ? buildBoostLookup(warmBoosts.traceBoostByFile) : null;
+
+  const ranked = (warmBoosts
+    ? baseRanked
+        .map((item) => {
+          const { graphBoost, coChangeBoost, traceBoost } = computeBoundedFileBoosts(item.rel, {
+            graphLookup: lexGraphLookup,
+            coChangeLookup: lexCoChangeLookup,
+            traceLookup: lexTraceLookup,
+            profileWeights,
+          });
+          const boostedScore = (item.score * profileWeights.lex) + ((graphBoost + coChangeBoost + traceBoost) * LEX_MULTI_BOOST_SCALE);
+          return {
+            ...item,
+            score: boostedScore,
+            graphBoost: Number(graphBoost.toFixed(5)),
+            coChangeBoost: Number(coChangeBoost.toFixed(5)),
+            traceBoost: Number(traceBoost.toFixed(5)),
+          };
+        })
+        .sort((a, b) => b.score - a.score || a.rel.localeCompare(b.rel))
+    : baseRanked
+  ).slice(0, fastMode ? maxResults : Math.max(maxResults * 2, 16));
 
   if (!_skipStats) {
     if (ranked.length > 0) engine.stats.hits += 1;
@@ -679,6 +936,7 @@ export function searchWorkspace(
   return {
     ok: true,
     mode: cpuCfg.cpuTrigramIndex ? 'trigram_bm25f' : 'bm25f',
+    queryProfile,
     elapsedMs,
     totalMatches: scoreMap.size,
     results,
@@ -774,13 +1032,15 @@ export async function searchWorkspaceSemantic(
     return { ok: false, mode: 'evicted', results: [], formatted: 'Workspace cache was evicted during semantic search.' };
   }
 
+  const hasSemanticHits = Boolean(semRes.ok && Array.isArray(semRes.hits) && semRes.hits.length > 0);
   const lexRes = searchWorkspace(engine, ws.absRoot, query, {
     maxResults: Math.max(maxResults * 2, 12),
     contextLines: 0,
     _skipStats: true,
+    _skipBoosts: hasSemanticHits,
   });
 
-  if (!semRes.ok || !Array.isArray(semRes.hits) || semRes.hits.length === 0) {
+  if (!hasSemanticHits) {
     let fullLex;
     if (contextLines === 0) {
       const cappedResults = (lexRes.results || []).slice(0, maxResults);
@@ -807,6 +1067,16 @@ export async function searchWorkspaceSemantic(
   }
 
   const cpuCfg = loadCpuConfig();
+  const semAnchors = [
+    ...(lexRes.results || []).slice(0, 5).map((r) => r.file),
+    ...(semRes.hits || []).slice(0, 5).map((h) => h.relPath || h.file),
+  ];
+  const { queryProfile, graphBoostByFile, coChangeBoostByFile, traceBoostByFile } = collectWarmMultiChannelBoosts(
+    engine,
+    ws,
+    query,
+    semAnchors
+  );
   const { top, usedRerank, rerankElapsedMs } = fuseHybridCandidates(ws, {
     query,
     semList: semRes.hits,
@@ -820,6 +1090,10 @@ export async function searchWorkspaceSemantic(
     poolCap: Math.max(maxResults * 2, 12),
     lambda: 0.72,
     useRerank: Boolean(cpuCfg.cpuCrossRerank),
+    queryProfile,
+    graphBoostByFile,
+    coChangeBoostByFile,
+    traceBoostByFile,
   });
 
   const results = [];
@@ -916,9 +1190,20 @@ export function buildHybridGoldContextImpl(
     maxResults: Math.max(maxResults * 2, 10),
     contextLines: 0,
     _skipStats: true,
+    _skipBoosts: true,
   });
 
   const cpuCfg = loadCpuConfig();
+  const goldAnchors = [
+    ...(lexRes.results || []).slice(0, 5).map((r) => r.file),
+    ...semList.slice(0, 5).map((h) => h.relPath || h.file),
+  ];
+  const { queryProfile, graphBoostByFile, coChangeBoostByFile, traceBoostByFile } = collectWarmMultiChannelBoosts(
+    engine,
+    ws,
+    query,
+    goldAnchors
+  );
   const { top, usedRerank, rerankElapsedMs } = fuseHybridCandidates(ws, {
     query,
     semList,
@@ -931,6 +1216,10 @@ export function buildHybridGoldContextImpl(
     poolCap: Math.max(maxResults * 2, 10),
     lambda: 0.72,
     useRerank: Boolean(cpuCfg.cpuCrossRerank),
+    queryProfile,
+    graphBoostByFile,
+    coChangeBoostByFile,
+    traceBoostByFile,
   });
 
   const results = [];

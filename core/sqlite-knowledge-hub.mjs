@@ -7,7 +7,7 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import os from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -610,6 +610,134 @@ function normWsKey(wsPath = '') {
   }
 }
 
+const EPHEMERAL_TRACE_WS_RE = /^(?:amr-|ag-local-rag-|antigravity-test-)/i;
+const TRACE_MIN_ACTIVE_WEIGHT = 0.05;
+const TRACE_MAX_WEIGHT = 12.0;
+const TRACE_REF_NORM_WEIGHT = 3.0;
+const TRACE_URI_SCHEME_RE = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+
+function canonicalizeNativePath(absPath = '') {
+  if (!absPath) return '';
+  const realFn = typeof realpathSync.native === 'function' ? realpathSync.native : realpathSync;
+  try {
+    return realFn(absPath);
+  } catch {
+    const tail = [];
+    let cur = absPath;
+    for (let depth = 0; depth < 16; depth++) {
+      const parent = dirname(cur);
+      if (!parent || parent === cur) break;
+      tail.unshift(basename(cur));
+      cur = parent;
+      try {
+        const realParent = realFn(cur);
+        return join(realParent, ...tail);
+      } catch {}
+    }
+    return absPath;
+  }
+}
+
+function isUnsafeTraceWsInput(raw = '') {
+  if (!raw || UNSAFE_KEYS.has(raw) || /[\0\r\n]/.test(raw)) return true;
+  if (/^[\\/]{2}/.test(raw) || detectRemoteUncHost(raw)) return true;
+  if (/^[A-Za-z]:(?![\\/])/.test(raw)) return true;
+  if (TRACE_URI_SCHEME_RE.test(raw) && !/^[A-Za-z]:[\\/]/.test(raw)) return true;
+  return false;
+}
+
+function normTraceWsKey(wsPath = '') {
+  const raw = asStr(wsPath).trim();
+  if (isUnsafeTraceWsInput(raw)) return '';
+  try {
+    const canon = canonicalizeNativePath(resolve(raw));
+    return (process.platform === 'win32' ? canon.toLowerCase() : canon).replace(/\\/g, '/').replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+function matchesEphemeralNormPath(norm = '', tmpNorms = []) {
+  if (!norm) return false;
+  for (const sysTmp of tmpNorms) {
+    if (sysTmp && (norm === sysTmp || norm.startsWith(`${sysTmp}/`))) return true;
+  }
+  if (
+    norm.includes('/appdata/local/temp/') ||
+    norm.endsWith('/appdata/local/temp') ||
+    norm === '/tmp' ||
+    norm.startsWith('/tmp/') ||
+    norm.startsWith('/private/tmp/') ||
+    norm.includes('/var/folders/') ||
+    norm.includes('/.gemini/antigravity/brain/') ||
+    norm.endsWith('/.gemini/antigravity/brain')
+  ) {
+    return true;
+  }
+  return norm.split('/').some((seg) => EPHEMERAL_TRACE_WS_RE.test(seg));
+}
+
+function isEphemeralTraceWorkspace(wsPath = '') {
+  const raw = asStr(wsPath).trim();
+  if (!raw) return false;
+  const rawNorm = raw.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const rawTmp = asStr(os.tmpdir()).trim();
+  const tmpNorms = [];
+  if (rawTmp) {
+    tmpNorms.push(rawTmp.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase());
+    try {
+      const canonTmp = canonicalizeNativePath(resolve(rawTmp)).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+      if (canonTmp && !tmpNorms.includes(canonTmp)) tmpNorms.push(canonTmp);
+    } catch {}
+  }
+  if (matchesEphemeralNormPath(rawNorm, tmpNorms)) return true;
+  if (!isUnsafeTraceWsInput(raw)) {
+    try {
+      const canonNorm = canonicalizeNativePath(resolve(raw)).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+      if (matchesEphemeralNormPath(canonNorm, tmpNorms)) return true;
+    } catch {}
+  }
+  return false;
+}
+
+function normalizeTraceRelPath(rawRel = '') {
+  if (typeof rawRel !== 'string') return '';
+  const trimmed = rawRel.trim();
+  if (!trimmed || trimmed.length > 512 || /[\0\r\n]/.test(trimmed)) return '';
+  if (/^[\\/]{2}/.test(trimmed) || /^[A-Za-z]:/.test(trimmed) || TRACE_URI_SCHEME_RE.test(trimmed) || isAbsolute(trimmed)) return '';
+  if (detectRemoteUncHost(trimmed)) return '';
+  const posix = trimmed.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
+  if (!posix || posix.startsWith('/') || UNSAFE_KEYS.has(posix)) return '';
+  const parts = posix.split('/');
+  const cleanParts = [];
+  for (const seg of parts) {
+    if (!seg || seg === '.' || seg === '..' || UNSAFE_KEYS.has(seg)) return '';
+    cleanParts.push(seg);
+  }
+  const normalized = cleanParts.join('/');
+  return normalized && !UNSAFE_KEYS.has(normalized) ? normalized : '';
+}
+
+function traceRelCmpKey(rel = '') {
+  return process.platform === 'win32' ? String(rel).toLowerCase() : String(rel);
+}
+
+function isSameTraceRelPath(a = '', b = '') {
+  return traceRelCmpKey(a) === traceRelCmpKey(b);
+}
+
+function computeDecayedTraceWeight(rawWeight, lastTs, nowMs, halfLifeDays) {
+  const w = Number(rawWeight);
+  const ts = Number(lastTs);
+  const now = Number(nowMs);
+  const hl = Number(halfLifeDays);
+  if (!Number.isFinite(w) || w <= 0 || !Number.isFinite(ts) || !Number.isFinite(now)) return 0;
+  const effHalfLife = Number.isFinite(hl) && hl > 0 ? hl : 14;
+  const ageDays = Math.max(0, (now - ts) / 86_400_000);
+  const decayed = w * Math.pow(2, -ageDays / effHalfLife);
+  return Number.isFinite(decayed) && decayed > 0 ? decayed : 0;
+}
+
 function isTempOrTestSqlitePath(dbPath = '', isTestContext = Boolean(process.env.NODE_TEST_CONTEXT)) {
   if (isTestContext) return true;
   const raw = asStr(dbPath).trim();
@@ -712,6 +840,9 @@ export class SqliteKnowledgeHub {
     this.maxAstRowsPerWs = clampInt(safeOpts.maxAstRowsPerWs, 50, 50_000, 12_000);
     this.maxBucketsPerWs = clampInt(safeOpts.maxBucketsPerWs, 2, 100, 24);
     this.maxInstinctsPerWs = clampInt(safeOpts.maxInstinctsPerWs, 10, 500, 80);
+    this.maxTracesPerWs = clampInt(safeOpts.maxTracesPerWs, 10, 5000, 5000);
+    this.maxTracesGlobal = clampInt(safeOpts.maxTracesGlobal, 20, 15_000, 15_000);
+    this._traceWriteCount = 0;
     this.db = null;
     this._stmtCache = new Map();
     this._stmtCacheDb = null;
@@ -876,6 +1007,18 @@ export class SqliteKnowledgeHub {
           updated_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_episodes_ws ON session_episodes (ws_key, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS interaction_traces (
+          ws_key TEXT NOT NULL,
+          opened_rel TEXT NOT NULL,
+          edited_rel TEXT NOT NULL,
+          weight REAL NOT NULL DEFAULT 1.0,
+          success_count INTEGER NOT NULL DEFAULT 1,
+          last_ts INTEGER NOT NULL,
+          PRIMARY KEY (ws_key, opened_rel, edited_rel)
+        );
+        CREATE INDEX IF NOT EXISTS idx_traces_ws_edited ON interaction_traces (ws_key, edited_rel, last_ts DESC);
+        CREATE INDEX IF NOT EXISTS idx_traces_ws_opened ON interaction_traces (ws_key, opened_rel, last_ts DESC);
       `);
         // Migrate legacy repair_kv_snapshots (global bucket_key PK) -> composite PRIMARY KEY (ws_key, bucket_key)
         const repairCols = db.prepare('PRAGMA table_info(repair_kv_snapshots)').all();
@@ -936,7 +1079,7 @@ export class SqliteKnowledgeHub {
     this._syncDefaultPathIfNeeded();
     const raw = safeReadJsonSync(
       this.jsonFallbackPath,
-      () => ({ repairBuckets: {}, astMeta: {}, victoryRecipes: {}, federation: {}, projectInstincts: {}, ccrBlobs: {}, sessionEpisodes: {} }),
+      () => ({ repairBuckets: {}, astMeta: {}, victoryRecipes: {}, federation: {}, projectInstincts: {}, ccrBlobs: {}, sessionEpisodes: {}, interactionTraces: {} }),
       { selfHeal: true }
     );
     return {
@@ -947,6 +1090,7 @@ export class SqliteKnowledgeHub {
       projectInstincts: asObj(raw?.projectInstincts),
       ccrBlobs: asObj(raw?.ccrBlobs),
       sessionEpisodes: asObj(raw?.sessionEpisodes),
+      interactionTraces: asObj(raw?.interactionTraces),
     };
   }
 
@@ -965,6 +1109,7 @@ export class SqliteKnowledgeHub {
           projectInstincts: {},
           ccrBlobs: {},
           sessionEpisodes: {},
+          interactionTraces: {},
         }),
         (raw) => {
           const doc = {
@@ -975,6 +1120,7 @@ export class SqliteKnowledgeHub {
             projectInstincts: asObj(raw?.projectInstincts),
             ccrBlobs: asObj(raw?.ccrBlobs),
             sessionEpisodes: asObj(raw?.sessionEpisodes),
+            interactionTraces: asObj(raw?.interactionTraces),
           };
           const next = mutatorFn(doc);
           return next && typeof next === 'object' ? next : doc;
@@ -2835,6 +2981,396 @@ export class SqliteKnowledgeHub {
       lines.push(line);
     }
     return lines.length > 1 ? lines.join('\n') : '';
+  }
+
+  // --------------------------------------------------------------------------
+  // 7. Interaction Trace Feedback Graph (0 VRAM, exponential time decay)
+  // --------------------------------------------------------------------------
+
+  recordInteractionTrace({
+    workspaceRoot = '',
+    openedFiles = [],
+    editedFile = '',
+    weightDelta = 1.0,
+    nowMs = Date.now(),
+    halfLifeDays = 14,
+    allowEphemeral = false,
+  } = {}) {
+    try {
+      this._syncDefaultPathIfNeeded();
+      const wsKey = normTraceWsKey(workspaceRoot);
+      if (!wsKey) return { ok: false, error: 'invalid_workspace', recorded: 0 };
+
+      if (isEphemeralTraceWorkspace(workspaceRoot) && allowEphemeral !== true) {
+        return { ok: false, skipped: true, reason: 'ephemeral_workspace', recorded: 0 };
+      }
+
+      const editedRel = normalizeTraceRelPath(editedFile);
+      if (!editedRel) return { ok: false, error: 'invalid_edited_file', recorded: 0 };
+
+      const nowRaw = finiteNum(nowMs, Date.now());
+      const now = nowRaw > 0 ? Math.floor(nowRaw) : Date.now();
+      const hlRaw = finiteNum(halfLifeDays, 14);
+      const halfLife = hlRaw > 0 ? Math.min(365, Math.max(0.25, hlRaw)) : 14;
+      const defaultDelta = Math.max(0.05, Math.min(4.0, finiteNum(weightDelta, 1.0)));
+
+      const deduped = new Map();
+      const rawList = Array.isArray(openedFiles) ? openedFiles.slice(0, 48) : [];
+      for (const item of rawList) {
+        let rel = '';
+        let delta = defaultDelta;
+        if (typeof item === 'string') {
+          rel = normalizeTraceRelPath(item);
+        } else if (item && typeof item === 'object') {
+          rel = normalizeTraceRelPath(item.relPath ?? item.file ?? item.path ?? '');
+          delta = Math.max(0.05, Math.min(4.0, finiteNum(item.weightDelta, defaultDelta)));
+        }
+        if (!rel || isSameTraceRelPath(rel, editedRel)) continue;
+        const dedupKey = traceRelCmpKey(rel);
+        const prev = deduped.get(dedupKey);
+        if (!prev || delta > prev.delta) {
+          deduped.set(dedupKey, { rel, delta });
+        }
+      }
+      const validEntries = Array.from(deduped.values());
+      if (validEntries.length === 0) return { ok: true, recorded: 0, wsKey };
+
+      this._traceWriteCount += 1;
+      const maxDeadMs = Math.ceil(halfLife * Math.log2(TRACE_MAX_WEIGHT / TRACE_MIN_ACTIVE_WEIGHT) * 86_400_000) + 1000;
+      const isWin = process.platform === 'win32';
+
+      const db = this._ensureDb();
+      if (db) {
+        try {
+          const selectStmt = isWin
+            ? this._prepare(
+                db,
+                'SELECT rowid, weight, success_count, last_ts FROM interaction_traces WHERE ws_key = ? AND LOWER(opened_rel) = LOWER(?) AND LOWER(edited_rel) = LOWER(?) ORDER BY rowid ASC LIMIT 1'
+              )
+            : this._prepare(
+                db,
+                'SELECT rowid, weight, success_count, last_ts FROM interaction_traces WHERE ws_key = ? AND opened_rel = ? AND edited_rel = ?'
+              );
+          const updateRowStmt = this._prepare(
+            db,
+            'UPDATE interaction_traces SET weight = ?, success_count = ?, last_ts = ? WHERE rowid = ?'
+          );
+          const insertStmt = this._prepare(
+            db,
+            `INSERT INTO interaction_traces (ws_key, opened_rel, edited_rel, weight, success_count, last_ts)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(ws_key, opened_rel, edited_rel) DO UPDATE SET
+               weight = excluded.weight,
+               success_count = excluded.success_count,
+               last_ts = excluded.last_ts`
+          );
+          const delRowStmt = this._prepare(db, 'DELETE FROM interaction_traces WHERE rowid = ?');
+
+          db.exec('BEGIN IMMEDIATE;');
+          try {
+            for (const { rel: openedRel, delta } of validEntries) {
+              const existing = selectStmt.get(wsKey, openedRel, editedRel);
+              if (existing) {
+                const oldWeight = Math.max(0, finiteNum(existing.weight, 0));
+                const oldLastTs = finiteNum(existing.last_ts, now);
+                const decayedOld = computeDecayedTraceWeight(oldWeight, oldLastTs, now, halfLife);
+                const nextWeight = Math.min(TRACE_MAX_WEIGHT, decayedOld + delta);
+                const nextCount = Math.max(1, clampInt(existing.success_count, 0, 1_000_000, 1) + 1);
+                updateRowStmt.run(Number(nextWeight.toFixed(6)), nextCount, now, existing.rowid);
+              } else {
+                const nextWeight = Math.min(TRACE_MAX_WEIGHT, delta);
+                insertStmt.run(wsKey, openedRel, editedRel, Number(nextWeight.toFixed(6)), 1, now);
+              }
+            }
+
+            if (now > maxDeadMs) {
+              this._prepare(db, 'DELETE FROM interaction_traces WHERE ws_key = ? AND last_ts < ?').run(wsKey, now - maxDeadMs);
+            }
+
+            const wsCnt = Number(this._prepare(db, 'SELECT COUNT(*) AS cnt FROM interaction_traces WHERE ws_key = ?').get(wsKey)?.cnt || 0);
+            if (wsCnt > this.maxTracesPerWs || this._traceWriteCount % 10 === 0) {
+              const wsRows = this._prepare(db, 'SELECT rowid, weight, last_ts FROM interaction_traces WHERE ws_key = ?').all(wsKey);
+              const alive = [];
+              for (const row of wsRows) {
+                const eff = computeDecayedTraceWeight(row.weight, row.last_ts, now, halfLife);
+                if (eff < TRACE_MIN_ACTIVE_WEIGHT) {
+                  delRowStmt.run(row.rowid);
+                } else {
+                  alive.push({ rowid: row.rowid, eff, lastTs: Number(row.last_ts) || 0 });
+                }
+              }
+              if (alive.length > this.maxTracesPerWs) {
+                alive.sort((a, b) => a.eff - b.eff || a.lastTs - b.lastTs || a.rowid - b.rowid);
+                const overflow = alive.length - this.maxTracesPerWs;
+                for (let i = 0; i < overflow; i++) {
+                  delRowStmt.run(alive[i].rowid);
+                }
+              }
+            }
+
+            const globalCnt = Number(this._prepare(db, 'SELECT COUNT(*) AS cnt FROM interaction_traces').get()?.cnt || 0);
+            if (globalCnt > this.maxTracesGlobal) {
+              const allRows = this._prepare(db, 'SELECT rowid, weight, last_ts FROM interaction_traces').all();
+              const aliveAll = [];
+              for (const row of allRows) {
+                const eff = computeDecayedTraceWeight(row.weight, row.last_ts, now, halfLife);
+                if (eff < TRACE_MIN_ACTIVE_WEIGHT) {
+                  delRowStmt.run(row.rowid);
+                } else {
+                  aliveAll.push({ rowid: row.rowid, eff, lastTs: Number(row.last_ts) || 0 });
+                }
+              }
+              if (aliveAll.length > this.maxTracesGlobal) {
+                aliveAll.sort((a, b) => a.eff - b.eff || a.lastTs - b.lastTs || a.rowid - b.rowid);
+                const overflow = aliveAll.length - this.maxTracesGlobal;
+                for (let i = 0; i < overflow; i++) {
+                  delRowStmt.run(aliveAll[i].rowid);
+                }
+              }
+            }
+
+            db.exec('COMMIT;');
+          } catch (txErr) {
+            try { db.exec('ROLLBACK;'); } catch {}
+            throw txErr;
+          }
+          return { ok: true, recorded: validEntries.length, wsKey };
+        } catch (err) {
+          if (isTransientSqliteBusy(err)) {
+            return { ok: false, error: 'sqlite_busy', transient: true, recorded: 0 };
+          }
+          return { ok: false, error: err?.message || 'sqlite_trace_error', recorded: 0 };
+        }
+      }
+
+      if (this.backend !== 'json_fallback') {
+        return { ok: false, error: 'sqlite_busy', transient: true, recorded: 0 };
+      }
+
+      const persisted = this._updateFallbackDoc((doc) => {
+        const tracesByWs = asObj(doc.interactionTraces);
+        const list = Array.isArray(tracesByWs[wsKey]) ? [...tracesByWs[wsKey]] : [];
+        for (const { rel: openedRel, delta } of validEntries) {
+          const idx = list.findIndex((it) => it && isSameTraceRelPath(it.openedRel, openedRel) && isSameTraceRelPath(it.editedRel, editedRel));
+          if (idx !== -1) {
+            const prev = list[idx];
+            const decayedOld = computeDecayedTraceWeight(prev.weight, prev.lastTs, now, halfLife);
+            list[idx] = {
+              openedRel: prev.openedRel || openedRel,
+              editedRel: prev.editedRel || editedRel,
+              weight: Number(Math.min(TRACE_MAX_WEIGHT, decayedOld + delta).toFixed(6)),
+              successCount: Math.max(1, clampInt(prev.successCount, 0, 1_000_000, 1) + 1),
+              lastTs: now,
+            };
+          } else {
+            list.push({
+              openedRel,
+              editedRel,
+              weight: Number(Math.min(TRACE_MAX_WEIGHT, delta).toFixed(6)),
+              successCount: 1,
+              lastTs: now,
+            });
+          }
+        }
+        const aliveWs = list
+          .map((it) => ({ it, eff: computeDecayedTraceWeight(it?.weight, it?.lastTs, now, halfLife) }))
+          .filter((x) => x.eff >= TRACE_MIN_ACTIVE_WEIGHT);
+        aliveWs.sort((a, b) => b.eff - a.eff || (Number(b.it.lastTs) || 0) - (Number(a.it.lastTs) || 0));
+        tracesByWs[wsKey] = aliveWs.slice(0, this.maxTracesPerWs).map((x) => x.it);
+
+        let totalCount = 0;
+        for (const arr of Object.values(tracesByWs)) {
+          if (Array.isArray(arr)) totalCount += arr.length;
+        }
+        if (totalCount > this.maxTracesGlobal) {
+          const flat = [];
+          for (const [k, arr] of Object.entries(tracesByWs)) {
+            if (!Array.isArray(arr)) continue;
+            for (const it of arr) {
+              const eff = computeDecayedTraceWeight(it?.weight, it?.lastTs, now, halfLife);
+              if (eff >= TRACE_MIN_ACTIVE_WEIGHT) flat.push({ k, it, eff, lastTs: Number(it?.lastTs) || 0 });
+            }
+          }
+          flat.sort((a, b) => b.eff - a.eff || b.lastTs - a.lastTs);
+          const trimmed = flat.slice(0, this.maxTracesGlobal);
+          const rebuilt = {};
+          for (const row of trimmed) {
+            if (!rebuilt[row.k]) rebuilt[row.k] = [];
+            rebuilt[row.k].push(row.it);
+          }
+          doc.interactionTraces = rebuilt;
+        } else {
+          doc.interactionTraces = tracesByWs;
+        }
+        return doc;
+      });
+      if (!persisted) return { ok: false, error: 'fallback_trace_error', recorded: 0 };
+      return { ok: true, recorded: validEntries.length, wsKey };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'trace_record_error', recorded: 0 };
+    }
+  }
+
+  queryInteractionTraceBoosts({
+    workspaceRoot = '',
+    anchorFiles = [],
+    nowMs = Date.now(),
+    halfLifeDays = 14,
+    maxResults = 24,
+    excludeAnchors = true,
+  } = {}) {
+    const out = new Map();
+    try {
+      this._syncDefaultPathIfNeeded();
+      const wsKey = normTraceWsKey(workspaceRoot);
+      if (!wsKey) return out;
+
+      const nowRaw = finiteNum(nowMs, Date.now());
+      const now = nowRaw > 0 ? Math.floor(nowRaw) : Date.now();
+      const hlRaw = finiteNum(halfLifeDays, 14);
+      const halfLife = hlRaw > 0 ? Math.min(365, Math.max(0.25, hlRaw)) : 14;
+      const limit = clampInt(maxResults, 1, 200, 24);
+      const shouldExcludeAnchors = excludeAnchors !== false;
+      const isWin = process.platform === 'win32';
+
+      const anchorList = [];
+      const anchorSeen = new Set();
+      for (const rawAnchor of Array.isArray(anchorFiles) ? anchorFiles : []) {
+        const norm = normalizeTraceRelPath(rawAnchor);
+        if (!norm) continue;
+        const cmpKey = traceRelCmpKey(norm);
+        if (!anchorSeen.has(cmpKey)) {
+          anchorSeen.add(cmpKey);
+          anchorList.push(norm);
+          if (anchorList.length >= 24) break;
+        }
+      }
+
+      // Track scores by canonical key (case-insensitive on win32) while retaining display relPath
+      const scoreByKey = new Map();
+      const displayRelByKey = new Map();
+      const addAnchoredScore = (rel, score) => {
+        if (!rel || !Number.isFinite(score) || score <= 0) return;
+        const k = traceRelCmpKey(rel);
+        if (!displayRelByKey.has(k)) displayRelByKey.set(k, rel);
+        scoreByKey.set(k, (scoreByKey.get(k) || 0) + score);
+      };
+      const addEmptyAnchorScore = (rel, score) => {
+        // Use Math.max per edited file on empty anchors so many old decayed edges cannot sum to saturate 0.35
+        if (!rel || !Number.isFinite(score) || score <= 0) return;
+        const k = traceRelCmpKey(rel);
+        if (!displayRelByKey.has(k)) displayRelByKey.set(k, rel);
+        const prev = scoreByKey.get(k) || 0;
+        if (score > prev) scoreByKey.set(k, score);
+      };
+
+      const db = this._ensureDb();
+      if (db) {
+        if (anchorList.length === 0) {
+          const rows = this._prepare(
+            db,
+            'SELECT edited_rel, weight, last_ts FROM interaction_traces WHERE ws_key = ? ORDER BY last_ts DESC LIMIT 250'
+          ).all(wsKey);
+          for (const row of rows) {
+            const rel = normalizeTraceRelPath(row?.edited_rel);
+            if (!rel) continue;
+            const decayed = computeDecayedTraceWeight(row.weight, row.last_ts, now, halfLife);
+            if (decayed >= TRACE_MIN_ACTIVE_WEIGHT) addEmptyAnchorScore(rel, decayed);
+          }
+        } else {
+          const placeholders = anchorList.map(() => '?').join(', ');
+          const queryAnchors = isWin ? anchorList.map((a) => a.toLowerCase()) : anchorList;
+          const fwdSql = isWin
+            ? `SELECT opened_rel, edited_rel, weight, last_ts FROM interaction_traces
+               WHERE ws_key = ? AND LOWER(opened_rel) IN (${placeholders})
+               ORDER BY last_ts DESC LIMIT 250`
+            : `SELECT opened_rel, edited_rel, weight, last_ts FROM interaction_traces
+               WHERE ws_key = ? AND opened_rel IN (${placeholders})
+               ORDER BY last_ts DESC LIMIT 250`;
+          const fwdRows = db.prepare(fwdSql).all(wsKey, ...queryAnchors);
+          for (const row of fwdRows) {
+            const openedRel = normalizeTraceRelPath(row?.opened_rel);
+            const editedRel = normalizeTraceRelPath(row?.edited_rel);
+            if (!openedRel || !editedRel || isSameTraceRelPath(openedRel, editedRel)) continue;
+            if (shouldExcludeAnchors && anchorSeen.has(traceRelCmpKey(editedRel))) continue;
+            const decayed = computeDecayedTraceWeight(row.weight, row.last_ts, now, halfLife);
+            if (decayed >= TRACE_MIN_ACTIVE_WEIGHT) addAnchoredScore(editedRel, decayed);
+          }
+
+          const revSql = isWin
+            ? `SELECT opened_rel, edited_rel, weight, last_ts FROM interaction_traces
+               WHERE ws_key = ? AND LOWER(edited_rel) IN (${placeholders})
+               ORDER BY last_ts DESC LIMIT 250`
+            : `SELECT opened_rel, edited_rel, weight, last_ts FROM interaction_traces
+               WHERE ws_key = ? AND edited_rel IN (${placeholders})
+               ORDER BY last_ts DESC LIMIT 250`;
+          const revRows = db.prepare(revSql).all(wsKey, ...queryAnchors);
+          for (const row of revRows) {
+            const openedRel = normalizeTraceRelPath(row?.opened_rel);
+            const editedRel = normalizeTraceRelPath(row?.edited_rel);
+            if (!openedRel || !editedRel || isSameTraceRelPath(openedRel, editedRel)) continue;
+            if (shouldExcludeAnchors && anchorSeen.has(traceRelCmpKey(openedRel))) continue;
+            const decayed = computeDecayedTraceWeight(row.weight, row.last_ts, now, halfLife);
+            if (decayed >= TRACE_MIN_ACTIVE_WEIGHT) addAnchoredScore(openedRel, decayed * 0.75);
+          }
+        }
+      } else if (this.backend === 'json_fallback') {
+        const doc = this._readFallbackDoc();
+        const rows = Array.isArray(doc.interactionTraces?.[wsKey]) ? doc.interactionTraces[wsKey] : [];
+        if (anchorList.length === 0) {
+          for (const row of rows) {
+            const rel = normalizeTraceRelPath(row?.editedRel);
+            if (!rel) continue;
+            const decayed = computeDecayedTraceWeight(row.weight, row.lastTs, now, halfLife);
+            if (decayed >= TRACE_MIN_ACTIVE_WEIGHT) addEmptyAnchorScore(rel, decayed);
+          }
+        } else {
+          for (const row of rows) {
+            const openedRel = normalizeTraceRelPath(row?.openedRel);
+            const editedRel = normalizeTraceRelPath(row?.editedRel);
+            if (!openedRel || !editedRel || isSameTraceRelPath(openedRel, editedRel)) continue;
+            const decayed = computeDecayedTraceWeight(row.weight, row.lastTs, now, halfLife);
+            if (decayed < TRACE_MIN_ACTIVE_WEIGHT) continue;
+            const openedKey = traceRelCmpKey(openedRel);
+            const editedKey = traceRelCmpKey(editedRel);
+            if (anchorSeen.has(openedKey) && (!shouldExcludeAnchors || !anchorSeen.has(editedKey))) {
+              addAnchoredScore(editedRel, decayed);
+            }
+            if (anchorSeen.has(editedKey) && (!shouldExcludeAnchors || !anchorSeen.has(openedKey))) {
+              addAnchoredScore(openedRel, decayed * 0.75);
+            }
+          }
+        }
+      } else {
+        return out;
+      }
+
+      if (scoreByKey.size === 0) return out;
+      let maxRaw = 0;
+      for (const sc of scoreByKey.values()) {
+        if (sc > maxRaw) maxRaw = sc;
+      }
+      const denom = Math.max(maxRaw, TRACE_REF_NORM_WEIGHT);
+      const cap = anchorList.length === 0 ? 0.35 : 1.0;
+
+      const sorted = Array.from(scoreByKey.entries())
+        .map(([cmpKey, raw]) => {
+          const rel = displayRelByKey.get(cmpKey) || cmpKey;
+          const norm = Math.min(1, raw / denom);
+          const score = Math.min(cap, Number((norm * cap).toFixed(6)));
+          return [rel, score];
+        })
+        .filter(([, score]) => score > 0)
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .slice(0, limit);
+
+      for (const [rel, score] of sorted) {
+        out.set(rel, score);
+      }
+      return out;
+    } catch {
+      return out;
+    }
   }
 
   getStats(wsPath = '') {

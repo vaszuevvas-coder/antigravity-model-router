@@ -350,7 +350,7 @@ function getGitHeadMtimeMs(absRoot) {
  * Mines recent git commits with exponential commit-age decay to discover implicitly coupled files
  * (e.g. HTML templates <-> backend handlers, config schemas <-> docs) invisible to static AST imports.
  */
-export function mineGitCoChangeGraph(rootDir, { maxCommits = 200, halfLifeCommits = 60, maxFilesPerCommit = 25 } = {}) {
+export function mineGitCoChangeGraph(rootDir, { maxCommits = 200, halfLifeCommits = 60, maxFilesPerCommit = 25, cacheOnly = false } = {}) {
   const absRoot = path.resolve(rootDir || '.');
   const rawMaxCommits = Number(maxCommits);
   const clampedMaxCommits = Math.max(10, Math.min(500, Math.round(Number.isFinite(rawMaxCommits) && rawMaxCommits > 0 ? rawMaxCommits : 200)));
@@ -358,14 +358,38 @@ export function mineGitCoChangeGraph(rootDir, { maxCommits = 200, halfLifeCommit
   const clampedHalfLife = Math.max(10, Math.min(500, Number.isFinite(rawHalfLife) && rawHalfLife > 0 ? rawHalfLife : 60));
   const rawMaxFiles = Number(maxFilesPerCommit);
   const clampedMaxFiles = Math.max(2, Math.min(200, Math.round(Number.isFinite(rawMaxFiles) && rawMaxFiles > 0 ? rawMaxFiles : 25)));
-  const cacheKey = `${normRootKey(absRoot)}|c=${clampedMaxCommits}|h=${clampedHalfLife}|f=${clampedMaxFiles}`;
+  const rootKey = normRootKey(absRoot);
+  const cacheKey = `${rootKey}|c=${clampedMaxCommits}|h=${clampedHalfLife}|f=${clampedMaxFiles}`;
   const now = Date.now();
-  const headMtimeMs = getGitHeadMtimeMs(absRoot);
   const putCoChangeCache = (key, entry) => {
     if (COCHANGE_CACHE.size >= 16 && !COCHANGE_CACHE.has(key)) COCHANGE_CACHE.clear();
     COCHANGE_CACHE.set(key, entry);
   };
 
+  if (cacheOnly) {
+    // Check in-memory COCHANGE_CACHE BEFORE any synchronous .git statSync/readFileSync calls!
+    let candidate = COCHANGE_CACHE.get(cacheKey);
+    if (!candidate || now - candidate.ts >= COCHANGE_TTL_MS) {
+      candidate = null;
+      const prefix = `${rootKey}|`;
+      for (const [k, entry] of COCHANGE_CACHE.entries()) {
+        if (k.startsWith(prefix) && entry?.ok && now - entry.ts < COCHANGE_TTL_MS) {
+          candidate = entry;
+          break;
+        }
+      }
+    }
+    if (!candidate) {
+      return { ok: false, cacheMiss: true, ts: now, headMtimeMs: 0, totalCommits: 0, fileWeight: new Map(), rawCoCount: new Map(), pairs: new Map() };
+    }
+    const headMtimeMs = getGitHeadMtimeMs(absRoot);
+    if (candidate.headMtimeMs === headMtimeMs) {
+      return candidate;
+    }
+    return { ok: false, cacheMiss: true, ts: now, headMtimeMs, totalCommits: 0, fileWeight: new Map(), rawCoCount: new Map(), pairs: new Map() };
+  }
+
+  const headMtimeMs = getGitHeadMtimeMs(absRoot);
   const cached = COCHANGE_CACHE.get(cacheKey);
   if (cached && now - cached.ts < COCHANGE_TTL_MS && cached.headMtimeMs === headMtimeMs) {
     return cached;
@@ -457,7 +481,7 @@ export function mineGitCoChangeGraph(rootDir, { maxCommits = 200, halfLifeCommit
 export function queryCoChangePartners(
   rootDir,
   targetRelPath = '',
-  { topK = 4, excludeStaticImporters = new Set(), maxCommits = 200, minSupport = 2, minConfidence = 0.42 } = {}
+  { topK = 4, excludeStaticImporters = new Set(), maxCommits = 200, minSupport = 2, minConfidence = 0.42, cacheOnly = false } = {}
 ) {
   const absRoot = path.resolve(rootDir || '.');
   const normTarget = toPosixRel(targetRelPath, absRoot);
@@ -465,7 +489,7 @@ export function queryCoChangePartners(
     return { ok: false, partners: [], implicitPartners: [], formattedHint: '' };
   }
 
-  const graph = mineGitCoChangeGraph(absRoot, { maxCommits });
+  const graph = mineGitCoChangeGraph(absRoot, { maxCommits, cacheOnly });
   if (!graph.ok) {
     return { ok: false, partners: [], implicitPartners: [], formattedHint: '' };
   }

@@ -376,7 +376,16 @@ export function rerankCandidates(query = '', candidates = [], options = {}) {
     const isTestOrScratch = /(?:^|\/)(?:scratch|test|tests|__tests__|fixtures)\/|\.(?:test|spec)\./i.test(relLower);
     const testPenalty = (!queryWantsTests && isTestOrScratch) ? -0.04 : 0;
 
-    const rawTotal = baseSignal + proximitySignal + astScore + morphSignal + graphBonus + testPenalty;
+    // 6. Optional Interaction Trace Feedback boost (0 .. 0.08, strictly capped)
+    const rawTraceBoost = finiteNonNeg(c.traceBoost);
+    const traceNorm = rawTraceBoost > 0
+      ? (Number.isFinite(Number(c.traceNorm)) && Number(c.traceNorm) > 0
+          ? finiteUnit(c.traceNorm)
+          : finiteUnit(rawTraceBoost))
+      : 0;
+    const traceSignal = rawTraceBoost > 0 ? Math.min(0.08, traceNorm * 0.08) : 0;
+
+    const rawTotal = baseSignal + proximitySignal + astScore + morphSignal + graphBonus + testPenalty + traceSignal;
     const totalScore = Number.isFinite(rawTotal) ? Math.max(0, rawTotal) : 0;
 
     return {

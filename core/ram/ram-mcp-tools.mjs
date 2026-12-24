@@ -8,6 +8,7 @@ import path from 'node:path';
 import { checkFileSecurity } from '../security-guard.mjs';
 import { canonicalizeJson as defaultCanonicalizeJson } from '../toon-formatter.mjs';
 import { isEphemeralTestWorkspace as defaultIsEphemeralTestWorkspace } from '../session-handoff.mjs';
+import { isEphemeralWorkspace, recordSessionFileTouch } from '../trace-feedback.mjs';
 import { executeRamBatchQuery as defaultExecuteRamBatchQuery } from './ram-batch-query.mjs';
 import {
   getLocalGpuMod,
@@ -638,14 +639,31 @@ export async function executeMcpToolWithDeps(name, args = {}, opts = {}, deps = 
         query: args.query || '',
         maxChars: args.maxChars || 3200,
       });
-      if (res?.ok && res?.file && typeof activeEngine.scheduleTrajectoryPrefetch === 'function') {
-        try {
-          activeEngine.scheduleTrajectoryPrefetch(wsRoot, [res.file], {
-            source: 'ram_slice',
-            maxNeighbors: 6,
-            debounceMs: 50,
-          });
-        } catch {}
+      if (res?.ok && res?.file) {
+        if (
+          st.sqliteKnowledgeEnabled !== false &&
+          !isEphemeralScratch(wsRoot) &&
+          !isEphemeralTest(wsRoot) &&
+          !isEphemeralWorkspace(wsRoot)
+        ) {
+          try {
+            recordSessionFileTouch({
+              conversationId: args.conversationId || 'mcp_default',
+              workspaceRoot: wsRoot,
+              relPath: res.file,
+              kind: 'ram_slice',
+            });
+          } catch {}
+        }
+        if (typeof activeEngine.scheduleTrajectoryPrefetch === 'function') {
+          try {
+            activeEngine.scheduleTrajectoryPrefetch(wsRoot, [res.file], {
+              source: 'ram_slice',
+              maxNeighbors: 6,
+              debounceMs: 50,
+            });
+          } catch {}
+        }
       }
       return { text: res.formatted, isError: !res.ok };
     }

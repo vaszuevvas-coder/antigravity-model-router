@@ -11,6 +11,7 @@ import { basename, extname, join, resolve } from 'node:path';
 import { safeReadJsonSync, updateJsonAtomicSync } from '../safe-json.mjs';
 import { pruneObjectMapByTimestamp } from '../cache-dir.mjs';
 import { appendDebugLog } from '../debug-logger.mjs';
+import { isEphemeralWorkspace, recordSessionFileTouch } from '../trace-feedback.mjs';
 import {
   MAX_PRE_EDIT_SNAPSHOT_BYTES,
   MAX_TURN_ENTRIES,
@@ -31,6 +32,7 @@ import {
   getCacheDir,
   getPreEditSnapshotFile,
   hookDeps,
+  loadDepsByNames,
   recordReadBatchActivity,
   resolveTaskProgressWorkspace,
   resolveToolFilePath,
@@ -774,6 +776,43 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
       } catch (err) {
         console.error('[hook] readDedup check failed in PreToolUse:', err);
       }
+    }
+    if (state.sqliteKnowledgeEnabled !== false && wsPath && (absPath || filePath)) {
+      try {
+        const rawInputPath = String(filePath || absPath || '').trim();
+        const isUnsafeRaw =
+          !rawInputPath ||
+          /^[\\/]{2}/.test(rawInputPath) ||
+          /^[A-Za-z]:(?![\\/])/.test(rawInputPath) ||
+          (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(rawInputPath) && !/^[A-Za-z]:[\\/]/.test(rawInputPath));
+        const isEphemeralBaseWs = Boolean(
+          isEphemeralWorkspace(wsPath) || hookDeps.sessionHandoff?.isEphemeralTestWorkspace?.(wsPath)
+        );
+        if (!isUnsafeRaw && !isEphemeralBaseWs) {
+          const rawTarget = absPath || resolveToolFilePath(filePath, wsPath);
+          if (rawTarget) {
+            if (!hookDeps.shadowGuard) {
+              await loadDepsByNames(['shadowGuard']);
+            }
+            const effectiveReadWs = hookDeps.shadowGuard?.resolveEffectiveProjectRoot
+              ? hookDeps.shadowGuard.resolveEffectiveProjectRoot(rawTarget, wsPath)
+              : wsPath;
+            const isEphemeralReadWs = Boolean(
+              !effectiveReadWs ||
+              isEphemeralWorkspace(effectiveReadWs) ||
+              hookDeps.sessionHandoff?.isEphemeralTestWorkspace?.(effectiveReadWs)
+            );
+            if (!isEphemeralReadWs) {
+              recordSessionFileTouch({
+                conversationId: convoKey,
+                workspaceRoot: effectiveReadWs,
+                relPath: rawTarget,
+                kind: 'read',
+              });
+            }
+          }
+        }
+      } catch {}
     }
     if (capInfo.shouldCap) {
       const isEnRead = resolveUserLanguage(state) === 'en';

@@ -11,6 +11,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { basename, extname, join, resolve } from 'node:path';
 import { safeReadJsonSync, updateJsonAtomicSync } from '../safe-json.mjs';
 import { pruneObjectMapByTimestamp } from '../cache-dir.mjs';
+import { commitVerifiedEditTrace, isEphemeralWorkspace } from '../trace-feedback.mjs';
 import {
   MAX_TURN_ENTRIES,
   MODEL_SWITCH_PAUSE_REPLY_RE,
@@ -1173,6 +1174,33 @@ async function processFileWritePostHook(ctx) {
   }
 
   const verifyAllOk = isSyntaxValid && microTestsOk && brokenDependents.length === 0;
+
+  const isEphemeralEffectiveWs = Boolean(
+    isEphemeralPostWs ||
+    isEphemeralWorkspace(wsPath) ||
+    (effectiveFileWs && (
+      hookDeps.sessionHandoff?.isEphemeralTestWorkspace?.(effectiveFileWs) ||
+      isEphemeralWorkspace(effectiveFileWs)
+    ))
+  );
+  if (
+    !payload.error &&
+    isSyntaxValid === true &&
+    verifyAllOk &&
+    !lspCriticalAlert &&
+    !isEphemeralEffectiveWs &&
+    state.sqliteKnowledgeEnabled !== false &&
+    effectiveFileWs &&
+    targetPostPath
+  ) {
+    try {
+      commitVerifiedEditTrace({
+        conversationId: postConvoKey,
+        workspaceRoot: effectiveFileWs,
+        editedRelPath: targetPostPath,
+      });
+    } catch {}
+  }
 
   if (verifyAllOk && state.pitfallLedger !== false && hookDeps.pitfallLedger?.resolvePitfallsForFile) {
     try {
