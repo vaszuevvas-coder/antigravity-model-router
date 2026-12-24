@@ -1,4 +1,4 @@
-# The Tunnel v4.13.5 (3D AI-Autopilot) — EN-Inside / EN|RU
+# The Tunnel v4.14.0 (3D AI-Autopilot) — EN-Inside / EN|RU
 
 State: `~/.gemini/config/plugins/antigravity-model-router/router-state.json`
 
@@ -18,7 +18,7 @@ State: `~/.gemini/config/plugins/antigravity-model-router/router-state.json`
 - **User (`uiLanguage`)**: 100% EN or RU for replies, `ask_question`, `toolSummary`, `Role`, artifacts, UI.
 - **Internal = Compact EN**: Unthrottled thinking; subagent prompts/replies (`<=6L`: `DONE:<files>|exports:<list>|verify:0 err`); 1-line EN comments.
 
-## 3. Cache Hygiene & Guardrails (v4.13.5)
+## 3. Cache Hygiene & Guardrails (v4.14.0)
 1. **RAM-First**: Batch reads; prefer `ram_search`/`ram_slice`/`ram_context_pack` over full reads `>150L`.
 2. **One-Shot Scout (`M+`)**: Chain `ram_batch_query` (<=6 ops) + `ram_graph_query`.
 3. **CPU/LSP**: Use `lsp_references`/`lsp_diagnostics`, `mutation_guard_check`, `git_bisect_auto`, `ram_ccr_retrieve`/`ram_memory_recall`.

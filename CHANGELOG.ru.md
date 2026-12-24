@@ -4,7 +4,32 @@
 
 Все заметные изменения в **The Tunnel** (`antigravity-model-router`) документируются в этом файле в формате [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/) и [SemVer](https://semver.org/lang/ru/).
 
-> Хронология с `v3.8.0` по `v4.13.5` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`11` базовых встроенных навыков и `272` набора автотестов).
+> Хронология с `v3.8.0` по `v4.14.0` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`11` базовых встроенных навыков и `276` наборов автотестов).
+
+---
+
+## [4.14.0] — 2026-12-24
+
+### Добавлено и усилено (Trace Feedback RRF, OCC-лизы Роя, Node `--permission` Sandbox и MoE/KV 64K)
+- **Interaction Trace Feedback + графовый RRF (`7f2cc49`, `0 VRAM`)**:
+  - В [core/sqlite-knowledge-hub.mjs](core/sqlite-knowledge-hub.mjs) добавлена таблица `interaction_traces` + 2 индекса (`<=5000/ws`, `<=15000` всего, экспоненциальное затухание `14d`, авто-прунинг `<0.05`) с паритетом JSON-фолбэка и регистронезависимым сравнением на Windows.
+  - Добавлен [core/trace-feedback.mjs](core/trace-feedback.mjs) (ring-buffer `24` файла / `20 мин` с бакетизацией `(convo, wsHash)`, жёсткой защитой от эфемерных путей/URI/UNC и детерминированными профилями запросов: `exact_symbol`, `error_trace`, `conceptual_arch`, `balanced`).
+  - Подключён учёт чтений в [core/hooks/pre-tool.mjs](core/hooks/pre-tool.mjs) и [core/ram/ram-mcp-tools.mjs](core/ram/ram-mcp-tools.mjs) (`ram_slice`), а коммит трасс — в [core/hooks/post-tool.mjs](core/hooks/post-tool.mjs) строго при `!payload.error && isSyntaxValid && verifyAllOk && !lspCriticalAlert`.
+  - В [core/cpu-graph-contracts.mjs](core/cpu-graph-contracts.mjs) добавлен режим `{ cacheOnly: true }` (ноль холодных вызовов `git log` на горячем пути поиска), в [core/ram/ram-search.mjs](core/ram/ram-search.mjs) — ограниченные бусты RRF (`graph<=0.012`, `coChange<=0.009`, `trace<=0.014`, `excludeAnchors: false`), в [core/cpu-reranker.mjs](core/cpu-reranker.mjs) — `traceSignal<=0.08`.
+  - Добавлены тесты в [tests/trace-feedback-graph-rrf.test.mjs](tests/trace-feedback-graph-rrf.test.mjs).
+- **OCC-лизы файлов для Роя (`fc6e2f7`)**:
+  - Добавлен [core/swarm-file-lease.mjs](core/swarm-file-lease.mjs): канонизация `absPath` через `realpath` (полная изоляция `workspace:"share"` worktree), монотонный `fenceToken`, TTL `180 с` (`ownerPid = 0` без ловушки короткоживущего PID `hook-runner.mjs`), атомарная блокировка с `throwOnIoError: true` и защита от ABA-отката.
+  - Экспортирован `tryWinRealpathNative` из [core/cache-dir.mjs](core/cache-dir.mjs), в [core/read-dedup.mjs](core/read-dedup.mjs) добавлены `getLastReadSha1ForConvo` / `refreshOrClearReadSha1ForConvo` (хэш по сырому `Buffer` для паритета UTF-16LE/CP1251 и снятие дедлоков на `<600B`/`>5MB`/`readDedup:false`).
+  - Встроена двухфазная проверка (`checkOnly` + атомарный захват после гейтов) строго для `swarm_worker` в [core/hooks/pre-tool.mjs](core/hooks/pre-tool.mjs) (`standalone`/`coordinator` никогда не блокируются), продление в [core/hooks/post-tool.mjs](core/hooks/post-tool.mjs) и мгновенный релиз (включая `matchPrefix` без `workspaceRoot`) в [core/hooks/session-lifecycle.mjs](core/hooks/session-lifecycle.mjs).
+  - Добавлены тесты в [tests/swarm-file-lease.test.mjs](tests/swarm-file-lease.test.mjs).
+- **Нативный `--permission` Sandbox (Node 24/26) (`143f000`)**:
+  - Добавлен zero-dep лаунчер [core/sandbox-launcher.mjs](core/sandbox-launcher.mjs): матрица Node `22`/`24`/`25+`, канонизация предков через `realpath`, read-only по умолчанию (`0` флагов `--allow-fs-write`), отказ на `*`/UNC/drive-relative/`file://`/NUL/переносы строк, верифицированные `.git` worktree/submodule-корни без cross-repo побегов и фильтрация шума `[PERM0002]`/`[PERM0006]` с сохранением `ERR_ACCESS_DENIED`.
+  - Добавлен CLI-раннер [scripts/run-sandboxed-audit.mjs](scripts/run-sandboxed-audit.mjs), опциональные скрипты `audit:sandbox` / `audit:github:sandbox` в [package.json](package.json) (прежние `audit`/`audit:github` не тронуты) и документация в [skills/deep-stress-auditor/SKILL.md](skills/deep-stress-auditor/SKILL.md) и [skills/github-publish-guard/SKILL.md](skills/github-publish-guard/SKILL.md).
+  - Добавлены тесты в [tests/sandbox-launcher.test.mjs](tests/sandbox-launcher.test.mjs) (включая живой отказ `ERR_ACCESS_DENIED` и прогон `stress --fuzz` на 22 файлах под `--permission`).
+- **Доводка MoE Split-Offload и KV-квантования (`q8_0`/`q4_0`) (`049613e`)**:
+  - Разрешён условный потолок `gpuContextTokens <= 65536` строго при `>=12288 МБ` VRAM и эффективном `q4_0` (клампинг до `<=32768` на `q8_0` или `<12 ГБ`, включая частичные патчи) и строгая boolean-валидация `gpuMoeOptIn` в [sidecars/panel/lib/panel-state-skills.mjs](sidecars/panel/lib/panel-state-skills.mjs), [core/gpu/gpu-shared-state.mjs](core/gpu/gpu-shared-state.mjs) и [core/gpu/gpu-vram-runtime.mjs](core/gpu/gpu-vram-runtime.mjs).
+  - Добавлен `resolveMoeAwareTimeoutMs` (`1.8x`, потолок `<=90000 мс` строго для `gpuMoeOptIn: true` + opt-in MoE; реэкспорт в [core/local-gpu-engine.mjs](core/local-gpu-engine.mjs)), мягкие предупреждения `kvPressureRisk`/`kvPressureWarningRu`/`kvPressureWarningEn` в `diagnoseExternalOllamaDrift` (с жизненным циклом `managedOllamaOrigin`/`managedOllamaKvCacheType`), пропорциональный бюджет `q4_0` и сохранность `strictTimeout` в [core/gpu/gpu-distill.mjs](core/gpu/gpu-distill.mjs), лимит `90 с` в [core/gpu/gpu-critic-chat.mjs](core/gpu/gpu-critic-chat.mjs) и P0-прерываемые MoE-таймауты в [core/background-sentinel.mjs](core/background-sentinel.mjs).
+  - Добавлены RU/EN бейджи TTFT (`#gpuMoeTtftBadge`) и `q4_0` (`#gpuKvQ4Badge`), живой клампинг UI, пересобран [sidecars/panel/ui.html](sidecars/panel/ui.html) и добавлены тесты [tests/moe-kv-tuning.test.mjs](tests/moe-kv-tuning.test.mjs) (всего `276` наборов тестов).
 
 ---
 

@@ -4,7 +4,32 @@
 
 All notable changes to **The Tunnel** (`antigravity-model-router`) are documented in this file in accordance with [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [SemVer](https://semver.org/).
 
-> The timeline from `v3.8.0` to `v4.13.5` was reconstructed from development logs and verified against the codebase (`11` built-in core skills and `272` automated test suites).
+> The timeline from `v3.8.0` to `v4.14.0` was reconstructed from development logs and verified against the codebase (`11` built-in core skills and `276` automated test suites).
+
+---
+
+## [4.14.0] — 2026-12-24
+
+### Added & Hardened (Trace Feedback RRF, Swarm OCC Leases, Node `--permission` Sandbox & MoE/KV 64K)
+- **Interaction Trace Feedback + Query-Adaptive Graph RRF (`7f2cc49`, `0 VRAM`)**:
+  - Added SQLite `interaction_traces` table + indexes (`<=5000/ws`, `<=15000` global, `14d` exponential decay, auto-prune `<0.05`) with JSON-fallback parity and Windows case-insensitive matching in [core/sqlite-knowledge-hub.mjs](core/sqlite-knowledge-hub.mjs).
+  - Added [core/trace-feedback.mjs](core/trace-feedback.mjs) (`24`-file / `20m` ring buffer with per-`(convo, wsHash)` bucketing, strict ephemeral/URI/UNC guards, and deterministic query profile classification: `exact_symbol`, `error_trace`, `conceptual_arch`, `balanced`).
+  - Wired read tracking into [core/hooks/pre-tool.mjs](core/hooks/pre-tool.mjs) and [core/ram/ram-mcp-tools.mjs](core/ram/ram-mcp-tools.mjs) (`ram_slice`), and verified-edit trace commits into [core/hooks/post-tool.mjs](core/hooks/post-tool.mjs) gated on `!payload.error && isSyntaxValid && verifyAllOk && !lspCriticalAlert`.
+  - Added `{ cacheOnly: true }` to `mineGitCoChangeGraph`/`queryCoChangePartners` in [core/cpu-graph-contracts.mjs](core/cpu-graph-contracts.mjs) (zero cold `git log` syscalls on hot search), capped Query-Adaptive RRF boosts (`graph<=0.012`, `coChange<=0.009`, `trace<=0.014`, `excludeAnchors: false`) in [core/ram/ram-search.mjs](core/ram/ram-search.mjs), and bounded `traceSignal<=0.08` in [core/cpu-reranker.mjs](core/cpu-reranker.mjs).
+  - Added [tests/trace-feedback-graph-rrf.test.mjs](tests/trace-feedback-graph-rrf.test.mjs).
+- **Swarm OCC File Leases (`fc6e2f7`)**:
+  - Added [core/swarm-file-lease.mjs](core/swarm-file-lease.mjs) with realpath-canonicalized `absPath` keying (isolating `workspace:"share"` worktrees), monotonic `fenceToken`, `180s` TTL (`ownerPid = 0` avoiding the 50ms hook-runner PID trap), `throwOnIoError: true` atomic locking, and ABA rollback detection.
+  - Exported `tryWinRealpathNative` from [core/cache-dir.mjs](core/cache-dir.mjs) and added `getLastReadSha1ForConvo` / `refreshOrClearReadSha1ForConvo` (raw-`Buffer` SHA-1 hashing for UTF-16LE/CP1251 parity and `<600B`/`>5MB`/`readDedup:false` recovery) in [core/read-dedup.mjs](core/read-dedup.mjs).
+  - Wired two-phase `checkOnly` + post-guard atomic acquire strictly for `swarm_worker` in [core/hooks/pre-tool.mjs](core/hooks/pre-tool.mjs) (never blocking `standalone`/`coordinator`), commit in [core/hooks/post-tool.mjs](core/hooks/post-tool.mjs), and immediate release (including `matchPrefix` cleanup for workspace-less `Stop`) in [core/hooks/session-lifecycle.mjs](core/hooks/session-lifecycle.mjs).
+  - Added [tests/swarm-file-lease.test.mjs](tests/swarm-file-lease.test.mjs).
+- **Native Node `--permission` Sandbox Launcher (`143f000`)**:
+  - Added zero-dep [core/sandbox-launcher.mjs](core/sandbox-launcher.mjs) (Node `22`/`24`/`25+` capability matrix, ancestor-walk realpath canonicalization, strict read-only default with zero `--allow-fs-write` flags, wildcard/UNC/drive-relative/`file://`/NUL/newline rejection, verified worktree/submodule `.git` read roots blocking cross-repo escapes, and `[PERM0002]`/`[PERM0006]` stderr noise filtering preserving `ERR_ACCESS_DENIED`).
+  - Added [scripts/run-sandboxed-audit.mjs](scripts/run-sandboxed-audit.mjs) and optional `audit:sandbox` / `audit:github:sandbox` scripts in [package.json](package.json) (keeping existing `audit`/`audit:github` untouched), plus docs in [skills/deep-stress-auditor/SKILL.md](skills/deep-stress-auditor/SKILL.md) and [skills/github-publish-guard/SKILL.md](skills/github-publish-guard/SKILL.md).
+  - Added [tests/sandbox-launcher.test.mjs](tests/sandbox-launcher.test.mjs) (including live `ERR_ACCESS_DENIED` write denial and 22-file `stress --fuzz` under `--permission`).
+- **MoE Split-Offload & KV Quantization (`q8_0`/`q4_0`) Tuning (`049613e`)**:
+  - Enabled conditional `gpuContextTokens <= 65536` strictly at `>=12288 MB` VRAM + effective `q4_0` (clamped to `<=32768` on `q8_0` or `<12 GB`, including partial patches) and strict boolean `gpuMoeOptIn` validation across [sidecars/panel/lib/panel-state-skills.mjs](sidecars/panel/lib/panel-state-skills.mjs), [core/gpu/gpu-shared-state.mjs](core/gpu/gpu-shared-state.mjs), and [core/gpu/gpu-vram-runtime.mjs](core/gpu/gpu-vram-runtime.mjs).
+  - Added `resolveMoeAwareTimeoutMs` (`1.8x`, capped `<=90000 ms` strictly for `gpuMoeOptIn: true` + opt-in MoE; re-exported in [core/local-gpu-engine.mjs](core/local-gpu-engine.mjs)), soft `kvPressureRisk`/`kvPressureWarningRu`/`kvPressureWarningEn` diagnostics in `diagnoseExternalOllamaDrift` (tracking `managedOllamaOrigin`/`managedOllamaKvCacheType` only after readiness and clearing on disconnect/exit), proportional `q4_0` char budget & `strictTimeout`-safe handling in [core/gpu/gpu-distill.mjs](core/gpu/gpu-distill.mjs), `90s` ceiling in [core/gpu/gpu-critic-chat.mjs](core/gpu/gpu-critic-chat.mjs), and P0-preemptible MoE timeouts in [core/background-sentinel.mjs](core/background-sentinel.mjs).
+  - Added RU/EN TTFT (`#gpuMoeTtftBadge`) and `q4_0` (`#gpuKvQ4Badge`) UI badges, live clamping, and rebuilt [sidecars/panel/ui.html](sidecars/panel/ui.html), plus [tests/moe-kv-tuning.test.mjs](tests/moe-kv-tuning.test.mjs) (`276` total test suites).
 
 ---
 
