@@ -248,9 +248,9 @@ export async function collectTelemetryPillsSnapshot(opts = {}) {
     : (typeof safeOpts.engine?.getStats === 'function' ? safeOpts.engine.getStats() : {});
   const workspacesArr = Array.isArray(rawRam?.workspaces) ? rawRam.workspaces : [];
   const filesCount = workspacesArr.reduce((acc, w) => acc + Math.max(0, Math.round(toFiniteNum(w?.filesCount ?? w?.files, 0))), 0);
-  const ramUsedMb = Number(Math.max(0, toFiniteNum(rawRam?.usedMb, 0)).toFixed(1));
+  const ramUsedMb = Number(Math.max(0, toFiniteNum(rawRam?.cacheUsedMb ?? rawRam?.usedMb, 0)).toFixed(1));
   const ramBudgetMb = Math.max(512, Math.round(toFiniteNum(rawRam?.budgetMb, 4096)));
-  const rawHitRate = toFiniteNum(rawRam?.hitRatePct ?? rawRam?.hitRate, 0);
+  const rawHitRate = toFiniteNum(rawRam?.hitRatePercent ?? rawRam?.hitRatePct ?? rawRam?.hitRate, 0);
   const hitRatePct = rawHitRate > 0 && rawHitRate <= 1
     ? Math.round(rawHitRate * 100)
     : clampNum(Math.round(rawHitRate), 0, 100, 0);

@@ -20,7 +20,7 @@
           "eager": false
         },
         "ram_stats": {
-          "eager": false
+          "eager": true
         },
         "ram_app_telemetry_refresh": {
           "eager": false

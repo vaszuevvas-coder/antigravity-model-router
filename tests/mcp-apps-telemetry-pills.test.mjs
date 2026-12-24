@@ -118,6 +118,7 @@ test('MCP_TOOLS binds ui:// to ram_stats and hides ram_app_telemetry_refresh as 
   assert.ok(appRefreshDef.annotations && typeof appRefreshDef.annotations.title === 'string');
 
   const mcpCfg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'mcp_config.json'), 'utf8'));
+  assert.equal(mcpCfg.mcpServers['ram-memory'].tools.ram_stats?.eager, true);
   assert.equal(mcpCfg.mcpServers['ram-memory'].tools.ram_app_telemetry_refresh?.eager, false);
 });
 
@@ -164,6 +165,8 @@ test('ram_stats preserves JSON text compatibility and emits compact Context/RAM/
   assert.equal(sc.context.kvRemainingSec, 215);
   assert.equal(sc.ram.workspacesCount, 1);
   assert.equal(sc.ram.filesCount, 1);
+  assert.ok(sc.ram.usedMb >= 0 && sc.ram.usedMb === parsedText.cacheUsedMb, 'ram.usedMb must match engine cacheUsedMb');
+  assert.equal(sc.ram.hitRatePct, parsedText.hitRatePercent, 'ram.hitRatePct must match engine hitRatePercent');
   assert.equal(sc.gpu.available, true);
   assert.equal(sc.gpu.usedMb, 10240);
   assert.equal(sc.gpu.totalMb, 16384);
@@ -204,6 +207,8 @@ test('telemetry-pills.html satisfies CSP and XSS invariants and capStructuredCon
   const html = res.contents[0].text;
   assert.equal(/https?:\/\//i.test(html), false, 'MCP App HTML must not reference external http(s) assets under default-src none');
   assert.equal(/\.innerHTML\s*=|insertAdjacentHTML\s*\(/i.test(html), false, 'MCP App HTML must not use innerHTML');
+  assert.match(html, /color-scheme:\s*dark/, 'MCP App HTML must declare dark color-scheme');
+  assert.match(html, /var\(--color-background-primary/, 'MCP App HTML must bind --color-background-primary to avoid white iframe backing');
 
   const big = { kind: 'tunnel_telemetry_pills', pad: 'x'.repeat(20_000) };
   const capped = capStructuredContent(big, 2048);
