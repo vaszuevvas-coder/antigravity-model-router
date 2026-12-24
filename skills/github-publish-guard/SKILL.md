@@ -21,6 +21,9 @@ node "<skill_dir>/scripts/audit-github-publish.mjs" --root "<repo_dir>" --remote
 
 # Escalate warnings to blocking errors (recommended before public tags/releases)
 node "<skill_dir>/scripts/audit-github-publish.mjs" --root "<repo_dir>" --remote --strict --json
+
+# Run inside read-only Node --permission sandbox (blocks all disk writes; --no-sandbox to opt out)
+node "<pluginRoot>/scripts/run-sandboxed-audit.mjs" github --root "<repo_dir>" --json
 ```
 
 ## 2. Three Mandatory Audit Gates

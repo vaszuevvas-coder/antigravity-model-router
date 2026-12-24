@@ -13,6 +13,7 @@ node <pluginRoot>/skills/deep-stress-auditor/scripts/run-stress-audit.mjs [targe
 node <pluginRoot>/skills/deep-stress-auditor/scripts/run-stress-audit.mjs [targetDir] --deslop     # + Ousterhout structural lint (module-cycle, tangle, shallow-module, layout)
 node <pluginRoot>/skills/deep-stress-auditor/scripts/run-stress-audit.mjs [targetDir] --fuzz       # + Sandboxed property fuzzing & ddmin
 node <pluginRoot>/skills/deep-stress-auditor/scripts/run-stress-audit.mjs [targetDir] --deep --json # + Contour B native checkers + deslop + fuzz
+node <pluginRoot>/scripts/run-sandboxed-audit.mjs stress [targetDir] --fuzz --json                 # Read-only Node --permission sandbox (--no-sandbox to opt out)
 node <pluginRoot>/skills/deep-stress-auditor/scripts/run-webapp-dogfood.mjs <url-or-html> [--json] # + Agent-Browser / @eN DOM QA
 # Optional flags: --deslop | --allow <path> | --update-allow | --native | --json | --fail-on=critical|high|medium|none
 ```
