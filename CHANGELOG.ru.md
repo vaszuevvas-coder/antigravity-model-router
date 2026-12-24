@@ -4,7 +4,17 @@
 
 Все заметные изменения в **The Tunnel** (`antigravity-model-router`) документируются в этом файле в формате [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/) и [SemVer](https://semver.org/lang/ru/).
 
-> Хронология с `v3.8.0` по `v4.14.0` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`11` базовых встроенных навыков и `276` наборов автотестов).
+> Хронология с `v3.8.0` по `v4.14.1` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`11` базовых встроенных навыков и `276` наборов автотестов).
+
+---
+
+## [4.14.1] — 2026-12-24
+
+### Улучшено (UI панели управления — система кнопок «Тонкий контур»)
+- **Единая система кнопок «Тонкий контур» (`244d7b1`)**:
+  - Убраны тяжёлые серые перекрытия одиночных `.win-btn` (`--c-surface-dim` и жёсткая белая рамка `0.18`): кнопки переведены на полупрозрачную поверхность с рамкой в тон активной палитры (`--border-strong`), тонким верхним 1px-бликом, скруглением `6px` и акцентной подсветкой на `hover` для тёмной, светлой и всех кастомных палитр (Аметист, Swiss Teal, Кобальт, Изумруд, Янтарь, OLED и др.) в [sidecars/panel/ui-src/css/04-themes-palette.css](sidecars/panel/ui-src/css/04-themes-palette.css), [sidecars/panel/ui-src/css/01-cards-controls.css](sidecars/panel/ui-src/css/01-cards-controls.css), [sidecars/panel/ui-src/css/03-project-graph.css](sidecars/panel/ui-src/css/03-project-graph.css) и [sidecars/panel/ui-src/styles.css](sidecars/panel/ui-src/styles.css).
+  - Внедрена 4-уровневая семантическая иерархия в [sidecars/panel/ui-src/head-body.html](sidecars/panel/ui-src/head-body.html), [sidecars/panel/ui-src/js/04b-guard-dock.js](sidecars/panel/ui-src/js/04b-guard-dock.js) и [sidecars/panel/ui-src/js/02c-telemetry-memory-cpu.js](sidecars/panel/ui-src/js/02c-telemetry-memory-cpu.js): акцентные **Primary** (`.win-btn-primary` для `Калибровка`, `Поиск моделей`, `Проверить сейчас`, `Все в Авто`, `Сканировать`), спокойные **Secondary**, невесомые **Ghost / Icon / Row** (`.win-btn-ghost`, `.win-btn-icon`, `.win-btn-row` для крестиков `✕`, строчных кнопок `Карта`/`Fix` и утилит тулбара), а также деликатные **Caution / Danger**.
+  - Выровнена высота пары `Поиск моделей` / `↻ Каталог` (`26px`), устранено перекрытие `.gd-mini-btn.is-primary-info` / `.is-primary-err` в карманах Guard Dock и пересобран [sidecars/panel/ui.html](sidecars/panel/ui.html).
 
 ---
 

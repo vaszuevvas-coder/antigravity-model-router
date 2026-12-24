@@ -4,7 +4,17 @@
 
 All notable changes to **The Tunnel** (`antigravity-model-router`) are documented in this file in accordance with [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [SemVer](https://semver.org/).
 
-> The timeline from `v3.8.0` to `v4.14.0` was reconstructed from development logs and verified against the codebase (`11` built-in core skills and `276` automated test suites).
+> The timeline from `v3.8.0` to `v4.14.1` was reconstructed from development logs and verified against the codebase (`11` built-in core skills and `276` automated test suites).
+
+---
+
+## [4.14.1] — 2026-12-24
+
+### Improved (Control Panel UI — Tactile Hairline Button System)
+- **Unified Tactile Hairline button architecture (`244d7b1`)**:
+  - Replaced legacy flat gray standalone `.win-btn` overrides (`--c-surface-dim` + hardcoded white `0.18` border) with a translucent theme-tinted hairline surface (`--border-strong` + `inset 0 1px 0` specular highlight + accent-tinted hover) synchronized across Dark, Light, and all custom color palettes (Amethyst, Teal, Cobalt, Emerald, Amber, OLED, Nordic Blue, Sage, Warm Paper, Lavender) in [sidecars/panel/ui-src/css/04-themes-palette.css](sidecars/panel/ui-src/css/04-themes-palette.css), [sidecars/panel/ui-src/css/01-cards-controls.css](sidecars/panel/ui-src/css/01-cards-controls.css), [sidecars/panel/ui-src/css/03-project-graph.css](sidecars/panel/ui-src/css/03-project-graph.css), and [sidecars/panel/ui-src/styles.css](sidecars/panel/ui-src/styles.css).
+  - Introduced clear 4-tier button hierarchy across [sidecars/panel/ui-src/head-body.html](sidecars/panel/ui-src/head-body.html), [sidecars/panel/ui-src/js/04b-guard-dock.js](sidecars/panel/ui-src/js/04b-guard-dock.js), and [sidecars/panel/ui-src/js/02c-telemetry-memory-cpu.js](sidecars/panel/ui-src/js/02c-telemetry-memory-cpu.js): accent **Primary** (`.win-btn-primary` for lead actions like Calibrate, Scan, Search Models, Check Now, All to Auto), calm **Secondary**, low-noise **Ghost / Icon / Inline Row** (`.win-btn-ghost`, `.win-btn-icon`, `.win-btn-row` for `✕` dismiss icons, inline `Map`/`Fix` row actions, and utility toolbar checks), and hairline **Caution / Danger**.
+  - Fixed height mismatch between `Search Models` and `↻ Catalog` (`26px` unified height) and stopped base button overrides from clobbering `.gd-mini-btn.is-primary-info` / `.is-primary-err` in Guard Dock drawers; rebuilt [sidecars/panel/ui.html](sidecars/panel/ui.html).
 
 ---
 
