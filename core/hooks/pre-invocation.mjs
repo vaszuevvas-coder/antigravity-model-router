@@ -32,6 +32,7 @@ import {
 } from './hook-context.mjs';
 import {
   buildCacheAlignedInjection,
+  buildContextFillFooterHint,
   buildLocalScoutDirective,
   buildStaticSessionStartHeader,
   buildZeroTokenUserBadgeStep,
@@ -1239,6 +1240,40 @@ async function assemblePreInvocationContext(triage, hints, gates) {
         compactionNotice = compactionNotice
           ? `${compRes.postCompactionLedgerNotice}\n\n${compactionNotice}`
           : compRes.postCompactionLedgerNotice;
+      }
+
+      // 6b. Lightweight text-only context footer hint when fill >= 50% (0 extra tool calls)
+      const compFillPct = Number(compRes?.fillPercent) || 0;
+      if (compFillPct >= 50 && swarmCtx?.role !== 'swarm_worker') {
+        let kvStatus = '';
+        let kvRemainingSec = 0;
+        if (baseState.quotaPacerEnabled !== false) {
+          try {
+            await loadDepsByNames(['quotaPacer']);
+            if (typeof hookDeps.quotaPacerMod?.computeCacheWarmthStatus === 'function') {
+              const warmth = hookDeps.quotaPacerMod.computeCacheWarmthStatus({
+                cacheDir: getCacheDir(),
+                convoId: resolvePrefixStabilityConvoId(payload, swarmCtx),
+              });
+              if (warmth && typeof warmth === 'object') {
+                kvStatus = warmth.status || '';
+                kvRemainingSec = Number(warmth.remainingSeconds) || 0;
+              }
+            }
+          } catch {}
+        }
+        const ctxFooterHint = buildContextFillFooterHint({
+          fillPercent: compFillPct,
+          tokensInEpoch: compRes.tokensInEpoch ?? compRes.lastPromptTokens ?? 0,
+          thresholdTokens: compRes.thresholdTokens || effectiveCompactionThreshold,
+          kvStatus,
+          kvRemainingSec,
+          lang: resolveUserLanguage(baseState),
+          minPercent: 50,
+        });
+        if (ctxFooterHint) {
+          thinkingBudgetHint = thinkingBudgetHint ? `${thinkingBudgetHint}\n${ctxFooterHint}` : ctxFooterHint;
+        }
       }
     } catch (err) {
       console.error('[hook] checkHistoryCompaction failed in PreInvocation:', err);

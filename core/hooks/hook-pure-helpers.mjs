@@ -471,6 +471,39 @@ export function splitPassportFromHandoff(handoffText = '') {
   return { passportBlock, dynamicHandoffBlock };
 }
 
+export function buildContextFillFooterHint({
+  fillPercent = 0,
+  tokensInEpoch = 0,
+  thresholdTokens = 0,
+  kvStatus = '',
+  kvRemainingSec = 0,
+  lang = 'ru',
+  minPercent = 50,
+} = {}) {
+  const pct = Math.max(0, Math.min(100, Math.round(Number(fillPercent) || 0)));
+  if (pct < minPercent) return '';
+  const fmtK = (n) => {
+    const v = Math.max(0, Number(n) || 0);
+    return v >= 1000 ? `${Math.round(v / 1000)}K` : `${Math.round(v)}`;
+  };
+  const totalSlots = 10;
+  const filledSlots = Math.max(0, Math.min(totalSlots, Math.round((pct / 100) * totalSlots)));
+  const bar = '▰'.repeat(filledSlots) + '▱'.repeat(totalSlots - filledSlots);
+  const isRu = lang !== 'en';
+  const ratio = thresholdTokens > 0 ? `${fmtK(tokensInEpoch)}/${fmtK(thresholdTokens)} (${pct}%)` : `${pct}%`;
+  const kvLabels = isRu
+    ? { warm: 'KV тёплый', cooling: 'KV остывает', cold: 'KV холодный' }
+    : { warm: 'KV warm', cooling: 'KV cooling', cold: 'KV cold' };
+  const safeRem = Math.max(0, Math.round(Number(kvRemainingSec) || 0));
+  const kvText = kvLabels[kvStatus]
+    ? ` · ${kvLabels[kvStatus]}${safeRem > 0 && kvStatus !== 'cold' ? ` (${safeRem}${isRu ? 'с' : 's'})` : ''}`
+    : '';
+  const line = isRu
+    ? `> Контекст: ${ratio} · ${bar}${kvText}`
+    : `> Context: ${ratio} · ${bar}${kvText}`;
+  return `[Context Footer >=${minPercent}%] End your final reply with this exact single line (no extra tool calls):\n${line}`;
+}
+
 export function buildCacheAlignedInjection(opts = {}) {
   const {
     isSessionStart = false,

@@ -10,10 +10,6 @@ import { canonicalizeJson as defaultCanonicalizeJson } from '../toon-formatter.m
 import { isEphemeralTestWorkspace as defaultIsEphemeralTestWorkspace } from '../session-handoff.mjs';
 import { executeRamBatchQuery as defaultExecuteRamBatchQuery } from './ram-batch-query.mjs';
 import {
-  TELEMETRY_PILLS_RESOURCE_URI,
-  collectTelemetryPillsSnapshot,
-} from './ram-mcp-apps.mjs';
-import {
   getLocalGpuMod,
   getLspBridgeMod,
   getMutationGuardMod,
@@ -122,43 +118,10 @@ export const MCP_TOOLS = [
       idempotentHint: true,
       openWorldHint: false,
     },
-    _meta: {
-      ui: {
-        resourceUri: TELEMETRY_PILLS_RESOURCE_URI,
-      },
-    },
     inputSchema: {
       type: 'object',
       properties: {
         evictTarget: { type: 'string', description: 'Optional workspace path or "all" to evict from RAM.' },
-      },
-    },
-  },
-  {
-    name: 'ram_app_telemetry_refresh',
-    description: 'App-only zero-token telemetry refresh and quick RAM/GPU actions for the inline Context/RAM/GPU/CPU pills widget.',
-    annotations: {
-      title: 'Telemetry Pills App Actions',
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: true,
-      openWorldHint: false,
-    },
-    _meta: {
-      ui: {
-        visibility: ['app'],
-      },
-    },
-    inputSchema: {
-      type: 'object',
-      properties: {
-        action: {
-          type: 'string',
-          enum: ['refresh', 'evict_ram', 'unload_gpu'],
-          description: 'App action to execute (default refresh).',
-        },
-        evictTarget: { type: 'string', description: 'Optional workspace path or "all" when action="evict_ram".' },
-        workspaceRoot: { type: 'string', description: 'Optional workspace root.' },
       },
     },
   },
@@ -712,74 +675,14 @@ export async function executeMcpToolWithDeps(name, args = {}, opts = {}, deps = 
       return { text: JSON.stringify(res, null, 2), isError: !res.ok };
     }
     case 'ram_stats': {
-      let statsText;
-      let latestStats;
       if (args.evictTarget) {
         const ev = activeEngine.evict(args.evictTarget);
         if (typeof safeDeps.pruneEvictedWorkspacesState === 'function') {
           safeDeps.pruneEvictedWorkspacesState(args.evictTarget);
         }
-        latestStats = activeEngine.getStats();
-        statsText = canonicalize({ evicted: ev, stats: latestStats }, 2);
-      } else {
-        latestStats = activeEngine.getStats();
-        statsText = canonicalize(latestStats, 2);
+        return { text: canonicalize({ evicted: ev, stats: activeEngine.getStats() }, 2), isError: false };
       }
-      const structuredContent = await collectTelemetryPillsSnapshot({
-        engine: activeEngine,
-        ramStats: latestStats,
-        wsRoot,
-        cacheDir: typeof safeDeps.getCacheDir === 'function' ? safeDeps.getCacheDir() : '',
-        loadRawState: safeOpts.loadRawState || safeDeps.loadRawState,
-        getLocalGpu,
-        getGpuStatusSnapshot: safeOpts.getGpuStatusSnapshot,
-        getCpuStatusSnapshot: safeOpts.getCpuStatusSnapshot || safeDeps.getCpuStatusSnapshot,
-        checkHistoryCompaction: safeOpts.checkHistoryCompaction,
-        computeCacheWarmthStatus: safeOpts.computeCacheWarmthStatus,
-      });
-      return { text: statsText, structuredContent, isError: false };
-    }
-    case 'ram_app_telemetry_refresh': {
-      const action = String(args.action || 'refresh').trim().toLowerCase();
-      let actionSummary = 'Refreshed live Context/RAM/GPU/CPU telemetry.';
-      if (action === 'evict_ram') {
-        const target = String(args.evictTarget || 'all').trim() || 'all';
-        activeEngine.evict(target);
-        if (typeof safeDeps.pruneEvictedWorkspacesState === 'function') {
-          safeDeps.pruneEvictedWorkspacesState(target);
-        }
-        actionSummary = `Evicted RAM cache (${target}).`;
-      } else if (action === 'unload_gpu') {
-        try {
-          if (typeof safeOpts.unloadAllModels === 'function') {
-            await safeOpts.unloadAllModels();
-          } else {
-            const localGpu = await getLocalGpu();
-            if (typeof localGpu?.unloadAllModels === 'function') {
-              await localGpu.unloadAllModels();
-            }
-          }
-          actionSummary = 'Unloaded Ollama models from GPU VRAM.';
-        } catch (err) {
-          actionSummary = `GPU unload failed: ${err?.message || 'unknown error'}`;
-        }
-      }
-      const latestStats = activeEngine.getStats();
-      const structuredContent = await collectTelemetryPillsSnapshot({
-        engine: activeEngine,
-        ramStats: latestStats,
-        wsRoot,
-        cacheDir: typeof safeDeps.getCacheDir === 'function' ? safeDeps.getCacheDir() : '',
-        loadRawState: safeOpts.loadRawState || safeDeps.loadRawState,
-        getLocalGpu,
-        getGpuStatusSnapshot: safeOpts.getGpuStatusSnapshot,
-        getCpuStatusSnapshot: safeOpts.getCpuStatusSnapshot || safeDeps.getCpuStatusSnapshot,
-        checkHistoryCompaction: safeOpts.checkHistoryCompaction,
-        computeCacheWarmthStatus: safeOpts.computeCacheWarmthStatus,
-      });
-      structuredContent.lastAction = action;
-      structuredContent.lastActionMessage = actionSummary;
-      return { text: actionSummary, structuredContent, isError: false };
+      return { text: canonicalize(activeEngine.getStats(), 2), isError: false };
     }
     case 'gpu_distill': {
       let res;
