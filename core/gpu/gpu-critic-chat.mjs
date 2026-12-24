@@ -22,6 +22,7 @@ import {
 } from './gpu-shared-state.mjs';
 export { stripReasoningTags };
 import {
+  MOE_PREFILL_TIMEOUT_MAX_MS,
   VRAM_CAP_TOLERANCE_MB,
   detectOllamaModelThinkingCapability,
   ensureOllamaRunning,
@@ -2128,7 +2129,7 @@ export async function generateIdleModuleSymbolCard(rawOpts = {}) {
         detail: (readActiveUiLanguage() === 'en') ? `Module Card ${path.basename(cleanRel)}` : `Паспорт модуля ${path.basename(cleanRel)}`,
       },
     };
-    const cardBudgetMs = clampInt(timeoutMs, 1500, 60000, 9000);
+    const cardBudgetMs = clampInt(timeoutMs, 1500, MOE_PREFILL_TIMEOUT_MAX_MS, 9000);
     const cardT0 = Date.now();
     let res = await callHttp('POST', '/api/chat', body, cardBudgetMs, cfg.gpuEndpoint, reqOptsCard);
     if (!res?.ok && Object.hasOwn(body, 'think') && /think/i.test(String(res?.error || '')) && !bgCtrl.signal.aborted && !signal?.aborted) {
@@ -2345,7 +2346,7 @@ export async function reviewGitDiffHunkLocally(rawOpts = {}) {
           : (relPath ? `Локальный BugBot (${path.basename(relPath)})` : 'Локальный BugBot диффа'),
       },
     };
-    const bugBudgetMs = clampInt(timeoutMs, 1500, 60000, 12000);
+    const bugBudgetMs = clampInt(timeoutMs, 1500, MOE_PREFILL_TIMEOUT_MAX_MS, 12000);
     const bugT0 = Date.now();
     let res = await callHttp('POST', '/api/chat', body, bugBudgetMs, cfg.gpuEndpoint, reqOptsBug);
     if (!res?.ok && Object.hasOwn(body, 'think') && /think/i.test(String(res?.error || '')) && !bgCtrl.signal.aborted && !signal?.aborted) {
@@ -2618,7 +2619,7 @@ export async function consolidateMemoryEpisodesLocally(rawOpts = {}) {
       },
     };
 
-    const budgetMs = clampInt(timeoutMs, 1500, 60000, 18000);
+    const budgetMs = clampInt(timeoutMs, 1500, MOE_PREFILL_TIMEOUT_MAX_MS, 18000);
     const t0 = Date.now();
     let res = await callHttp('POST', '/api/chat', body, budgetMs, cfg.gpuEndpoint, reqOpts);
     if (!res?.ok && Object.hasOwn(body, 'think') && /think/i.test(String(res?.error || '')) && !bgCtrl.signal.aborted && !signal?.aborted) {

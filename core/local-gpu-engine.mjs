@@ -50,6 +50,7 @@ export {
   resolveResidentNumCtx,
   resolveEffectiveKvCacheType,
   resolveLlamaFitTargetMb,
+  resolveMoeAwareTimeoutMs,
   diagnoseExternalOllamaDrift,
   buildOllamaSpawnEnv,
   buildOllamaSpawnOpts,

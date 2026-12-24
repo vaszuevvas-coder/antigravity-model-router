@@ -130,6 +130,8 @@ export const gpuRuntime = {
   ollamaOfflineEndpoint: '',
   ensureOllamaPromise: null,
   lastOllamaSpawnTs: 0,
+  managedOllamaOrigin: '',
+  managedOllamaKvCacheType: '',
   bgEmbedWarmInFlight: false,
   bgSkillIndexInFlight: false,
   lastSkillSyncCheckTs: 0,
@@ -738,23 +740,29 @@ export function loadGpuConfig(override = {}) {
   const rawEndpoint = String(merged.gpuEndpoint || '').trim();
   const cleanedEndpoint = rawEndpoint.replace(/\/+$/, '');
   const rawUiLang = typeof merged.uiLanguage === 'string' ? merged.uiLanguage.trim() : '';
+  const resolvedMaxVramMb = clampInt(
+    merged.gpuMaxVramMb,
+    2048,
+    maxVramCapMb,
+    Math.min(DEFAULT_GPU_CONFIG.gpuMaxVramMb, maxVramCapMb)
+  );
+  const resolvedKvCacheType = normalizeGpuKvCacheType(merged.gpuKvCacheType);
+  const maxContextTokens =
+    resolvedMaxVramMb >= 12288 && (resolvedKvCacheType === 'q4_0' || resolvedKvCacheType === 'auto')
+      ? 65536
+      : 32768;
   return {
     gpuEnabled: Boolean(merged.gpuEnabled),
     gpuEndpoint: cleanedEndpoint || DEFAULT_GPU_CONFIG.gpuEndpoint,
     ...(rawUiLang ? { uiLanguage: normalizeLang(rawUiLang, 'en') } : {}),
-    gpuMaxVramMb: clampInt(
-      merged.gpuMaxVramMb,
-      2048,
-      maxVramCapMb,
-      Math.min(DEFAULT_GPU_CONFIG.gpuMaxVramMb, maxVramCapMb)
-    ),
+    gpuMaxVramMb: resolvedMaxVramMb,
     gpuChatModel: String(merged.gpuChatModel || DEFAULT_GPU_CONFIG.gpuChatModel).trim(),
     gpuEmbedModel: String(merged.gpuEmbedModel || DEFAULT_GPU_CONFIG.gpuEmbedModel).trim(),
     gpuEmbedDim: clampInt(merged.gpuEmbedDim, 128, 2048, DEFAULT_GPU_CONFIG.gpuEmbedDim),
     gpuKeepAlive: String(merged.gpuKeepAlive || DEFAULT_GPU_CONFIG.gpuKeepAlive).trim(),
     gpuEmbedKeepAlive: String(merged.gpuEmbedKeepAlive || DEFAULT_GPU_CONFIG.gpuEmbedKeepAlive).trim(),
-    gpuContextTokens: clampInt(merged.gpuContextTokens, 2048, 32768, DEFAULT_GPU_CONFIG.gpuContextTokens),
-    gpuKvCacheType: normalizeGpuKvCacheType(merged.gpuKvCacheType),
+    gpuContextTokens: clampInt(merged.gpuContextTokens, 2048, maxContextTokens, DEFAULT_GPU_CONFIG.gpuContextTokens),
+    gpuKvCacheType: resolvedKvCacheType,
     gpuOllamaDir: String(merged.gpuOllamaDir || DEFAULT_GPU_CONFIG.gpuOllamaDir || '').trim(),
     gpuModelsDir: resolveDefaultGpuModelsDir(
       merged.gpuModelsDir || DEFAULT_GPU_CONFIG.gpuModelsDir,

@@ -557,6 +557,22 @@ export function getRuntimeHardwareCeilings(ceilingsOverride = null) {
   return merged;
 }
 
+function resolveEffectiveGpuKvAtLongCtx(kvCacheType) {
+  const norm = typeof kvCacheType === 'string' ? kvCacheType.trim().toLowerCase() : 'auto';
+  if (norm === 'q8_0' || norm === 'q4_0') return norm;
+  // Under 'auto', Ollama KV-cache switches to q4_0 at >= 32768 context
+  return 'q4_0';
+}
+
+export function resolveGpuContextTokensCeiling(vramMb, kvCacheType = 'auto') {
+  const numericVram = Number(vramMb);
+  const eligible =
+    Number.isFinite(numericVram) &&
+    numericVram >= 12288 &&
+    resolveEffectiveGpuKvAtLongCtx(kvCacheType) === 'q4_0';
+  return eligible ? 65536 : 32768;
+}
+
 export function sanitizeStatePatch(patch = {}, options = {}) {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return {};
   const ceilings = getRuntimeHardwareCeilings(options?.ceilings);
@@ -668,7 +684,7 @@ export function sanitizeStatePatch(patch = {}, options = {}) {
         break;
       }
       case 'gpuContextTokens': {
-        const clamped = clampSafeInt(val, 2048, 32768, null);
+        const clamped = clampSafeInt(val, 2048, 65536, null);
         if (clamped !== null) out[key] = clamped;
         break;
       }
@@ -747,6 +763,30 @@ export function sanitizeStatePatch(patch = {}, options = {}) {
       default:
         break;
     }
+  }
+  const curState = options?.currentState && typeof options.currentState === 'object' ? options.currentState : null;
+  const effectiveVramMb =
+    out.gpuMaxVramMb !== undefined
+      ? out.gpuMaxVramMb
+      : (curState && Number.isFinite(Number(curState.gpuMaxVramMb))
+        ? Math.min(Number(curState.gpuMaxVramMb), ceilings.maxVramMb)
+        : DEFAULT_STATE.gpuMaxVramMb);
+  const effectiveKvCacheType =
+    out.gpuKvCacheType !== undefined
+      ? out.gpuKvCacheType
+      : (curState && typeof curState.gpuKvCacheType === 'string'
+        ? curState.gpuKvCacheType
+        : DEFAULT_STATE.gpuKvCacheType);
+  const maxCtxTokens = resolveGpuContextTokensCeiling(effectiveVramMb, effectiveKvCacheType);
+  if (out.gpuContextTokens !== undefined) {
+    out.gpuContextTokens = Math.min(out.gpuContextTokens, maxCtxTokens);
+  } else if (
+    curState &&
+    (out.gpuMaxVramMb !== undefined || out.gpuKvCacheType !== undefined) &&
+    Number.isFinite(Number(curState.gpuContextTokens)) &&
+    Number(curState.gpuContextTokens) > maxCtxTokens
+  ) {
+    out.gpuContextTokens = maxCtxTokens;
   }
   if (out.subscriptionTier === 'pro' && out.swarmWorkerTier) {
     out.swarmWorkerTier = sanitizeSwarmWorkerTierForSubscription('pro', out.swarmWorkerTier);
@@ -1303,6 +1343,13 @@ export function loadState(options = {}) {
     ceilings.maxVramMb,
     Math.min(DEFAULT_STATE.gpuMaxVramMb, ceilings.maxVramMb)
   );
+  const loadedMaxCtxTokens = resolveGpuContextTokensCeiling(merged.gpuMaxVramMb, merged.gpuKvCacheType);
+  merged.gpuContextTokens = clampSafeInt(
+    merged.gpuContextTokens,
+    2048,
+    loadedMaxCtxTokens,
+    Math.min(DEFAULT_STATE.gpuContextTokens, loadedMaxCtxTokens)
+  );
   merged.cpuMaxThreads = clampSafeInt(
     merged.cpuMaxThreads,
     1,
@@ -1334,7 +1381,7 @@ export function loadState(options = {}) {
 export function saveState(patch, options = {}) {
   const replaceSkillModes = Boolean(patch && typeof patch === 'object' && patch.replaceSkillModes);
   const ceilings = getRuntimeHardwareCeilings(options?.ceilings);
-  const sanitized = sanitizeStatePatch(patch, { ceilings });
+  let appliedSanitized = sanitizeStatePatch(patch, { ceilings });
   const saved = updateJsonAtomicSync(
     resolvePanelStatePath(),
     () => ({
@@ -1367,6 +1414,8 @@ export function saveState(patch, options = {}) {
         skillModes: sanitizeSkillModes(currentRaw.skillModes),
         federatedWorkspaces: Array.isArray(sanitizedCurrent.federatedWorkspaces) ? [...sanitizedCurrent.federatedWorkspaces] : [],
       };
+      const sanitized = sanitizeStatePatch(patch, { ceilings, currentState: current });
+      appliedSanitized = sanitized;
       const mergedModes = replaceSkillModes ? {} : { ...(current.skillModes || {}) };
       if (sanitized.skillModes) {
         for (const [k, v] of Object.entries(sanitized.skillModes)) {
@@ -1410,6 +1459,13 @@ export function saveState(patch, options = {}) {
         ceilings.maxVramMb,
         Math.min(DEFAULT_STATE.gpuMaxVramMb, ceilings.maxVramMb)
       );
+      const nextMaxCtxTokens = resolveGpuContextTokensCeiling(next.gpuMaxVramMb, next.gpuKvCacheType);
+      next.gpuContextTokens = clampSafeInt(
+        next.gpuContextTokens,
+        2048,
+        nextMaxCtxTokens,
+        Math.min(DEFAULT_STATE.gpuContextTokens, nextMaxCtxTokens)
+      );
       next.cpuMaxThreads = clampSafeInt(
         next.cpuMaxThreads,
         1,
@@ -1424,7 +1480,7 @@ export function saveState(patch, options = {}) {
   );
   if (
     !process.env.TUNNEL_TEST_STATE_PATH &&
-    (sanitized.ramMaxBudgetMb !== undefined || sanitized.gpuEnabled !== undefined) &&
+    (appliedSanitized.ramMaxBudgetMb !== undefined || appliedSanitized.gpuEnabled !== undefined) &&
     panelRuntime.hardwareProfilerSync?.syncMcpRamBudget
   ) {
     const localRoot = join(__dirname, '..', '..', '..');

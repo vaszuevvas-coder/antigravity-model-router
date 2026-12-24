@@ -1172,8 +1172,27 @@
             <div style="display:flex; gap:5px;">
               <input type="text" id="inp-gpuKeepAlive" class="lg-input" placeholder="15m" aria-label="Keep-Alive для Chat-модели" title="Keep-Alive для Chat-модели" style="width:27%;" />
               <input type="text" id="inp-gpuEmbedKeepAlive" class="lg-input" placeholder="90m" aria-label="Keep-Alive для Embed-модели (gpuEmbedKeepAlive)" title="Keep-Alive для Embed-модели (gpuEmbedKeepAlive)" style="width:27%;" />
-              <input type="number" id="inp-gpuContextTokens" class="lg-input" min="2048" max="32768" step="1024" placeholder="4096" aria-label="Окно контекста Ollama (gpuContextTokens)" title="Окно контекста Ollama (gpuContextTokens)" style="width:46%;" />
+              <input type="number" id="inp-gpuContextTokens" class="lg-input" min="2048" max="65536" step="1024" placeholder="4096" aria-label="Окно контекста Ollama (gpuContextTokens)" title="Окно контекста Ollama (gpuContextTokens)" style="width:46%;" />
             </div>
+          </div>
+          <label style="display:flex; flex-direction:column; gap:3px;" title="Квантование KV-кэша Ollama: Авто использует q8_0 до 32K и переключается на q4_0 от 32K (до 64K при >=12 ГБ VRAM)">
+            <span>KV-кэш Ollama (<code>gpuKvCacheType</code>):</span>
+            <select id="sel-gpuKvCacheType" class="lg-input" data-change-action="setGpuKvCacheType" aria-label="Квантование KV-кэша Ollama (gpuKvCacheType)">
+              <option value="auto">Авто (q8_0 / q4_0 ≥32K)</option>
+              <option value="q8_0">q8_0 (точность, ≤32K)</option>
+              <option value="q4_0">q4_0 (4× экономия VRAM, до 64K)</option>
+            </select>
+          </label>
+          <label class="toggle-chip toggle-chip-inline" title="Опциональный режим MoE Split-Offload в Ollama (LLAMA_ARG_FIT): часть холодных экспертов хранится в системной RAM, возможен повышенный TTFT первого префилла">
+            <input type="checkbox" id="chk-gpuMoeOptIn" data-action="toggleOption" data-key="gpuMoeOptIn" />
+            <span class="toggle-chip-text">
+              <span class="toggle-chip-title">MoE Split-Offload (Opt-In)</span>
+              <span class="toggle-chip-sub">эксперты в RAM (LLAMA_ARG_FIT)</span>
+            </span>
+          </label>
+          <div id="gpuTuningBadgesWrap" class="gpu-tuning-badges" style="grid-column: 1 / -1;">
+            <div id="gpuMoeTtftBadge" class="gpu-tuning-badge is-warn" role="status" style="display: none;"></div>
+            <div id="gpuKvQ4Badge" class="gpu-tuning-badge is-info" role="status" style="display: none;"></div>
           </div>
           <div style="grid-column: 1 / -1; display:flex; flex-direction:column; gap:3px;">
             <label for="inp-gpuOllamaDir">Папка программы Ollama (<code>gpuOllamaDir</code>):</label>

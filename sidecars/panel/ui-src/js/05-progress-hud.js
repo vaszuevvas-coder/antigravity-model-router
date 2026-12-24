@@ -2512,12 +2512,24 @@
         setRamBudget(Number(target.value));
       } else if (target.getAttribute('data-change-action') === 'setCpuMaxThreads') {
         setCpuMaxThreads(Number(target.value));
+      } else if (target.getAttribute('data-change-action') === 'setGpuKvCacheType') {
+        setGpuKvCacheType(target.value);
+      } else if (target.id === 'inp-gpuContextTokens' && typeof syncGpuTuningBadges === 'function') {
+        syncGpuTuningBadges(currentState, null);
       } else if (target.getAttribute('data-change-action') === 'pgChangeDepth') {
         pgChangeDepth(target.value);
       } else if (target.getAttribute('data-change-action') === 'pgChangeNodeLimit') {
         pgChangeNodeLimit(target.value);
       } else if (target.getAttribute('data-change-action') === 'pgSelectWorkspace') {
         void pgSelectWorkspace(target.value);
+      }
+    });
+
+    document.addEventListener('input', function (ev) {
+      const target = ev.target;
+      if (!target || target.id !== 'inp-gpuContextTokens') return;
+      if (typeof syncGpuTuningBadges === 'function') {
+        syncGpuTuningBadges(currentState, null);
       }
     });
 

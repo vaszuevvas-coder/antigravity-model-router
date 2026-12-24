@@ -37,6 +37,8 @@ import {
   normalizeOllamaTag,
   probeNvidiaGpu,
   reconcileLoadedModelsVram,
+  resolveEffectiveKvCacheType,
+  resolveMoeAwareTimeoutMs,
   resolveResidentNumCtx,
   unloadModelsExceedingBudget,
 } from './gpu-vram-runtime.mjs';
@@ -170,6 +172,31 @@ export function setDistillCacheEntry(key, entry) {
   }
   ramDistillCache.set(key, entry);
   schedulePersistDistillCache();
+}
+
+const DISTILL_MAX_INPUT_CHARS_Q8_CAP = 84_000;
+const DISTILL_MAX_INPUT_CHARS_Q4_CAP = 131_072;
+
+/**
+ * Computes safe distillation input character budget from resident `num_ctx` and KV quantization.
+ * Expands proportionally at `residentNumCtx >= 32768` with `q4_0` KV-cache up to a hard cap
+ * (protecting prefill latency < 25s) while keeping <32K and `q8_0` budgets conservative.
+ * @param {number} residentNumCtx
+ * @param {number} [maxOutputTokens=450]
+ * @param {object} [cfg={}]
+ * @returns {number}
+ */
+export function computeDistillMaxInputChars(residentNumCtx, maxOutputTokens = 450, cfg = {}) {
+  const safeOut = clampInt(maxOutputTokens, 64, 2048, 450);
+  const ctx = Number.isFinite(Number(residentNumCtx)) && Number(residentNumCtx) > 0
+    ? Math.round(Number(residentNumCtx))
+    : 4096;
+  const usableTokens = Math.max(1000, ctx - safeOut - 500);
+  const kvCacheType = resolveEffectiveKvCacheType(cfg, ctx);
+  if (ctx >= 32768 && kvCacheType === 'q4_0') {
+    return Math.min(DISTILL_MAX_INPUT_CHARS_Q4_CAP, Math.max(4000, Math.floor(usableTokens * 2.75)));
+  }
+  return Math.min(DISTILL_MAX_INPUT_CHARS_Q8_CAP, Math.max(4000, Math.floor(usableTokens * 2.6)));
 }
 
 /**
@@ -486,10 +513,13 @@ export async function distillText(rawParams = {}) {
 
     const numCtx = computeSafeNumCtx(cfg, effectiveHw, loadedModels, rawText.length + cleanQuery.length, tagSource);
     const clampedTimeoutMs = clampInt(timeoutMs, 1500, 120000, 35000);
-    const effectiveTimeoutMs = strictTimeout
+    const baseTimeoutMs = strictTimeout
       ? clampInt(timeoutMs, 1500, 60000, 11500)
       : (isModelWarm ? Math.max(clampedTimeoutMs, 20000) : Math.max(clampedTimeoutMs, 55000));
-    const maxInputChars = Math.max(4000, Math.floor((numCtx - safeMaxOutputTokens - 500) * 2.6));
+    const effectiveTimeoutMs = strictTimeout
+      ? baseTimeoutMs
+      : Math.max(baseTimeoutMs, resolveMoeAwareTimeoutMs(baseTimeoutMs, cfg, targetModel));
+    const maxInputChars = computeDistillMaxInputChars(numCtx, safeMaxOutputTokens, cfg);
     const bounded = prepareBoundedInput(rawText, cleanQuery, maxInputChars);
 
     const userMsg = cleanQuery

@@ -35,6 +35,7 @@ import {
   loadGpuConfig,
   preemptBackgroundGpuWork,
   probeNvidiaGpu,
+  resolveMoeAwareTimeoutMs,
   reviewGitDiffHunkLocally,
 } from './local-gpu-engine.mjs';
 import { redactSecretsInText } from './security-guard.mjs';
@@ -1437,6 +1438,15 @@ export class BackgroundSentinel {
     return (this.p0LeaseUntilTs || 0) > now || isForegroundGpuLeaseActive(now);
   }
 
+  _resolveBackgroundGpuTimeoutMs(baseTimeoutMs, mergedGpuOverride = null) {
+    try {
+      const gpuCfg = loadGpuConfig(mergedGpuOverride || {});
+      return resolveMoeAwareTimeoutMs(baseTimeoutMs, gpuCfg, gpuCfg.gpuChatModel);
+    } catch {
+      return baseTimeoutMs;
+    }
+  }
+
   _abortActiveWork(reason = 'daemon_shutdown') {
     for (const ctrl of this.activeAbortControllers) {
       try {
@@ -2052,6 +2062,7 @@ export class BackgroundSentinel {
       return { ok: true, skipped: true, skippedP0Lease: true, findings: [] };
     }
 
+    const bugTimeoutMs = this._resolveBackgroundGpuTimeoutMs(opts.timeoutMs || 12000, mergedGpuOverride);
     const ac = new AbortController();
     this._beginWorking('Локальный BugBot: проверка git diff', ac, 'Local BugBot: reviewing git diff');
     try {
@@ -2059,7 +2070,7 @@ export class BackgroundSentinel {
         relPath: touchedFiles[0] || '',
         diffText: diffSlice,
         neighborContracts,
-        timeoutMs: opts.timeoutMs || 12000,
+        timeoutMs: bugTimeoutMs,
         httpJsonFn: opts.httpJsonFn || null,
         cfgOverride: mergedGpuOverride,
         signal: ac.signal,
@@ -2270,6 +2281,7 @@ export class BackgroundSentinel {
       return { ok: true, skipped: true, skippedP0Lease: true, indexedNow: 0 };
     }
 
+    const cardTimeoutMs = this._resolveBackgroundGpuTimeoutMs(opts.timeoutMs || 9000, mergedGpuOverride);
     const ac = new AbortController();
     this._beginWorking(
       `Индексация паспортов модулей (${batch[0].relPath})`,
@@ -2297,7 +2309,7 @@ export class BackgroundSentinel {
           relPath: item.relPath,
           codeText: item.text,
           exportedSymbols: item.exportedSymbols,
-          timeoutMs: opts.timeoutMs || 9000,
+          timeoutMs: cardTimeoutMs,
           httpJsonFn: opts.httpJsonFn || null,
           cfgOverride: mergedGpuOverride,
           signal: ac.signal,
@@ -2877,6 +2889,15 @@ export class BackgroundSentinel {
       }
     } catch {}
 
+    // Re-check P0 lease and stop flag immediately before GPU Sleep-Time inference after async scan
+    if (this._stopped && !opts.force) {
+      return { ok: false, skipped: true, stopped: true, savedCount: 0, rejectedCount: 0 };
+    }
+    if (this._isP0Blocked(opts)) {
+      return { ok: true, skipped: true, skippedP0Lease: true, savedCount: 0, rejectedCount: 0 };
+    }
+
+    const sleepTimeoutMs = this._resolveBackgroundGpuTimeoutMs(opts.timeoutMs || 18000, mergedGpuOverride);
     const ac = new AbortController();
     this._beginWorking('Sleep-Time: консолидация памяти', ac, 'Sleep-Time: consolidating memory');
     try {
@@ -2885,7 +2906,7 @@ export class BackgroundSentinel {
         pitfalls: targetPitfalls,
         existingInstincts,
         groundingIndex,
-        timeoutMs: opts.timeoutMs || 18000,
+        timeoutMs: sleepTimeoutMs,
         httpJsonFn: opts.httpJsonFn || null,
         cfgOverride: mergedGpuOverride,
         signal: ac.signal,

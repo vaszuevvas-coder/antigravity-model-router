@@ -913,6 +913,17 @@ export function resolveResidentNumCtx(cfg = {}, hw = null, loadedModels = [], ta
   }
 
   const rawUserCtx = Number(safeCfg.gpuContextTokens);
+  const kvMode = normalizeGpuKvCacheType(safeCfg.gpuKvCacheType);
+  if (
+    effectiveBudgetMb >= 12288 &&
+    Number.isFinite(rawUserCtx) &&
+    rawUserCtx >= 32768 &&
+    (kvMode === 'q4_0' || kvMode === 'auto')
+  ) {
+    // q4_0 KV-cache quantization cuts context VRAM ~4x vs fp16, safely permitting up to 65536 on >= 12 GB VRAM
+    vramCap = 65536;
+  }
+
   const capCtx = Number.isFinite(rawUserCtx) && rawUserCtx > 0
     ? Math.min(Math.round(rawUserCtx), vramCap)
     : vramCap;
@@ -951,10 +962,43 @@ export function resolveLlamaFitTargetMb(cfg = {}) {
   return 1536;
 }
 
+export const MOE_PREFILL_TIMEOUT_MULTIPLIER = 1.8;
+export const MOE_PREFILL_TIMEOUT_MAX_MS = 90_000;
+
 /**
- * Softly diagnoses external Ollama drift/conflicts (foreign heavy models from other plugins or `context_length`
- * mismatch against `resolveResidentNumCtx`) without terminating external processes.
- * @param {{ cfg?: object, psModels?: Array<object>, reconciledModels?: Array<object>, hw?: object|null, tagModels?: Array|Map|null }} [opts={}]
+ * Scales prefill/generation timeout by 1.8x (capped at <= 90,000 ms) strictly when
+ * `cfg.gpuMoeOptIn === true` AND the target model is an opt-in MoE catalog model.
+ * Dense models and non-opt-in configs return `baseTimeoutMs` unchanged.
+ * @param {number} baseTimeoutMs
+ * @param {object} [cfg={}]
+ * @param {string} [modelName='']
+ * @param {object|null} [catalog=null]
+ * @returns {number}
+ */
+export function resolveMoeAwareTimeoutMs(baseTimeoutMs, cfg = {}, modelName = '', catalog = null) {
+  const numericBase = Number(baseTimeoutMs);
+  if (!Number.isFinite(numericBase) || numericBase <= 0) {
+    return baseTimeoutMs;
+  }
+  const safeCfg = cfg && typeof cfg === 'object' ? cfg : {};
+  if (safeCfg.gpuMoeOptIn !== true) {
+    return baseTimeoutMs;
+  }
+  const targetModel = String(modelName || safeCfg.gpuChatModel || '').trim();
+  if (!targetModel) {
+    return baseTimeoutMs;
+  }
+  const activeCatalog = catalog || loadEffectiveModelCatalog();
+  if (!isCatalogModelOptInMoe(targetModel, activeCatalog)) {
+    return baseTimeoutMs;
+  }
+  return Math.min(MOE_PREFILL_TIMEOUT_MAX_MS, Math.round(numericBase * MOE_PREFILL_TIMEOUT_MULTIPLIER));
+}
+
+/**
+ * Softly diagnoses external Ollama drift/conflicts (foreign heavy models from other plugins, `context_length`
+ * mismatch against `resolveResidentNumCtx`, and unconfirmed `q4_0` KV pressure at `>= 32768`) without terminating external processes.
+ * @param {{ cfg?: object, psModels?: Array<object>, reconciledModels?: Array<object>, hw?: object|null, tagModels?: Array|Map|null, isExternalOllama?: boolean, kvCacheTypeConfirmed?: string }} [opts={}]
  */
 export function diagnoseExternalOllamaDrift({
   cfg = {},
@@ -962,6 +1006,8 @@ export function diagnoseExternalOllamaDrift({
   reconciledModels = [],
   hw = null,
   tagModels = null,
+  isExternalOllama = true,
+  kvCacheTypeConfirmed = '',
 } = {}) {
   const mergedCfg = { ...DEFAULT_GPU_CONFIG, ...(cfg || {}) };
   const rawPs = Array.isArray(psModels) ? psModels : [];
@@ -975,6 +1021,9 @@ export function diagnoseExternalOllamaDrift({
       expectedContextLength,
       warningRu: '',
       warningEn: '',
+      kvPressureRisk: false,
+      kvPressureWarningRu: '',
+      kvPressureWarningEn: '',
     };
   }
 
@@ -991,6 +1040,10 @@ export function diagnoseExternalOllamaDrift({
   const embedNorm = normalizeOllamaTag(mergedCfg.gpuEmbedModel);
   const foreignModels = [];
   let contextDrift = null;
+  let largestLoadedMb = 0;
+  let largestLoadedName = '';
+  let configuredChatLoadedMb = 0;
+  let configuredChatLoadedName = '';
 
   for (const m of rawPs) {
     const rawName = String(m?.name || m?.model || '').trim();
@@ -998,6 +1051,14 @@ export function diagnoseExternalOllamaDrift({
     const norm = normalizeOllamaTag(rawName);
     const isConfiguredChat = norm === chatNorm;
     const isConfiguredEmbed = norm === embedNorm || sameEmbedModel(rawName, mergedCfg.gpuEmbedModel);
+    const measuredVramMb = recVramMap.get(norm) || Math.round(Number(m?.size_vram || m?.size || 0) / (1024 * 1024));
+    const modelVramMb = measuredVramMb > 0
+      ? measuredVramMb
+      : estimateModelVramMb(rawName, tagModels, recList, mergedCfg.gpuEmbedModel);
+    if (modelVramMb > largestLoadedMb) {
+      largestLoadedMb = modelVramMb;
+      largestLoadedName = rawName;
+    }
 
     if (!isConfiguredChat && !isConfiguredEmbed) {
       const vramMb = recVramMap.get(norm) || estimateModelVramMb(rawName, tagModels, recList, mergedCfg.gpuEmbedModel);
@@ -1009,6 +1070,10 @@ export function diagnoseExternalOllamaDrift({
     }
 
     if (isConfiguredChat) {
+      if (modelVramMb > configuredChatLoadedMb) {
+        configuredChatLoadedMb = modelVramMb;
+        configuredChatLoadedName = rawName;
+      }
       const actualCtx = Number(m?.context_length || m?.details?.context_length || 0);
       if (Number.isFinite(actualCtx) && actualCtx > 0 && Math.abs(actualCtx - expectedContextLength) >= 1024) {
         contextDrift = {
@@ -1038,6 +1103,31 @@ export function diagnoseExternalOllamaDrift({
     );
   }
 
+  const effectiveKvCacheType = resolveEffectiveKvCacheType(mergedCfg, expectedContextLength);
+  const confirmedKv = String(kvCacheTypeConfirmed || '').trim().toLowerCase();
+  const hasLargeLoadedModel = configuredChatLoadedMb >= 4096 || largestLoadedMb >= 4096;
+  const largeModelLabel = configuredChatLoadedMb >= 4096 ? configuredChatLoadedName : largestLoadedName;
+  const hasKvMismatch =
+    (isExternalOllama !== false && confirmedKv !== 'q4_0') ||
+    (Boolean(confirmedKv) && confirmedKv !== 'q4_0');
+  const kvPressureRisk = Boolean(
+    expectedContextLength >= 32768 &&
+    effectiveKvCacheType === 'q4_0' &&
+    hasKvMismatch &&
+    hasLargeLoadedModel
+  );
+  const isManagedKvRestartNeeded = isExternalOllama === false && Boolean(confirmedKv) && confirmedKv !== 'q4_0';
+  const kvPressureWarningRu = kvPressureRisk
+    ? (isManagedKvRestartNeeded
+      ? `⚠️ Управляемый Ollama запущен с OLLAMA_KV_CACHE_TYPE=${confirmedKv} для крупной модели (${largeModelLabel}) при контексте ${expectedContextLength}. Перезапустите Ollama, чтобы применить OLLAMA_KV_CACHE_TYPE=q4_0 и снизить давление KV-кэша на VRAM.`
+      : `⚠️ Внешний Ollama с крупной моделью (${largeModelLabel}) и контекстом ${expectedContextLength} без подтверждённого OLLAMA_KV_CACHE_TYPE=q4_0 может создать высокое давление KV-кэша на VRAM. Задайте OLLAMA_KV_CACHE_TYPE=q4_0 или уменьшите контекст.`)
+    : '';
+  const kvPressureWarningEn = kvPressureRisk
+    ? (isManagedKvRestartNeeded
+      ? `⚠️ Managed Ollama was started with OLLAMA_KV_CACHE_TYPE=${confirmedKv} for large model (${largeModelLabel}) at ${expectedContextLength} ctx. Restart Ollama so OLLAMA_KV_CACHE_TYPE=q4_0 applies and reduces KV-cache VRAM pressure.`
+      : `⚠️ External Ollama running large model (${largeModelLabel}) at ${expectedContextLength} ctx without confirmed OLLAMA_KV_CACHE_TYPE=q4_0 may cause high KV-cache VRAM pressure. Set OLLAMA_KV_CACHE_TYPE=q4_0 or lower context length.`)
+    : '';
+
   return {
     hasDrift,
     foreignModels,
@@ -1046,6 +1136,9 @@ export function diagnoseExternalOllamaDrift({
     expectedContextLength,
     warningRu: warningsRu.join(' '),
     warningEn: warningsEn.join(' '),
+    kvPressureRisk,
+    kvPressureWarningRu,
+    kvPressureWarningEn,
   };
 }
 
@@ -1213,17 +1306,23 @@ async function ensureOllamaRunningImpl(cfgInput = null) {
   let spawnErr = null;
   let childExited = false;
   let childExitCode = null;
+  let spawnKvCacheType = '';
   try {
     if (cfg.gpuModelsDir) {
       try { mkdirSync(cfg.gpuModelsDir, { recursive: true }); } catch {}
     }
     const spawnEnv = buildOllamaSpawnEnv(cfg, hostPort, process.env);
+    spawnKvCacheType = String(spawnEnv.OLLAMA_KV_CACHE_TYPE || '').trim().toLowerCase();
     const child = spawn(bin, ['serve'], buildOllamaSpawnOpts(spawnEnv));
     child.on('error', (err) => { spawnErr = err; });
     const markExited = (code) => {
       if (!childExited) {
         childExited = true;
         childExitCode = code;
+      }
+      if (gpuRuntime.managedOllamaOrigin === targetOrigin) {
+        gpuRuntime.managedOllamaOrigin = '';
+        gpuRuntime.managedOllamaKvCacheType = '';
       }
     };
     child.on('exit', markExited);
@@ -1242,6 +1341,8 @@ async function ensureOllamaRunningImpl(cfgInput = null) {
     if (check.ok) {
       gpuRuntime.ollamaOfflineUntilTs = 0;
       gpuRuntime.ollamaOfflineEndpoint = '';
+      gpuRuntime.managedOllamaOrigin = targetOrigin;
+      gpuRuntime.managedOllamaKvCacheType = spawnKvCacheType;
       return { ok: true, running: true, startedNow: true, models: Array.isArray(check.data?.models) ? check.data.models : [] };
     }
     if (childExited) {
@@ -1621,12 +1722,29 @@ export async function getGpuStatusSnapshot(opts = {}) {
     hw,
   });
 
+  let statusEndpointOrigin = '';
+  try {
+    statusEndpointOrigin = new URL(cfg.gpuEndpoint || 'http://127.0.0.1:11434').origin;
+  } catch {}
+  if (probeConnRefused || !ollamaRunning) {
+    if (!statusEndpointOrigin || gpuRuntime.managedOllamaOrigin === statusEndpointOrigin) {
+      gpuRuntime.managedOllamaOrigin = '';
+      gpuRuntime.managedOllamaKvCacheType = '';
+    }
+  }
+  const isManagedOllama = Boolean(
+    statusEndpointOrigin &&
+    gpuRuntime.managedOllamaOrigin === statusEndpointOrigin &&
+    gpuRuntime.managedOllamaKvCacheType
+  );
   const ollamaDrift = diagnoseExternalOllamaDrift({
     cfg,
     psModels: psRes.data?.models || [],
     reconciledModels: loadedModels,
     hw,
     tagModels: tagsProbeOk ? (tagsRes.data?.models || []) : null,
+    isExternalOllama: !isManagedOllama,
+    kvCacheTypeConfirmed: isManagedOllama ? gpuRuntime.managedOllamaKvCacheType : '',
   });
 
   const liveActivity = getGpuLiveActivity();

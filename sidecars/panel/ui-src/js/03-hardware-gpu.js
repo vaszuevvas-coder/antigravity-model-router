@@ -287,6 +287,8 @@
       if (chkCritic) chkCritic.checked = s.gpuPostEditCritic !== false;
       const chkHfMirror = document.getElementById('chk-gpuPreferHfMirror');
       if (chkHfMirror) chkHfMirror.checked = Boolean(s && s.gpuPreferHfMirror);
+      const chkMoeOptIn = document.getElementById('chk-gpuMoeOptIn');
+      if (chkMoeOptIn) chkMoeOptIn.checked = Boolean(s && s.gpuMoeOptIn);
 
       const chkCpuPool = document.getElementById('chk-cpuMulticoreEnabled');
       if (chkCpuPool) chkCpuPool.checked = s.cpuMulticoreEnabled !== false;
@@ -406,6 +408,7 @@
       syncExpertInput('inp-gpuContextTokens', (s && s.gpuContextTokens) || cfg.gpuContextTokens || 4096);
       syncExpertInput('inp-gpuModelsDir', (s && s.gpuModelsDir !== undefined) ? s.gpuModelsDir : (cfg.gpuModelsDir || ''));
       syncExpertInput('inp-gpuOllamaDir', (s && s.gpuOllamaDir !== undefined) ? s.gpuOllamaDir : (cfg.gpuOllamaDir || ''));
+      syncGpuTuningBadges(s, cfg, capMb);
 
       const enabled = Boolean(s && s.gpuEnabled);
       const oll = (gpu && gpu.ollama) || {};
@@ -2125,6 +2128,99 @@
       updateState({ cpuMaxThreads: safeThreads });
     }
 
+    function resolveClientGpuContextTokensCeiling(vramMb, kvCacheType) {
+      const normKv = typeof kvCacheType === 'string' ? kvCacheType.trim().toLowerCase() : 'auto';
+      const effectiveKv = (normKv === 'q8_0' || normKv === 'q4_0') ? normKv : 'q4_0';
+      return (Number(vramMb || 0) >= 12288 && effectiveKv === 'q4_0') ? 65536 : 32768;
+    }
+
+    function resolveClientEffectiveVramCapMb(s, cfg, capMbOverride) {
+      const st = s || currentState || {};
+      const gpuCfg = cfg || {};
+      const rawVram = Number(capMbOverride || st.gpuMaxVramMb || gpuCfg.gpuMaxVramMb || 4096);
+      const hwMaxVram = (typeof currentHardwareCeilings !== 'undefined' && currentHardwareCeilings && Number(currentHardwareCeilings.maxVramMb) > 0)
+        ? Number(currentHardwareCeilings.maxVramMb)
+        : 0;
+      return hwMaxVram > 0 ? Math.min(rawVram, hwMaxVram) : rawVram;
+    }
+
+    function syncGpuTuningBadges(s, cfg, capMbOverride) {
+      const st = s || currentState || {};
+      const gpuCfg = cfg || {};
+      const effectiveVramMb = resolveClientEffectiveVramCapMb(st, gpuCfg, capMbOverride);
+      const kvSel = document.getElementById('sel-gpuKvCacheType');
+      const rawKv = String(st.gpuKvCacheType || gpuCfg.gpuKvCacheType || 'auto').trim().toLowerCase();
+      const normKv = (rawKv === 'q8_0' || rawKv === 'q4_0') ? rawKv : 'auto';
+      if (kvSel && document.activeElement !== kvSel) {
+        kvSel.value = normKv;
+      }
+      const activeKv = kvSel ? String(kvSel.value || normKv).trim().toLowerCase() : normKv;
+      const maxAllowedCtx = resolveClientGpuContextTokensCeiling(effectiveVramMb, activeKv);
+
+      const ctxInp = document.getElementById('inp-gpuContextTokens');
+      if (ctxInp) {
+        ctxInp.max = String(maxAllowedCtx);
+      }
+      const liveCtxRaw = ctxInp && String(ctxInp.value || '').trim() !== '' ? Number(ctxInp.value) : NaN;
+      const fallbackCtx = Number(st.gpuContextTokens || gpuCfg.gpuContextTokens || 4096);
+      const effectiveCtx = Number.isFinite(liveCtxRaw) && liveCtxRaw > 0
+        ? Math.min(Math.round(liveCtxRaw), maxAllowedCtx)
+        : Math.min(Number.isFinite(fallbackCtx) && fallbackCtx > 0 ? Math.round(fallbackCtx) : 4096, maxAllowedCtx);
+
+      const moeOn = Boolean(st.gpuMoeOptIn);
+      const moeBadge = document.getElementById('gpuMoeTtftBadge');
+      if (moeBadge) {
+        if (moeOn) {
+          moeBadge.style.display = 'block';
+          moeBadge.textContent = L(
+            '⏱ MoE RAM-офлоад активен: возможен повышенный TTFT первого префилла при подгрузке холодных экспертов из ОЗУ.',
+            '⏱ MoE RAM offload active: expect higher first-prefill TTFT while cold experts stream from system RAM.'
+          );
+        } else {
+          moeBadge.style.display = 'none';
+          moeBadge.textContent = '';
+        }
+      }
+
+      const kvBadge = document.getElementById('gpuKvQ4Badge');
+      if (kvBadge) {
+        const showQ4Badge = effectiveCtx > 32768 && (activeKv === 'q4_0' || activeKv === 'auto');
+        if (showQ4Badge) {
+          kvBadge.style.display = 'block';
+          kvBadge.textContent = L(
+            '⚡ Контекст >32K: активно авто-квантование KV-кэша q4_0 (экономия VRAM на контексте до 4×).',
+            '⚡ Context >32K: automatic q4_0 KV-cache quantization active (up to 4× VRAM context savings).'
+          );
+        } else {
+          kvBadge.style.display = 'none';
+          kvBadge.textContent = '';
+        }
+      }
+    }
+
+    function setGpuKvCacheType(rawVal) {
+      const normKv = typeof rawVal === 'string' ? rawVal.trim().toLowerCase() : 'auto';
+      const safeKv = (normKv === 'q8_0' || normKv === 'q4_0') ? normKv : 'auto';
+      const effectiveVramMb = resolveClientEffectiveVramCapMb(currentState, null, 0);
+      const maxAllowedCtx = resolveClientGpuContextTokensCeiling(effectiveVramMb, safeKv);
+      const patch = { gpuKvCacheType: safeKv };
+      const ctxInp = document.getElementById('inp-gpuContextTokens');
+      const rawInputCtx = ctxInp && String(ctxInp.value || '').trim() !== '' ? Number(ctxInp.value) : NaN;
+      if (ctxInp) {
+        ctxInp.max = String(maxAllowedCtx);
+        if (Number.isFinite(rawInputCtx) && rawInputCtx > maxAllowedCtx) {
+          ctxInp.value = String(maxAllowedCtx);
+        }
+      }
+      const curCtx = Number((currentState && currentState.gpuContextTokens) || 4096);
+      if (curCtx > maxAllowedCtx) {
+        patch.gpuContextTokens = maxAllowedCtx;
+        if (ctxInp) ctxInp.value = String(maxAllowedCtx);
+      }
+      syncGpuTuningBadges(Object.assign({}, currentState || {}, patch), null, effectiveVramMb);
+      updateState(patch);
+    }
+
     async function saveExpertGpuConfig() {
       const ep = String((document.getElementById('inp-gpuEndpoint') || {}).value || '').trim();
       if (ep && !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\]|::1)(:\d+)?(\/|$)/i.test(ep)) {
@@ -2133,15 +2229,23 @@
       }
       const chatSelect = document.getElementById('sel-gpuChatModel');
       const embedSelect = document.getElementById('sel-gpuEmbedModel');
+      const kvSelect = document.getElementById('sel-gpuKvCacheType');
+      const rawKv = String((kvSelect && kvSelect.value) || (currentState && currentState.gpuKvCacheType) || 'auto').trim().toLowerCase();
+      const safeKv = (rawKv === 'q8_0' || rawKv === 'q4_0') ? rawKv : 'auto';
+      const effectiveVramMb = resolveClientEffectiveVramCapMb(currentState, null, 0);
+      const maxAllowedCtx = resolveClientGpuContextTokensCeiling(effectiveVramMb, safeKv);
       const ctxInp = document.getElementById('inp-gpuContextTokens');
       const rawCtxStr = String((ctxInp && ctxInp.value) ?? '').trim();
       const rawCtxNum = rawCtxStr === '' ? NaN : Number(rawCtxStr);
       const fallbackCtx = Number((currentState && currentState.gpuContextTokens) || 4096);
       const safeCtxTokens = (Number.isFinite(rawCtxNum) && rawCtxNum > 0)
-        ? Math.max(2048, Math.min(32768, Math.round(rawCtxNum)))
-        : (Number.isFinite(fallbackCtx) && fallbackCtx >= 2048 ? Math.min(32768, Math.round(fallbackCtx)) : 4096);
-      if (ctxInp && (!Number.isFinite(rawCtxNum) || rawCtxNum <= 0)) {
-        ctxInp.value = String(safeCtxTokens);
+        ? Math.max(2048, Math.min(maxAllowedCtx, Math.round(rawCtxNum)))
+        : (Number.isFinite(fallbackCtx) && fallbackCtx >= 2048 ? Math.min(maxAllowedCtx, Math.round(fallbackCtx)) : 4096);
+      if (ctxInp) {
+        ctxInp.max = String(maxAllowedCtx);
+        if (!Number.isFinite(rawCtxNum) || rawCtxNum <= 0 || rawCtxNum > maxAllowedCtx) {
+          ctxInp.value = String(safeCtxTokens);
+        }
       }
       const patch = {
         gpuChatModel: String((chatSelect && chatSelect.value) || (currentState && currentState.gpuChatModel) || 'gemma4:12b').trim(),
@@ -2149,6 +2253,7 @@
         gpuKeepAlive: String((document.getElementById('inp-gpuKeepAlive') || {}).value || '15m').trim(),
         gpuEmbedKeepAlive: String((document.getElementById('inp-gpuEmbedKeepAlive') || {}).value || '90m').trim(),
         gpuContextTokens: safeCtxTokens,
+        gpuKvCacheType: safeKv,
         gpuOllamaDir: String((document.getElementById('inp-gpuOllamaDir') || {}).value || '').trim(),
         gpuModelsDir: String((document.getElementById('inp-gpuModelsDir') || {}).value || '').trim(),
       };

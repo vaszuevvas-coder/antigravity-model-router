@@ -169,6 +169,34 @@
       justify-content: flex-end;
     }
 
+    .gpu-tuning-badges {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .gpu-tuning-badge {
+      padding: 6px 9px;
+      border-radius: var(--r-sm);
+      font-size: 10.5px;
+      line-height: 1.38;
+      border: 1px solid var(--border-hairline);
+      background: var(--glass-inset);
+      color: var(--text-sub);
+    }
+
+    .gpu-tuning-badge.is-warn {
+      background: rgba(var(--warn-tint-rgb), 0.11);
+      border-color: rgba(var(--warn-tint-rgb), 0.42);
+      color: var(--c-amber-soft);
+    }
+
+    .gpu-tuning-badge.is-info {
+      background: rgba(var(--accent-rgb, 56, 189, 248), 0.10);
+      border-color: rgba(var(--accent-rgb, 56, 189, 248), 0.36);
+      color: var(--text-main);
+    }
+
     .sunken-box {
       background: var(--glass-inset) !important;
       border: 1px solid var(--border-hairline);

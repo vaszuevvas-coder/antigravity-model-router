@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-Jy3hjGb2jpWACBj0E6pJm7sDWjDlXH63RV9ebZo8XHU='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-sYBXZAZCk0GkWl1Rd8Mpzq0C69/lo5lVg56E7sTRrGE='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='4.5' y='5.5' width='14.5' height='5' rx='1.5' fill='%23f4f4f5'/%3E%3Crect x='21.5' y='5.5' width='6' height='5' rx='1.5' fill='%232dd4bf'/%3E%3Crect x='13.25' y='13' width='5.5' height='13.5' rx='1.5' fill='%23f4f4f5'/%3E%3C/svg%3E" />
@@ -677,6 +677,34 @@
       margin-top: 8px;
       display: flex;
       justify-content: flex-end;
+    }
+
+    .gpu-tuning-badges {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .gpu-tuning-badge {
+      padding: 6px 9px;
+      border-radius: var(--r-sm);
+      font-size: 10.5px;
+      line-height: 1.38;
+      border: 1px solid var(--border-hairline);
+      background: var(--glass-inset);
+      color: var(--text-sub);
+    }
+
+    .gpu-tuning-badge.is-warn {
+      background: rgba(var(--warn-tint-rgb), 0.11);
+      border-color: rgba(var(--warn-tint-rgb), 0.42);
+      color: var(--c-amber-soft);
+    }
+
+    .gpu-tuning-badge.is-info {
+      background: rgba(var(--accent-rgb, 56, 189, 248), 0.10);
+      border-color: rgba(var(--accent-rgb, 56, 189, 248), 0.36);
+      color: var(--text-main);
     }
 
     .sunken-box {
@@ -18721,8 +18749,27 @@
             <div style="display:flex; gap:5px;">
               <input type="text" id="inp-gpuKeepAlive" class="lg-input" placeholder="15m" aria-label="Keep-Alive для Chat-модели" title="Keep-Alive для Chat-модели" style="width:27%;" />
               <input type="text" id="inp-gpuEmbedKeepAlive" class="lg-input" placeholder="90m" aria-label="Keep-Alive для Embed-модели (gpuEmbedKeepAlive)" title="Keep-Alive для Embed-модели (gpuEmbedKeepAlive)" style="width:27%;" />
-              <input type="number" id="inp-gpuContextTokens" class="lg-input" min="2048" max="32768" step="1024" placeholder="4096" aria-label="Окно контекста Ollama (gpuContextTokens)" title="Окно контекста Ollama (gpuContextTokens)" style="width:46%;" />
+              <input type="number" id="inp-gpuContextTokens" class="lg-input" min="2048" max="65536" step="1024" placeholder="4096" aria-label="Окно контекста Ollama (gpuContextTokens)" title="Окно контекста Ollama (gpuContextTokens)" style="width:46%;" />
             </div>
+          </div>
+          <label style="display:flex; flex-direction:column; gap:3px;" title="Квантование KV-кэша Ollama: Авто использует q8_0 до 32K и переключается на q4_0 от 32K (до 64K при >=12 ГБ VRAM)">
+            <span>KV-кэш Ollama (<code>gpuKvCacheType</code>):</span>
+            <select id="sel-gpuKvCacheType" class="lg-input" data-change-action="setGpuKvCacheType" aria-label="Квантование KV-кэша Ollama (gpuKvCacheType)">
+              <option value="auto">Авто (q8_0 / q4_0 ≥32K)</option>
+              <option value="q8_0">q8_0 (точность, ≤32K)</option>
+              <option value="q4_0">q4_0 (4× экономия VRAM, до 64K)</option>
+            </select>
+          </label>
+          <label class="toggle-chip toggle-chip-inline" title="Опциональный режим MoE Split-Offload в Ollama (LLAMA_ARG_FIT): часть холодных экспертов хранится в системной RAM, возможен повышенный TTFT первого префилла">
+            <input type="checkbox" id="chk-gpuMoeOptIn" data-action="toggleOption" data-key="gpuMoeOptIn" />
+            <span class="toggle-chip-text">
+              <span class="toggle-chip-title">MoE Split-Offload (Opt-In)</span>
+              <span class="toggle-chip-sub">эксперты в RAM (LLAMA_ARG_FIT)</span>
+            </span>
+          </label>
+          <div id="gpuTuningBadgesWrap" class="gpu-tuning-badges" style="grid-column: 1 / -1;">
+            <div id="gpuMoeTtftBadge" class="gpu-tuning-badge is-warn" role="status" style="display: none;"></div>
+            <div id="gpuKvQ4Badge" class="gpu-tuning-badge is-info" role="status" style="display: none;"></div>
           </div>
           <div style="grid-column: 1 / -1; display:flex; flex-direction:column; gap:3px;">
             <label for="inp-gpuOllamaDir">Папка программы Ollama (<code>gpuOllamaDir</code>):</label>
@@ -21268,6 +21315,14 @@
       'Keep-Alive для Chat-модели': 'Keep-Alive for Chat model',
       'Keep-Alive для Embed-модели (gpuEmbedKeepAlive)': 'Keep-Alive for Embed model (gpuEmbedKeepAlive)',
       'Окно контекста Ollama (gpuContextTokens)': 'Ollama context window (gpuContextTokens)',
+      'KV-кэш Ollama (': 'Ollama KV-cache (',
+      'Квантование KV-кэша Ollama (gpuKvCacheType)': 'Ollama KV-cache quantization (gpuKvCacheType)',
+      'Квантование KV-кэша Ollama: Авто использует q8_0 до 32K и переключается на q4_0 от 32K (до 64K при >=12 ГБ VRAM)': 'Ollama KV-cache quantization: Auto uses q8_0 below 32K and switches to q4_0 at >=32K (up to 64K on >=12 GB VRAM)',
+      'Авто (q8_0 / q4_0 ≥32K)': 'Auto (q8_0 / q4_0 ≥32K)',
+      'q8_0 (точность, ≤32K)': 'q8_0 (precision, ≤32K)',
+      'q4_0 (4× экономия VRAM, до 64K)': 'q4_0 (4× VRAM savings, up to 64K)',
+      'эксперты в RAM (LLAMA_ARG_FIT)': 'RAM expert offload (LLAMA_ARG_FIT)',
+      'Опциональный режим MoE Split-Offload в Ollama (LLAMA_ARG_FIT): часть холодных экспертов хранится в системной RAM, возможен повышенный TTFT первого префилла': 'Opt-in Ollama MoE Split-Offload (LLAMA_ARG_FIT): cold experts offload to system RAM, expect higher first-prefill TTFT',
       'Авто (OLLAMA_MODELS / ~/.ollama/models)': 'Auto (OLLAMA_MODELS / ~/.ollama/models)',
       'Отложить или закрыть окно настройки (Esc)': 'Postpone or close setup wizard (Esc)',
       'Отключить правила экономии нового кода Ponytail': 'Disable Ponytail minimal-code rules',
@@ -29659,6 +29714,8 @@
       if (chkCritic) chkCritic.checked = s.gpuPostEditCritic !== false;
       const chkHfMirror = document.getElementById('chk-gpuPreferHfMirror');
       if (chkHfMirror) chkHfMirror.checked = Boolean(s && s.gpuPreferHfMirror);
+      const chkMoeOptIn = document.getElementById('chk-gpuMoeOptIn');
+      if (chkMoeOptIn) chkMoeOptIn.checked = Boolean(s && s.gpuMoeOptIn);
 
       const chkCpuPool = document.getElementById('chk-cpuMulticoreEnabled');
       if (chkCpuPool) chkCpuPool.checked = s.cpuMulticoreEnabled !== false;
@@ -29778,6 +29835,7 @@
       syncExpertInput('inp-gpuContextTokens', (s && s.gpuContextTokens) || cfg.gpuContextTokens || 4096);
       syncExpertInput('inp-gpuModelsDir', (s && s.gpuModelsDir !== undefined) ? s.gpuModelsDir : (cfg.gpuModelsDir || ''));
       syncExpertInput('inp-gpuOllamaDir', (s && s.gpuOllamaDir !== undefined) ? s.gpuOllamaDir : (cfg.gpuOllamaDir || ''));
+      syncGpuTuningBadges(s, cfg, capMb);
 
       const enabled = Boolean(s && s.gpuEnabled);
       const oll = (gpu && gpu.ollama) || {};
@@ -31497,6 +31555,99 @@
       updateState({ cpuMaxThreads: safeThreads });
     }
 
+    function resolveClientGpuContextTokensCeiling(vramMb, kvCacheType) {
+      const normKv = typeof kvCacheType === 'string' ? kvCacheType.trim().toLowerCase() : 'auto';
+      const effectiveKv = (normKv === 'q8_0' || normKv === 'q4_0') ? normKv : 'q4_0';
+      return (Number(vramMb || 0) >= 12288 && effectiveKv === 'q4_0') ? 65536 : 32768;
+    }
+
+    function resolveClientEffectiveVramCapMb(s, cfg, capMbOverride) {
+      const st = s || currentState || {};
+      const gpuCfg = cfg || {};
+      const rawVram = Number(capMbOverride || st.gpuMaxVramMb || gpuCfg.gpuMaxVramMb || 4096);
+      const hwMaxVram = (typeof currentHardwareCeilings !== 'undefined' && currentHardwareCeilings && Number(currentHardwareCeilings.maxVramMb) > 0)
+        ? Number(currentHardwareCeilings.maxVramMb)
+        : 0;
+      return hwMaxVram > 0 ? Math.min(rawVram, hwMaxVram) : rawVram;
+    }
+
+    function syncGpuTuningBadges(s, cfg, capMbOverride) {
+      const st = s || currentState || {};
+      const gpuCfg = cfg || {};
+      const effectiveVramMb = resolveClientEffectiveVramCapMb(st, gpuCfg, capMbOverride);
+      const kvSel = document.getElementById('sel-gpuKvCacheType');
+      const rawKv = String(st.gpuKvCacheType || gpuCfg.gpuKvCacheType || 'auto').trim().toLowerCase();
+      const normKv = (rawKv === 'q8_0' || rawKv === 'q4_0') ? rawKv : 'auto';
+      if (kvSel && document.activeElement !== kvSel) {
+        kvSel.value = normKv;
+      }
+      const activeKv = kvSel ? String(kvSel.value || normKv).trim().toLowerCase() : normKv;
+      const maxAllowedCtx = resolveClientGpuContextTokensCeiling(effectiveVramMb, activeKv);
+
+      const ctxInp = document.getElementById('inp-gpuContextTokens');
+      if (ctxInp) {
+        ctxInp.max = String(maxAllowedCtx);
+      }
+      const liveCtxRaw = ctxInp && String(ctxInp.value || '').trim() !== '' ? Number(ctxInp.value) : NaN;
+      const fallbackCtx = Number(st.gpuContextTokens || gpuCfg.gpuContextTokens || 4096);
+      const effectiveCtx = Number.isFinite(liveCtxRaw) && liveCtxRaw > 0
+        ? Math.min(Math.round(liveCtxRaw), maxAllowedCtx)
+        : Math.min(Number.isFinite(fallbackCtx) && fallbackCtx > 0 ? Math.round(fallbackCtx) : 4096, maxAllowedCtx);
+
+      const moeOn = Boolean(st.gpuMoeOptIn);
+      const moeBadge = document.getElementById('gpuMoeTtftBadge');
+      if (moeBadge) {
+        if (moeOn) {
+          moeBadge.style.display = 'block';
+          moeBadge.textContent = L(
+            '⏱ MoE RAM-офлоад активен: возможен повышенный TTFT первого префилла при подгрузке холодных экспертов из ОЗУ.',
+            '⏱ MoE RAM offload active: expect higher first-prefill TTFT while cold experts stream from system RAM.'
+          );
+        } else {
+          moeBadge.style.display = 'none';
+          moeBadge.textContent = '';
+        }
+      }
+
+      const kvBadge = document.getElementById('gpuKvQ4Badge');
+      if (kvBadge) {
+        const showQ4Badge = effectiveCtx > 32768 && (activeKv === 'q4_0' || activeKv === 'auto');
+        if (showQ4Badge) {
+          kvBadge.style.display = 'block';
+          kvBadge.textContent = L(
+            '⚡ Контекст >32K: активно авто-квантование KV-кэша q4_0 (экономия VRAM на контексте до 4×).',
+            '⚡ Context >32K: automatic q4_0 KV-cache quantization active (up to 4× VRAM context savings).'
+          );
+        } else {
+          kvBadge.style.display = 'none';
+          kvBadge.textContent = '';
+        }
+      }
+    }
+
+    function setGpuKvCacheType(rawVal) {
+      const normKv = typeof rawVal === 'string' ? rawVal.trim().toLowerCase() : 'auto';
+      const safeKv = (normKv === 'q8_0' || normKv === 'q4_0') ? normKv : 'auto';
+      const effectiveVramMb = resolveClientEffectiveVramCapMb(currentState, null, 0);
+      const maxAllowedCtx = resolveClientGpuContextTokensCeiling(effectiveVramMb, safeKv);
+      const patch = { gpuKvCacheType: safeKv };
+      const ctxInp = document.getElementById('inp-gpuContextTokens');
+      const rawInputCtx = ctxInp && String(ctxInp.value || '').trim() !== '' ? Number(ctxInp.value) : NaN;
+      if (ctxInp) {
+        ctxInp.max = String(maxAllowedCtx);
+        if (Number.isFinite(rawInputCtx) && rawInputCtx > maxAllowedCtx) {
+          ctxInp.value = String(maxAllowedCtx);
+        }
+      }
+      const curCtx = Number((currentState && currentState.gpuContextTokens) || 4096);
+      if (curCtx > maxAllowedCtx) {
+        patch.gpuContextTokens = maxAllowedCtx;
+        if (ctxInp) ctxInp.value = String(maxAllowedCtx);
+      }
+      syncGpuTuningBadges(Object.assign({}, currentState || {}, patch), null, effectiveVramMb);
+      updateState(patch);
+    }
+
     async function saveExpertGpuConfig() {
       const ep = String((document.getElementById('inp-gpuEndpoint') || {}).value || '').trim();
       if (ep && !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\]|::1)(:\d+)?(\/|$)/i.test(ep)) {
@@ -31505,15 +31656,23 @@
       }
       const chatSelect = document.getElementById('sel-gpuChatModel');
       const embedSelect = document.getElementById('sel-gpuEmbedModel');
+      const kvSelect = document.getElementById('sel-gpuKvCacheType');
+      const rawKv = String((kvSelect && kvSelect.value) || (currentState && currentState.gpuKvCacheType) || 'auto').trim().toLowerCase();
+      const safeKv = (rawKv === 'q8_0' || rawKv === 'q4_0') ? rawKv : 'auto';
+      const effectiveVramMb = resolveClientEffectiveVramCapMb(currentState, null, 0);
+      const maxAllowedCtx = resolveClientGpuContextTokensCeiling(effectiveVramMb, safeKv);
       const ctxInp = document.getElementById('inp-gpuContextTokens');
       const rawCtxStr = String((ctxInp && ctxInp.value) ?? '').trim();
       const rawCtxNum = rawCtxStr === '' ? NaN : Number(rawCtxStr);
       const fallbackCtx = Number((currentState && currentState.gpuContextTokens) || 4096);
       const safeCtxTokens = (Number.isFinite(rawCtxNum) && rawCtxNum > 0)
-        ? Math.max(2048, Math.min(32768, Math.round(rawCtxNum)))
-        : (Number.isFinite(fallbackCtx) && fallbackCtx >= 2048 ? Math.min(32768, Math.round(fallbackCtx)) : 4096);
-      if (ctxInp && (!Number.isFinite(rawCtxNum) || rawCtxNum <= 0)) {
-        ctxInp.value = String(safeCtxTokens);
+        ? Math.max(2048, Math.min(maxAllowedCtx, Math.round(rawCtxNum)))
+        : (Number.isFinite(fallbackCtx) && fallbackCtx >= 2048 ? Math.min(maxAllowedCtx, Math.round(fallbackCtx)) : 4096);
+      if (ctxInp) {
+        ctxInp.max = String(maxAllowedCtx);
+        if (!Number.isFinite(rawCtxNum) || rawCtxNum <= 0 || rawCtxNum > maxAllowedCtx) {
+          ctxInp.value = String(safeCtxTokens);
+        }
       }
       const patch = {
         gpuChatModel: String((chatSelect && chatSelect.value) || (currentState && currentState.gpuChatModel) || 'gemma4:12b').trim(),
@@ -31521,6 +31680,7 @@
         gpuKeepAlive: String((document.getElementById('inp-gpuKeepAlive') || {}).value || '15m').trim(),
         gpuEmbedKeepAlive: String((document.getElementById('inp-gpuEmbedKeepAlive') || {}).value || '90m').trim(),
         gpuContextTokens: safeCtxTokens,
+        gpuKvCacheType: safeKv,
         gpuOllamaDir: String((document.getElementById('inp-gpuOllamaDir') || {}).value || '').trim(),
         gpuModelsDir: String((document.getElementById('inp-gpuModelsDir') || {}).value || '').trim(),
       };
@@ -41504,12 +41664,24 @@
         setRamBudget(Number(target.value));
       } else if (target.getAttribute('data-change-action') === 'setCpuMaxThreads') {
         setCpuMaxThreads(Number(target.value));
+      } else if (target.getAttribute('data-change-action') === 'setGpuKvCacheType') {
+        setGpuKvCacheType(target.value);
+      } else if (target.id === 'inp-gpuContextTokens' && typeof syncGpuTuningBadges === 'function') {
+        syncGpuTuningBadges(currentState, null);
       } else if (target.getAttribute('data-change-action') === 'pgChangeDepth') {
         pgChangeDepth(target.value);
       } else if (target.getAttribute('data-change-action') === 'pgChangeNodeLimit') {
         pgChangeNodeLimit(target.value);
       } else if (target.getAttribute('data-change-action') === 'pgSelectWorkspace') {
         void pgSelectWorkspace(target.value);
+      }
+    });
+
+    document.addEventListener('input', function (ev) {
+      const target = ev.target;
+      if (!target || target.id !== 'inp-gpuContextTokens') return;
+      if (typeof syncGpuTuningBadges === 'function') {
+        syncGpuTuningBadges(currentState, null);
       }
     });
 
