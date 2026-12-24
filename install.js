@@ -21,6 +21,7 @@ import { findOllamaBinary } from './core/local-gpu-engine.mjs';
 import { buildPanelUi } from './core/panel-ui-builder.mjs';
 import { detectOsLocale, normalizeLang } from './core/i18n.mjs';
 import { atomicWriteJsonSync, safeReadJsonSync, sleepSync, withFileLockSync } from './core/safe-json.mjs';
+import { SqliteKnowledgeHub } from './core/sqlite-knowledge-hub.mjs';
 import {
   DEFAULT_PANEL_BLOCK_ORDER,
   PANEL_SPOILER_IDS,
@@ -286,6 +287,7 @@ export function maintainCacheDir(cacheDir) {
     vectorsPurged: 0,
     digestsPruned: 0,
     legacyRemoved: 0,
+    astPruned: 0,
   };
   if (typeof cacheDir !== 'string' || !cacheDir || !fs.existsSync(cacheDir)) return res;
 
@@ -593,6 +595,23 @@ export function maintainCacheDir(cacheDir) {
         } catch {}
       }
     } catch {}
+  }
+
+  // Prune stale/ephemeral workspaces in tunnel-knowledge.sqlite and compact WAL/DB
+  const sqliteDbPath = path.join(cacheDir, 'tunnel-knowledge.sqlite');
+  if (fs.existsSync(sqliteDbPath)) {
+    let hub = null;
+    try {
+      hub = new SqliteKnowledgeHub({ dbPath: sqliteDbPath });
+      const pruneRes = hub.pruneStaleAstMetaWorkspaces({ vacuum: true });
+      if (pruneRes?.ok) {
+        res.astPruned = Number(pruneRes.deletedRows || 0);
+      }
+    } catch {
+      // Ignore if SQLite DB is currently busy/locked by a live daemon
+    } finally {
+      try { hub?.close(); } catch {}
+    }
   }
 
   return res;
@@ -1391,20 +1410,21 @@ export function runInstall(rawOpts = {}) {
   // Чистка и обновление кэшей (.cache) The Tunnel v4.14.1: legacy priors/ledgers, старый f32bin-v1, нулевые repomap/digest
   const targetCacheStats = maintainCacheDir(path.join(destRoot, '.cache'));
   const localCacheStats = inPlace || !isDefaultTarget
-    ? { repomapsRemoved: 0, vectorsPurged: 0, digestsPruned: 0, legacyRemoved: 0 }
+    ? { repomapsRemoved: 0, vectorsPurged: 0, digestsPruned: 0, legacyRemoved: 0, astPruned: 0 }
     : maintainCacheDir(path.join(resolvedSrc, '.cache'));
   const totalRepomapsRemoved = targetCacheStats.repomapsRemoved + localCacheStats.repomapsRemoved;
   const totalVectorsPurged = targetCacheStats.vectorsPurged + localCacheStats.vectorsPurged;
   const totalDigestsPruned = targetCacheStats.digestsPruned + localCacheStats.digestsPruned;
   const totalLegacyRemoved = targetCacheStats.legacyRemoved + localCacheStats.legacyRemoved;
+  const totalAstPruned = (targetCacheStats.astPruned || 0) + (localCacheStats.astPruned || 0);
 
   for (const warn of warnings) {
     log(isRu ? `[!] Предупреждение: ${warn}` : `[!] Warning: ${warn}`);
   }
   log(
     isRu
-      ? `[✓] Обслуживание The Tunnel v4.14.1: удалено сирот=${orphansRemoved}, дублей скиллов v3.0=${globalDupesRemoved}, legacy-кэшей=${totalLegacyRemoved}, устаревших f32bin/json векторов=${totalVectorsPurged}, устаревших repomap=${totalRepomapsRemoved}, старых дайджестов=${totalDigestsPruned}`
-      : `[OK] The Tunnel v4.14.1 maintenance: orphansRemoved=${orphansRemoved}, dupSkills=${globalDupesRemoved}, legacyCaches=${totalLegacyRemoved}, staleVectors=${totalVectorsPurged}, staleRepomaps=${totalRepomapsRemoved}, prunedDigests=${totalDigestsPruned}`
+      ? `[✓] Обслуживание The Tunnel v4.14.1: удалено сирот=${orphansRemoved}, дублей скиллов v3.0=${globalDupesRemoved}, legacy-кэшей=${totalLegacyRemoved}, устаревших f32bin/json векторов=${totalVectorsPurged}, устаревших repomap=${totalRepomapsRemoved}, старых дайджестов=${totalDigestsPruned}, устаревших AST-записей=${totalAstPruned}`
+      : `[OK] The Tunnel v4.14.1 maintenance: orphansRemoved=${orphansRemoved}, dupSkills=${globalDupesRemoved}, legacyCaches=${totalLegacyRemoved}, staleVectors=${totalVectorsPurged}, staleRepomaps=${totalRepomapsRemoved}, prunedDigests=${totalDigestsPruned}, astPruned=${totalAstPruned}`
   );
   if (fallbackBackupState) {
     log(isRu ? `[✓] Пользовательские настройки восстановлены из резервной копии: ${fallbackBackupSource}` : `[OK] User settings restored from backup: ${fallbackBackupSource}`);

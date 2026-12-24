@@ -47,6 +47,83 @@ export const IGNORED_DIRS = new Set([
   'temp',
 ]);
 
+const DIST_DIR_PATTERN_RE = /^(?:dist|.+[-_.]dist|dist[-_.].+)$/i;
+const MINIFIED_ASSET_EXTS = new Set(['.js', '.mjs', '.cjs', '.css']);
+const MINIFIED_ASSET_MIN_BYTES = 32 * 1024;
+const MINIFIED_ASSET_MAX_BYTES_PER_LINE = 450;
+const EPHEMERAL_WORKSPACE_PATH_RE = /\.gemini\/antigravity(?:-(?:ide|cli))?\/(?:worktrees\/|brain\/[^/]+\/scratch(?:\/|$))/i;
+
+/**
+ * Checks whether a directory basename should be skipped during workspace discovery/indexing.
+ * Matches static IGNORED_DIRS plus dist-variant build folders (e.g. `workbench-dist`, `dist-ssr`)
+ * without matching words like `distributed` or `distance`.
+ * @param {string} [dirName='']
+ * @returns {boolean}
+ */
+export function isIgnoredDirName(dirName = '') {
+  const raw = String(dirName || '').trim();
+  if (!raw) return false;
+  const low = raw.toLowerCase();
+  return IGNORED_DIRS.has(raw) || IGNORED_DIRS.has(low) || DIST_DIR_PATTERN_RE.test(low);
+}
+
+/**
+ * Heuristic detector for large minified JS/CSS bundles (>=32 KB and >450 bytes/line)
+ * so AST/trigram indexing skips generated single-line bundles without dropping normal code.
+ * @param {Buffer|Uint8Array|string} bufOrText
+ * @param {string} [ext='']
+ * @param {number} [lineCount=0]
+ * @returns {boolean}
+ */
+export function isLikelyMinifiedAsset(bufOrText, ext = '', lineCount = 0) {
+  const normExt = String(ext || '').trim().toLowerCase();
+  if (!MINIFIED_ASSET_EXTS.has(normExt)) return false;
+  if (bufOrText === null || bufOrText === undefined) return false;
+
+  let byteLength = 0;
+  const isBuf = Buffer.isBuffer(bufOrText) || bufOrText instanceof Uint8Array;
+  if (isBuf) {
+    byteLength = bufOrText.byteLength;
+  } else if (typeof bufOrText === 'string') {
+    byteLength = Buffer.byteLength(bufOrText, 'utf8');
+  } else {
+    return false;
+  }
+  if (byteLength < MINIFIED_ASSET_MIN_BYTES) return false;
+
+  let lines = Number.isFinite(Number(lineCount)) && Number(lineCount) > 0
+    ? Math.floor(Number(lineCount))
+    : 0;
+  if (lines <= 0) {
+    let newlines = 0;
+    if (isBuf) {
+      for (let i = 0; i < bufOrText.length; i++) {
+        if (bufOrText[i] === 10) newlines += 1;
+      }
+    } else {
+      for (let i = 0; i < bufOrText.length; i++) {
+        if (bufOrText.charCodeAt(i) === 10) newlines += 1;
+      }
+    }
+    lines = newlines + 1;
+  }
+  return (byteLength / Math.max(1, lines)) > MINIFIED_ASSET_MAX_BYTES_PER_LINE;
+}
+
+/**
+ * Identifies ephemeral Antigravity worktrees and per-conversation brain scratch workspaces
+ * whose AST metadata should never pollute persistent SQLite caches.
+ * Never matches dev repos under `/.gemini/antigravity/scratch/` or `os.tmpdir()`.
+ * @param {string} [wsPath='']
+ * @returns {boolean}
+ */
+export function isEphemeralWorkspacePath(wsPath = '') {
+  const raw = String(wsPath || '').trim();
+  if (!raw) return false;
+  const norm = raw.replace(/\\/g, '/').toLowerCase();
+  return EPHEMERAL_WORKSPACE_PATH_RE.test(norm);
+}
+
 export const IGNORED_FILES = new Set([
   'package-lock.json',
   'pnpm-lock.yaml',

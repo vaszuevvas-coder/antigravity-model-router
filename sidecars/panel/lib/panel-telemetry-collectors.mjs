@@ -2262,7 +2262,7 @@ export async function discoverUserProjectsForGraph({
 
 const ramDeltaTrackerByPid = new Map();
 const MAX_TRACKED_RAM_PIDS = 32;
-const RAM_STATUS_GRACE_MS = 30_000;
+const RAM_STATUS_GRACE_MS = 90_000;
 let lastActiveRamCacheSnap = { ts: 0, pids: [], data: null };
 let ramCacheInFlight = null;
 
@@ -2338,9 +2338,16 @@ export async function safeGetRamCacheStatus(state = {}, opts = {}) {
       const probeTimeoutMs = Number.isFinite(Number(opts?.timeoutMs)) && Number(opts.timeoutMs) > 0
         ? Number(opts.timeoutMs)
         : 1800;
-      const liveResponses = (await Promise.all(candidates.map((c) => querySingleRamDaemon(c, probeTimeoutMs)))).filter(
-        (res) => res?.ok && res?.stats
+      const probeResults = await Promise.all(
+        candidates.map(async (c) => {
+          const meta = {};
+          const res = await querySingleRamDaemon(c, probeTimeoutMs, meta);
+          return { cand: c, res, meta };
+        })
       );
+      const liveResponses = probeResults
+        .map((p) => p.res)
+        .filter((res) => res?.ok && res?.stats);
       if (liveResponses.length > 0) {
         const now = Date.now();
         const primary = liveResponses[0];
@@ -2592,17 +2599,67 @@ export async function safeGetRamCacheStatus(state = {}, opts = {}) {
         };
         return resultPayload;
       }
+      const timedOutAlive = probeResults.filter(
+        (p) => p.meta?.reason === 'timeout' && p.cand?.pid != null && isPidAlive(p.cand.pid)
+      );
+      const hasTimedOutAlive = timedOutAlive.length > 0;
       // Keep active RAM status across transient /health timeouts while daemon PID is still alive
       if (
         lastActiveRamCacheSnap.data &&
         Date.now() - lastActiveRamCacheSnap.ts <= RAM_STATUS_GRACE_MS &&
-        (lastActiveRamCacheSnap.pids.some((p) => isPidAlive(p)) || candidates.some((c) => c?.pid != null && isPidAlive(c.pid)))
+        (hasTimedOutAlive ||
+          lastActiveRamCacheSnap.pids.some((p) => isPidAlive(p)) ||
+          candidates.some((c) => c?.pid != null && isPidAlive(c.pid)))
       ) {
         return {
           ...lastActiveRamCacheSnap.data,
+          ...(hasTimedOutAlive ? { busy: true, _isGraceSnap: true } : {}),
           enabled,
           budgetMb,
           totalRamMb,
+        };
+      }
+      // Cold-start busy daemon: live PID listening on port timed out while warming (never on ECONNREFUSED)
+      if (hasTimedOutAlive) {
+        const rawWsEntries = [];
+        if (Array.isArray(info.workspaces)) {
+          rawWsEntries.push(...info.workspaces);
+        }
+        for (const p of timedOutAlive) {
+          if (Array.isArray(p.cand?.workspaces)) {
+            rawWsEntries.push(...p.cand.workspaces);
+          }
+        }
+        const fallbackWorkspacesFromInfo = [];
+        const fallbackWsSeen = new Set();
+        for (const item of rawWsEntries) {
+          const rawWs = typeof item === 'string'
+            ? item
+            : (item && typeof item === 'object' ? (item.workspace || item.absRoot || item.rootDir || item.path || '') : '');
+          const cleanWs = String(rawWs || '').trim();
+          if (!cleanWs) continue;
+          const wsKey = process.platform === 'win32' ? cleanWs.toLowerCase() : cleanWs;
+          if (fallbackWsSeen.has(wsKey)) continue;
+          fallbackWsSeen.add(wsKey);
+          fallbackWorkspacesFromInfo.push({
+            workspace: cleanWs,
+            files: 0,
+            symbols: 0,
+            cacheMb: 0,
+            watching: false,
+          });
+        }
+        return {
+          enabled,
+          active: true,
+          busy: true,
+          _isGraceSnap: true,
+          budgetMb,
+          totalRamMb,
+          cacheUsedMb: 0,
+          savedTokensEstimate: 0,
+          workspaces: fallbackWorkspacesFromInfo,
+          instancesCount: timedOutAlive.length,
         };
       }
     } catch {}

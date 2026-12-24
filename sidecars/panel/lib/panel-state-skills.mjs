@@ -1774,18 +1774,32 @@ function clampDaemonTimeoutMs(rawTimeout, fallbackMs = 60000) {
   return Math.max(50, Math.floor(num));
 }
 
-export async function querySingleRamDaemon(inst, timeoutMs = 900) {
+export async function querySingleRamDaemon(inst, timeoutMs = 900, metaOut = null) {
+  const setMetaReason = (reason) => {
+    if (metaOut && typeof metaOut === 'object' && !metaOut.reason) {
+      metaOut.reason = reason;
+    }
+  };
   const port = Number(inst?.port);
-  if (!Number.isInteger(port) || port < 1 || port > 65535 || !inst?.token) return null;
-  if (inst.pid !== undefined && inst.pid !== null && !isPidAlive(inst.pid)) return null;
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || !inst?.token) {
+    setMetaReason('error');
+    return null;
+  }
+  if (inst.pid !== undefined && inst.pid !== null && !isPidAlive(inst.pid)) {
+    setMetaReason('dead_pid');
+    return null;
+  }
   const effectiveTimeoutMs = clampDaemonTimeoutMs(timeoutMs, 900);
   return new Promise((resolveReq) => {
     let settled = false;
     let req = null;
     let hardTimer = null;
-    const finish = (val) => {
+    const finish = (val, reason = '') => {
       if (settled) return;
       settled = true;
+      if (val === null && reason) {
+        setMetaReason(reason);
+      }
       if (hardTimer !== null) {
         clearTimeout(hardTimer);
         hardTimer = null;
@@ -1793,8 +1807,9 @@ export async function querySingleRamDaemon(inst, timeoutMs = 900) {
       resolveReq(val);
     };
     hardTimer = setTimeout(() => {
+      setMetaReason('timeout');
       try { req?.destroy(); } catch {}
-      finish(null);
+      finish(null, 'timeout');
     }, effectiveTimeoutMs);
     hardTimer.unref?.();
     try {
@@ -1818,33 +1833,45 @@ export async function querySingleRamDaemon(inst, timeoutMs = 900) {
             if (raw.length + c.length > 16 * 1024 * 1024) {
               tooLarge = true;
               try { r.destroy(); } catch {}
-              finish(null);
+              finish(null, 'error');
               return;
             }
             raw += c;
           });
-          r.on('error', () => finish(null));
+          r.on('error', () => finish(null, 'error'));
           r.on('close', () => {
-            if (!r.complete) finish(null);
+            if (!r.complete) finish(null, 'error');
           });
           r.on('end', () => {
             if (tooLarge) return;
+            const statusCode = Number(r.statusCode || 0);
+            if (statusCode && (statusCode < 200 || statusCode >= 300)) {
+              finish(null, 'http_error');
+              return;
+            }
             try {
               finish(JSON.parse(raw));
             } catch {
-              finish(null);
+              finish(null, 'parse_error');
             }
           });
         }
       );
       req.on('timeout', () => {
+        setMetaReason('timeout');
         try { req.destroy(); } catch {}
-        finish(null);
+        finish(null, 'timeout');
       });
-      req.on('error', () => finish(null));
+      req.on('error', (err) => {
+        const isConnRefused =
+          err?.code === 'ECONNREFUSED' ||
+          (Array.isArray(err?.errors) && err.errors.some((e) => e?.code === 'ECONNREFUSED'));
+        const reason = isConnRefused ? 'conn_refused' : 'error';
+        finish(null, reason);
+      });
       req.end();
     } catch {
-      finish(null);
+      finish(null, 'error');
     }
   });
 }

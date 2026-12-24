@@ -20,6 +20,9 @@ import {
   peekLspBridgeMod,
 } from './ram-lazy-deps.mjs';
 
+const HEALTH_SENTINEL_CACHE_TTL_MS = 5000;
+const healthSentinelSnapCache = new WeakMap();
+
 /**
  * Merges base Gold Context hint, RepairKV/Victory-Recipe recall hint, and Sentinel alert
  * within strict character budgets for PreInvocation prompt injection.
@@ -258,10 +261,19 @@ export async function dispatchIpcRouteWithDeps(method, url, body = {}, opts = {}
   if (method === 'GET' && url === '/health') {
     let sentinelSnap = null;
     if (sentinel && typeof sentinel.getStatusSnapshot === 'function') {
-      try {
-        sentinelSnap = await sentinel.getStatusSnapshot(resolveDefaultWorkspace(''), targetEngine);
-      } catch {
-        sentinelSnap = null;
+      const defaultWs = resolveDefaultWorkspace('');
+      const cacheKey = `${defaultWs}|${sentinel.currentState || ''}|${sentinel.lastPreemptTs || 0}|${sentinel.lastActivityTs || 0}`;
+      const now = Date.now();
+      const cached = healthSentinelSnapCache.get(sentinel);
+      if (cached && cached.key === cacheKey && (now - cached.ts) < HEALTH_SENTINEL_CACHE_TTL_MS) {
+        sentinelSnap = cached.snap;
+      } else {
+        try {
+          sentinelSnap = await sentinel.getStatusSnapshot(defaultWs, targetEngine);
+          healthSentinelSnapCache.set(sentinel, { key: cacheKey, ts: Date.now(), snap: sentinelSnap });
+        } catch {
+          sentinelSnap = null;
+        }
       }
     }
     return {
@@ -269,7 +281,7 @@ export async function dispatchIpcRouteWithDeps(method, url, body = {}, opts = {}
       body: {
         ok: true,
         pid: process.pid,
-        stats: targetEngine.getStats(),
+        stats: targetEngine.getStats({ skipFsProbe: true }),
         cpu: getCpuStatusSnapshotFn(),
         sentinel: sentinelSnap,
       },

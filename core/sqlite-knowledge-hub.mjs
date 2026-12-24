@@ -15,6 +15,7 @@ import { expandQueryBilingualStems } from './cpu-reranker.mjs';
 import { safeReadJsonSync, sleepSync, updateJsonAtomicSync } from './safe-json.mjs';
 import { resolveTunnelCacheDir } from './cache-dir.mjs';
 import { detectRemoteUncHost, redactSecretsInText } from './security-guard.mjs';
+import { isEphemeralWorkspacePath } from './ram/ram-index-helpers.mjs';
 
 let DatabaseSyncCtor = null;
 try {
@@ -843,6 +844,7 @@ export class SqliteKnowledgeHub {
     this.maxTracesPerWs = clampInt(safeOpts.maxTracesPerWs, 10, 5000, 5000);
     this.maxTracesGlobal = clampInt(safeOpts.maxTracesGlobal, 20, 15_000, 15_000);
     this._traceWriteCount = 0;
+    this._lastAstPruneTs = 0;
     this.db = null;
     this._stmtCache = new Map();
     this._stmtCacheDb = null;
@@ -1286,6 +1288,9 @@ export class SqliteKnowledgeHub {
 
   saveAstMetaBatch(wsPath = '', entries = []) {
     const wsKey = normWsKey(wsPath);
+    if (isEphemeralWorkspacePath(wsPath) || isEphemeralWorkspacePath(wsKey)) {
+      return { ok: true, saved: 0, skipped: 'ephemeral' };
+    }
     const list = Array.isArray(entries) ? entries : [];
     if (!wsKey || list.length === 0) return { ok: false, saved: 0 };
 
@@ -1338,6 +1343,7 @@ export class SqliteKnowledgeHub {
           try { db.exec('ROLLBACK;'); } catch {}
           throw err;
         }
+        try { this.maybeAutoPruneAstMeta(); } catch {}
         return { ok: true, saved: toSave.length };
       } catch (err) {
         if (isTransientSqliteBusy(err)) {
@@ -1386,6 +1392,7 @@ export class SqliteKnowledgeHub {
             }
           } catch {}
         }
+        try { this.maybeAutoPruneAstMeta(); } catch {}
         return out;
       } catch {
         return out;
@@ -1401,6 +1408,195 @@ export class SqliteKnowledgeHub {
       if (val && val.sha1 && val.meta) out.set(rel, { sha1: val.sha1, meta: val.meta });
     }
     return out;
+  }
+
+  /**
+   * Prunes stale, missing, ephemeral, or over-quota workspaces from `ast_meta_cache`
+   * and optionally runs WAL truncate + VACUUM to reclaim SQLite disk space.
+   * @param {{ maxWorkspaces?: number, maxAgeMs?: number, removeMissing?: boolean, removeEphemeral?: boolean, vacuum?: boolean, nowMs?: number }} [opts={}]
+   * @returns {{ ok: boolean, prunedWorkspaces: number, deletedRows: number, vacuumed: boolean, error?: string, transient?: boolean }}
+   */
+  pruneStaleAstMetaWorkspaces(opts = {}) {
+    const safeOpts = asObj(opts);
+    const maxWorkspaces = Number.isFinite(Number(safeOpts.maxWorkspaces))
+      ? Math.max(0, Math.floor(Number(safeOpts.maxWorkspaces)))
+      : 40;
+    const maxAgeMs = Number.isFinite(Number(safeOpts.maxAgeMs))
+      ? Math.max(0, Number(safeOpts.maxAgeMs))
+      : 14 * 24 * 60 * 60 * 1000;
+    const removeMissing = safeOpts.removeMissing !== false;
+    const removeEphemeral = safeOpts.removeEphemeral !== false;
+    const vacuum = safeOpts.vacuum === true;
+    const now = Number.isFinite(Number(safeOpts.nowMs)) ? Number(safeOpts.nowMs) : Date.now();
+
+    const isUncWsKey = (k) => /^[\\/]{2}/.test(k) || Boolean(detectRemoteUncHost(k));
+    const selectStaleWsKeys = (groups) => {
+      const stale = [];
+      let keptCount = 0;
+      for (const g of groups) {
+        const wsKey = asStr(g.wsKey);
+        const lastTs = finiteNum(g.lastTs, 0);
+        let isStale = false;
+        if (removeEphemeral && isEphemeralWorkspacePath(wsKey)) {
+          isStale = true;
+        } else if (removeMissing && !isUncWsKey(wsKey) && !existsSync(wsKey)) {
+          isStale = true;
+        } else if (maxAgeMs > 0 && now - lastTs > maxAgeMs) {
+          isStale = true;
+        } else if (keptCount >= maxWorkspaces) {
+          isStale = true;
+        }
+        if (isStale) {
+          stale.push(wsKey);
+        } else {
+          keptCount += 1;
+        }
+      }
+      return stale;
+    };
+
+    const db = this._ensureDb();
+    if (db) {
+      try {
+        const rows = this._prepare(
+          db,
+          'SELECT ws_key, COUNT(*) AS cnt, MAX(updated_at) AS last_ts FROM ast_meta_cache GROUP BY ws_key ORDER BY last_ts DESC'
+        ).all();
+        const groups = rows.map((r) => ({
+          wsKey: asStr(r.ws_key),
+          cnt: finiteNum(r.cnt, 0),
+          lastTs: finiteNum(r.last_ts, 0),
+        }));
+        const staleWsKeys = selectStaleWsKeys(groups);
+
+        let prunedWorkspaces = 0;
+        let deletedRows = 0;
+        if (staleWsKeys.length > 0) {
+          const delStmt = this._prepare(db, 'DELETE FROM ast_meta_cache WHERE ws_key = ?');
+          const BATCH_SIZE = 50;
+          for (let i = 0; i < staleWsKeys.length; i += BATCH_SIZE) {
+            const batch = staleWsKeys.slice(i, i + BATCH_SIZE);
+            db.exec('BEGIN IMMEDIATE;');
+            try {
+              for (const wsKey of batch) {
+                const info = delStmt.run(wsKey);
+                deletedRows += Number(info?.changes || 0);
+                prunedWorkspaces += 1;
+              }
+              db.exec('COMMIT;');
+            } catch (txErr) {
+              try { db.exec('ROLLBACK;'); } catch {}
+              throw txErr;
+            }
+          }
+        }
+
+        let vacuumed = false;
+        if (vacuum) {
+          let shouldVacuum = deletedRows > 0;
+          if (!shouldVacuum) {
+            try {
+              const freeRow = db.prepare('PRAGMA freelist_count').get();
+              const pageRow = db.prepare('PRAGMA page_count').get();
+              const freePages = finiteNum(freeRow?.freelist_count, 0);
+              const totalPages = finiteNum(pageRow?.page_count, 0);
+              if (freePages >= 1000 || (totalPages > 200 && freePages > totalPages * 0.2)) {
+                shouldVacuum = true;
+              }
+            } catch {}
+          }
+          if (shouldVacuum) {
+            try {
+              db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+              db.exec('VACUUM;');
+              vacuumed = true;
+            } catch {}
+          }
+        }
+        return { ok: true, prunedWorkspaces, deletedRows, vacuumed };
+      } catch (err) {
+        if (isTransientSqliteBusy(err)) {
+          return { ok: false, error: 'sqlite_busy', transient: true, prunedWorkspaces: 0, deletedRows: 0, vacuumed: false };
+        }
+        return { ok: false, error: err?.message || 'SQLite prune error', prunedWorkspaces: 0, deletedRows: 0, vacuumed: false };
+      }
+    }
+    if (this.backend !== 'json_fallback') {
+      return { ok: false, error: 'sqlite_busy', transient: true, prunedWorkspaces: 0, deletedRows: 0, vacuumed: false };
+    }
+
+    let prunedWorkspaces = 0;
+    let deletedRows = 0;
+    const persisted = this._updateFallbackDoc((doc) => {
+      const astMeta = asObj(doc.astMeta);
+      const groups = [];
+      for (const [wsKey, wsEntries] of Object.entries(astMeta)) {
+        if (UNSAFE_KEYS.has(wsKey)) continue;
+        const mapObj = asObj(wsEntries);
+        const vals = Object.values(mapObj);
+        let lastTs = 0;
+        for (const v of vals) {
+          const ts = finiteNum(v?.updatedAt, 0);
+          if (ts > lastTs) lastTs = ts;
+        }
+        groups.push({ wsKey, cnt: vals.length, lastTs });
+      }
+      groups.sort((a, b) => b.lastTs - a.lastTs);
+      const staleWsKeys = selectStaleWsKeys(groups);
+      for (const wsKey of staleWsKeys) {
+        const cnt = Object.keys(asObj(astMeta[wsKey])).length;
+        delete astMeta[wsKey];
+        prunedWorkspaces += 1;
+        deletedRows += cnt;
+      }
+      doc.astMeta = astMeta;
+      return doc;
+    });
+    if (!persisted) {
+      return { ok: false, error: 'fallback_write_error', prunedWorkspaces: 0, deletedRows: 0, vacuumed: false };
+    }
+    return { ok: true, prunedWorkspaces, deletedRows, vacuumed: false };
+  }
+
+  /**
+   * Rate-limited (at most once per 6h) non-vacuuming auto-pruner for `ast_meta_cache`.
+   * Triggers `pruneStaleAstMetaWorkspaces({ vacuum: false })` only when total rows > 30,000.
+   */
+  maybeAutoPruneAstMeta({ minIntervalMs = 6 * 60 * 60 * 1000, rowThreshold = 30_000 } = {}) {
+    const now = Date.now();
+    if (this._lastAstPruneTs > 0 && now - this._lastAstPruneTs < minIntervalMs) {
+      return { ok: true, skipped: 'rate_limited', prunedWorkspaces: 0, deletedRows: 0, vacuumed: false };
+    }
+    this._lastAstPruneTs = now;
+
+    const db = this._ensureDb();
+    if (db) {
+      try {
+        const row = this._prepare(db, 'SELECT COUNT(*) AS cnt FROM ast_meta_cache').get();
+        const cnt = finiteNum(row?.cnt, 0);
+        if (cnt <= rowThreshold) {
+          return { ok: true, skipped: 'below_threshold', rowCount: cnt, prunedWorkspaces: 0, deletedRows: 0, vacuumed: false };
+        }
+        return this.pruneStaleAstMetaWorkspaces({ vacuum: false });
+      } catch (err) {
+        if (isTransientSqliteBusy(err)) {
+          return { ok: false, error: 'sqlite_busy', transient: true, prunedWorkspaces: 0, deletedRows: 0, vacuumed: false };
+        }
+        return { ok: false, error: err?.message || 'SQLite auto-prune error', prunedWorkspaces: 0, deletedRows: 0, vacuumed: false };
+      }
+    }
+    if (this.backend !== 'json_fallback') {
+      return { ok: false, error: 'sqlite_busy', transient: true, prunedWorkspaces: 0, deletedRows: 0, vacuumed: false };
+    }
+    const doc = this._readFallbackDoc();
+    let totalRows = 0;
+    for (const v of Object.values(asObj(doc.astMeta))) {
+      totalRows += Object.keys(asObj(v)).length;
+    }
+    if (totalRows <= rowThreshold) {
+      return { ok: true, skipped: 'below_threshold', rowCount: totalRows, prunedWorkspaces: 0, deletedRows: 0, vacuumed: false };
+    }
+    return this.pruneStaleAstMetaWorkspaces({ vacuum: false });
   }
 
   // --------------------------------------------------------------------------

@@ -33,6 +33,9 @@ import {
   IGNORED_FILES,
   TEXT_EXTENSIONS,
   CODE_EXTENSIONS,
+  isIgnoredDirName,
+  isLikelyMinifiedAsset,
+  isEphemeralWorkspacePath,
   buildLineOffsets,
   resolveMaxTrigramsForExt,
   extractTrigrams,
@@ -405,6 +408,7 @@ export class RamMemoryEngine {
         warmedAt: 0,
         partialLazyLoad: false,
         lastAccessTs: Date.now(),
+        _lastExistsCheckTs: Date.now(),
         totalBytes: 0,
         epoch: 0,
         warmSeq: 0,
@@ -885,7 +889,7 @@ export class RamMemoryEngine {
     if (!relPath || sizeBytes <= 0 || sizeBytes > MAX_SINGLE_FILE_BYTES) return false;
     const parts = relPath.split('/');
     for (let i = 0; i < parts.length - 1; i++) {
-      if (IGNORED_DIRS.has(parts[i])) return false;
+      if (isIgnoredDirName(parts[i])) return false;
     }
     const base = parts[parts.length - 1];
     if (IGNORED_FILES.has(base)) return false;
@@ -998,8 +1002,19 @@ export class RamMemoryEngine {
 
     const sha1 = computeBufSha1(buf);
     const ext = path.extname(relPath).toLowerCase();
-    const text = buf.toString('utf8');
     const lineOffsets = buildLineOffsets(buf);
+    if (isLikelyMinifiedAsset(buf, ext, lineOffsets.length)) {
+      if (prev) {
+        this.removeEntry(ws, prev.relPath, {
+          purgeIncoming: prev.relPath !== relPath,
+          rebuildDeps: Boolean(rebuildDeps),
+        });
+      } else {
+        this.removeEntry(ws, relPath, { rebuildDeps: Boolean(rebuildDeps) });
+      }
+      return null;
+    }
+    const text = buf.toString('utf8');
 
     let symbols = [];
     let imports = [];
@@ -1296,7 +1311,7 @@ export class RamMemoryEngine {
           scanned += 1;
           const fullPath = path.join(cur, ent.name);
           if (ent.isDirectory()) {
-            if (!IGNORED_DIRS.has(ent.name)) queue.push(fullPath);
+            if (!isIgnoredDirName(ent.name)) queue.push(fullPath);
           } else if (ent.isFile()) {
             const lowerName = ent.name.toLowerCase();
             if (lowerName === '.agentignore' || lowerName === '.rooignore') {
@@ -1327,7 +1342,7 @@ export class RamMemoryEngine {
     const onWatchEvent = (_eventType, filename) => {
       if (!filename) return;
       const rel = String(filename).replace(/\\/g, '/').replace(/^\.\//, '');
-      if (!rel || rel.split('/').some((seg) => IGNORED_DIRS.has(seg))) return;
+      if (!rel || rel.split('/').some((seg) => isIgnoredDirName(seg))) return;
 
       const existingTimer = ws.watchTimers.get(rel);
       if (existingTimer) {
@@ -1421,7 +1436,55 @@ export class RamMemoryEngine {
       }
       for (const ent of entries) {
         if (ent.isDirectory()) {
-          if (!IGNORED_DIRS.has(ent.name)) {
+          if (!isIgnoredDirName(ent.name)) {
+            queue.push(path.join(dir, ent.name));
+          }
+        } else if (ent.isFile()) {
+          const fullPath = path.join(dir, ent.name);
+          const relPath = toRelPath(ws.absRoot, fullPath);
+          if (IGNORED_FILES.has(ent.name)) continue;
+          const ext = path.extname(ent.name).toLowerCase();
+          if (TEXT_EXTENSIONS.has(ext) || ent.name === 'Dockerfile' || ent.name === 'Makefile') {
+            discovered.set(relPath, { fullPath, ext });
+          }
+          if (discovered.size >= maxFiles) break;
+        }
+      }
+    }
+    return discovered;
+  }
+
+  /**
+   * Asynchronously discovers matching indexable files with cooperative event-loop yields (>=12ms)
+   * so /health pings stay responsive during large workspace walks.
+   * @param {object} ws
+   * @param {number} [maxFiles=DEFAULT_MAX_FILES_PER_WS]
+   * @param {(() => boolean)|null} [checkAbort=null]
+   * @returns {Promise<Map<string, { fullPath: string, ext: string }>|null>}
+   */
+  async _discoverWorkspaceFilesAsync(ws, maxFiles = DEFAULT_MAX_FILES_PER_WS, checkAbort = null) {
+    const yieldEventLoop = () => new Promise((r) => setImmediate(r));
+    let lastYieldTs = Date.now();
+    const queue = [ws.absRoot];
+    const discovered = new Map();
+    while (queue.length > 0 && discovered.size < maxFiles) {
+      if (checkAbort && checkAbort()) return null;
+      if (Date.now() - lastYieldTs >= 12) {
+        await yieldEventLoop();
+        lastYieldTs = Date.now();
+        if (checkAbort && checkAbort()) return null;
+      }
+      const dir = queue.pop();
+      let entries;
+      try {
+        entries = await fs.promises.readdir(dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      if (checkAbort && checkAbort()) return null;
+      for (const ent of entries) {
+        if (ent.isDirectory()) {
+          if (!isIgnoredDirName(ent.name)) {
             queue.push(path.join(dir, ent.name));
           }
         } else if (ent.isFile()) {
@@ -1446,6 +1509,7 @@ export class RamMemoryEngine {
    */
   _loadCachedAstMap(ws) {
     if (!this.sqliteKnowledgeEnabled || !this.knowledgeHub) return new Map();
+    if (isEphemeralWorkspacePath(ws?.absRoot)) return new Map();
     try {
       this.knowledgeHub.hydrateRepairIndex(this.repairIndex, ws.absRoot);
       return this.knowledgeHub.loadAstMetaMap(ws.absRoot) || new Map();
@@ -1469,7 +1533,8 @@ export class RamMemoryEngine {
     }
 
     const discovered = this._discoverWorkspaceFiles(ws, maxFiles);
-    const cachedAstMap = this._loadCachedAstMap(ws);
+    const skipAstSqlite = isEphemeralWorkspacePath(ws.absRoot);
+    const cachedAstMap = skipAstSqlite ? new Map() : this._loadCachedAstMap(ws);
     const cpuCfg = loadCpuConfig();
     const newAstEntries = [];
 
@@ -1506,6 +1571,10 @@ export class RamMemoryEngine {
       } catch {
         continue;
       }
+      if (isLikelyMinifiedAsset(buf, ext)) {
+        if (prev) this.removeEntry(ws, prev.relPath, { rebuildDeps: false });
+        continue;
+      }
       let precomputedMeta = null;
       if (CODE_EXTENSIONS.has(ext)) {
         const sha1 = computeBufSha1(buf);
@@ -1516,7 +1585,7 @@ export class RamMemoryEngine {
         } else {
           try {
             precomputedMeta = extractFileAllMetadata(ext, buf.toString('utf8'));
-            if (this.sqliteKnowledgeEnabled && this.knowledgeHub && precomputedMeta) {
+            if (!skipAstSqlite && this.sqliteKnowledgeEnabled && this.knowledgeHub && precomputedMeta) {
               newAstEntries.push({
                 relPath,
                 sha1,
@@ -1540,7 +1609,7 @@ export class RamMemoryEngine {
       });
     }
 
-    if (newAstEntries.length > 0 && this.sqliteKnowledgeEnabled && this.knowledgeHub) {
+    if (!skipAstSqlite && newAstEntries.length > 0 && this.sqliteKnowledgeEnabled && this.knowledgeHub) {
       try {
         this.knowledgeHub.saveAstMetaBatch(ws.absRoot, newAstEntries);
       } catch {
@@ -1607,13 +1676,60 @@ export class RamMemoryEngine {
     const startWarmSeq = ws.warmSeq || 0;
     let warmSucceeded = false;
     const batchId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const yieldEventLoop = () => new Promise((r) => setImmediate(r));
+    const isEvicted = () => this.workspaces.get(ws.wsKey) !== ws || ws.epoch !== startEpoch;
+    const isSuperseded = () => (ws.warmSeq || 0) !== startWarmSeq;
+    const buildEvictedResult = () => ({
+      ok: false,
+      evicted: true,
+      workspace: ws.absRoot,
+      filesLoaded: 0,
+      symbolsCount: 0,
+      usedMb: 0,
+      budgetMb: this.budgetMb,
+      elapsedMs: Date.now() - startMs,
+    });
+    const buildSupersededResult = (parallelParsedCount = 0) => {
+      if (startWatcher || ws._wantWatcherOnWarm) {
+        this.ensureWatcher(ws);
+      }
+      warmSucceeded = true;
+      let symbolsCount = 0;
+      for (const e of ws.files.values()) symbolsCount += e.symbols.length;
+      return {
+        ok: true,
+        workspace: ws.absRoot,
+        filesLoaded: ws.files.size,
+        symbolsCount,
+        trigramsIndexed: ws.trigramIndex.size,
+        parallelParsedCount,
+        usedMb: Number((ws.totalBytes / (1024 * 1024)).toFixed(2)),
+        budgetMb: this.budgetMb,
+        elapsedMs: Date.now() - startMs,
+      };
+    };
+
     const runPromise = (async () => {
-      const discovered = this._discoverWorkspaceFiles(ws, maxFiles);
-      const cachedAstMap = this._loadCachedAstMap(ws);
+      const discovered = await this._discoverWorkspaceFilesAsync(ws, maxFiles, () => isEvicted() || isSuperseded());
+      if (isEvicted() || !discovered) {
+        return isEvicted() ? buildEvictedResult() : buildSupersededResult(0);
+      }
+      if (isSuperseded()) {
+        return buildSupersededResult(0);
+      }
+      const skipAstSqlite = isEphemeralWorkspacePath(ws.absRoot);
+      const cachedAstMap = skipAstSqlite ? new Map() : this._loadCachedAstMap(ws);
       const cpuCfg = loadCpuConfig();
 
+      let lastYieldTs = Date.now();
       const changedFiles = [];
       for (const [relPath, { fullPath, ext }] of discovered.entries()) {
+        if (Date.now() - lastYieldTs >= 12) {
+          await yieldEventLoop();
+          lastYieldTs = Date.now();
+          if (isEvicted()) return buildEvictedResult();
+          if (isSuperseded()) return buildSupersededResult(0);
+        }
         let stat;
         try {
           stat = fs.statSync(fullPath);
@@ -1644,6 +1760,10 @@ export class RamMemoryEngine {
         try {
           buf = fs.readFileSync(fullPath);
         } catch {
+          continue;
+        }
+        if (isLikelyMinifiedAsset(buf, ext)) {
+          if (prev) this.removeEntry(ws, prev.relPath, { rebuildDeps: false });
           continue;
         }
         changedFiles.push({ relPath, fullPath, ext, stat, buf });
@@ -1702,37 +1822,12 @@ export class RamMemoryEngine {
         }
       }
 
-      if (this.workspaces.get(ws.wsKey) !== ws || ws.epoch !== startEpoch) {
-        return {
-          ok: false,
-          evicted: true,
-          workspace: ws.absRoot,
-          filesLoaded: 0,
-          symbolsCount: 0,
-          usedMb: 0,
-          budgetMb: this.budgetMb,
-          elapsedMs: Date.now() - startMs,
-        };
+      if (isEvicted()) {
+        return buildEvictedResult();
       }
 
-      if ((ws.warmSeq || 0) !== startWarmSeq) {
-        if (startWatcher || ws._wantWatcherOnWarm) {
-          this.ensureWatcher(ws);
-        }
-        warmSucceeded = true;
-        let symbolsCount = 0;
-        for (const e of ws.files.values()) symbolsCount += e.symbols.length;
-        return {
-          ok: true,
-          workspace: ws.absRoot,
-          filesLoaded: ws.files.size,
-          symbolsCount,
-          trigramsIndexed: ws.trigramIndex.size,
-          parallelParsedCount: filteredBatch.length,
-          usedMb: Number((ws.totalBytes / (1024 * 1024)).toFixed(2)),
-          budgetMb: this.budgetMb,
-          elapsedMs: Date.now() - startMs,
-        };
+      if (isSuperseded()) {
+        return buildSupersededResult(filteredBatch.length);
       }
 
       if (filteredBatch.length > 0) {
@@ -1741,7 +1836,7 @@ export class RamMemoryEngine {
           if (item?.relPath && item?.meta) {
             metaByRel.set(item.relPath, item.meta);
             const fRec = changedByRel.get(item.relPath);
-            if (fRec?.sha1) {
+            if (!skipAstSqlite && fRec?.sha1) {
               newAstEntries.push({
                 relPath: item.relPath,
                 sha1: fRec.sha1,
@@ -1753,7 +1848,7 @@ export class RamMemoryEngine {
             }
           }
         }
-        if (newAstEntries.length > 0 && this.sqliteKnowledgeEnabled && this.knowledgeHub) {
+        if (!skipAstSqlite && newAstEntries.length > 0 && this.sqliteKnowledgeEnabled && this.knowledgeHub) {
           try {
             this.knowledgeHub.saveAstMetaBatch(ws.absRoot, newAstEntries);
           } catch {
@@ -1762,20 +1857,18 @@ export class RamMemoryEngine {
         }
       }
 
-      if (this.workspaces.get(ws.wsKey) !== ws || ws.epoch !== startEpoch) {
-        return {
-          ok: false,
-          evicted: true,
-          workspace: ws.absRoot,
-          filesLoaded: 0,
-          symbolsCount: 0,
-          usedMb: 0,
-          budgetMb: this.budgetMb,
-          elapsedMs: Date.now() - startMs,
-        };
+      if (isEvicted()) {
+        return buildEvictedResult();
       }
 
+      lastYieldTs = Date.now();
       for (const f of changedFiles) {
+        if (Date.now() - lastYieldTs >= 12) {
+          await yieldEventLoop();
+          lastYieldTs = Date.now();
+          if (isEvicted()) return buildEvictedResult();
+          if (isSuperseded()) return buildSupersededResult(filteredBatch.length);
+        }
         let liveStat = null;
         try {
           liveStat = fs.statSync(f.fullPath);
@@ -1801,6 +1894,12 @@ export class RamMemoryEngine {
       }
 
       for (const existingRel of Array.from(ws.files.keys())) {
+        if (Date.now() - lastYieldTs >= 12) {
+          await yieldEventLoop();
+          lastYieldTs = Date.now();
+          if (isEvicted()) return buildEvictedResult();
+          if (isSuperseded()) return buildSupersededResult(filteredBatch.length);
+        }
         if (!discovered.has(existingRel)) {
           let isRegularFile = false;
           try {
@@ -2478,16 +2577,22 @@ export class RamMemoryEngine {
 
   /**
    * Returns full live memory telemetry across all cached workspaces.
+   * @param {{ skipFsProbe?: boolean }} [options={}]
    */
-  getStats() {
+  getStats({ skipFsProbe = false } = {}) {
     const procMem = process.memoryUsage();
+    const nowMs = Date.now();
     const workspaces = [];
     let arenaBytes = 0;
     let csrBytes = 0;
     for (const ws of Array.from(this.workspaces.values())) {
-      if (!fs.existsSync(ws.absRoot)) {
-        this.evict(ws.absRoot);
-        continue;
+      const shouldProbeFs = !skipFsProbe || !ws._lastExistsCheckTs || (nowMs - ws._lastExistsCheckTs >= 15_000);
+      if (shouldProbeFs) {
+        ws._lastExistsCheckTs = nowMs;
+        if (!fs.existsSync(ws.absRoot)) {
+          this.evict(ws.absRoot);
+          continue;
+        }
       }
       let symbols = 0;
       for (const e of ws.files.values()) symbols += e.symbols.length;
