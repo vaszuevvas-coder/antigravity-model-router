@@ -692,6 +692,17 @@ async function processFileWritePostHook(ctx) {
     : wsPath;
   const resolvedPostPath = absFilePath || resolveToolFilePath(filePath, effectiveFileWs || wsPath);
   const targetPostPath = resolvedPostPath || absFilePath || filePath;
+  const postSwarmCtx = hookDeps.swarmController?.detectSwarmExecutionRole
+    ? hookDeps.swarmController.detectSwarmExecutionRole(payload)
+    : { role: 'standalone', isolationKey: postConvoKey };
+  if (postSwarmCtx?.role === 'swarm_worker' && !payload.error && targetPostPath && hookDeps.swarmFileLease?.commitSwarmFileLeaseWrite) {
+    try {
+      hookDeps.swarmFileLease.commitSwarmFileLeaseWrite({
+        absPath: targetPostPath,
+        ownerId: postSwarmCtx?.isolationKey || postConvoKey,
+      });
+    } catch {}
+  }
   try {
     if (hookDeps.readDedup?.markFileEditedForDelta) {
       hookDeps.readDedup.markFileEditedForDelta(targetPostPath);
@@ -1301,9 +1312,7 @@ async function processFileWritePostHook(ctx) {
     }
   }
 
-  const postSwarmRole = hookDeps.swarmController?.detectSwarmExecutionRole
-    ? hookDeps.swarmController.detectSwarmExecutionRole(payload)?.role
-    : 'standalone';
+  const postSwarmRole = postSwarmCtx?.role || 'standalone';
   if (postSwarmRole !== 'swarm_worker') {
     const turnKeyForGuard = resolvePostInvocationTurnKey(payload, postConvoKey);
     const baseGuardOpts = {

@@ -254,6 +254,32 @@ export async function handleStop(payload = {}, rawState = {}) {
     ? hookDeps.swarmController.detectSwarmExecutionRole(payload)
     : { role: 'standalone' };
 
+  if (hookDeps.swarmFileLease?.releaseSwarmOwnerLeases) {
+    try {
+      const hasExplicitStopWs = Boolean(extractWorkspacePath(payload, ''));
+      if (swarmCtx?.role === 'swarm_worker') {
+        const exactOwnerId = swarmCtx?.isolationKey || stopConvoKey;
+        hookDeps.swarmFileLease.releaseSwarmOwnerLeases({
+          ownerId: exactOwnerId,
+          matchPrefix: !hasExplicitStopWs && Boolean(rawConvoId) && rawConvoId !== 'default',
+        });
+        if (!hasExplicitStopWs && rawConvoId && rawConvoId !== 'default' && rawConvoId !== exactOwnerId) {
+          hookDeps.swarmFileLease.releaseSwarmOwnerLeases({
+            ownerId: rawConvoId,
+            matchPrefix: true,
+          });
+        }
+      } else if (!hasExplicitStopWs && rawConvoId && rawConvoId !== 'default') {
+        // Missing-workspace Stop payloads cannot match workspace-suffixed swarm-roles pins;
+        // releaseSwarmOwnerLeases fast-exits (<0.02ms) when swarm-file-leases.json does not exist.
+        hookDeps.swarmFileLease.releaseSwarmOwnerLeases({
+          ownerId: rawConvoId,
+          matchPrefix: true,
+        });
+      }
+    } catch {}
+  }
+
   try {
     if (hookDeps.taskProgress?.finalizeTaskProgressOnStop) {
       hookDeps.taskProgress.finalizeTaskProgressOnStop({

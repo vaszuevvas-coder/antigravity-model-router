@@ -757,25 +757,55 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
     const rawByteOffset = args.ByteOffset ?? args.byteOffset;
     const reqStartLine = capInfo.shouldCap ? 1 : (Number(rawStartLine) || 1);
     const reqEndLine = capInfo.shouldCap ? SMART_READ_CAP_END_LINE : (Number(rawEndLine) || 999999);
+    const leaseOwnerId = swarmCtx?.isolationKey || convoKey;
+    const rawConvoId = String(payload.conversationId || 'default');
+    let rd = null;
     if (state.readDedup !== false && filePath && hookDeps.readDedup?.checkAndRecordRead) {
       try {
-        const rd = hookDeps.readDedup.checkAndRecordRead({
+        rd = hookDeps.readDedup.checkAndRecordRead({
           filePath: absPath || filePath,
           workspaceRoot: wsPath,
           startLine: reqStartLine,
           endLine: reqEndLine,
           byteOffset: Number(rawByteOffset) || 0,
-          conversationId: swarmCtx?.isolationKey || payload.conversationId || 'default',
+          conversationId: leaseOwnerId,
           stepIdx: Number(payload.stepIdx || 0),
           resolveModelProfile: resolvePreToolModelProfile,
           transcriptPath: payload.transcriptPath || '',
         });
-        if (rd && rd.allow === false) {
-          return { decision: 'deny', reason: rd.reason };
-        }
       } catch (err) {
         console.error('[hook] readDedup check failed in PreToolUse:', err);
       }
+    } else if (swarmCtx?.role === 'swarm_worker' && filePath && hookDeps.readDedup?.refreshOrClearReadSha1ForConvo) {
+      try {
+        hookDeps.readDedup.refreshOrClearReadSha1ForConvo({
+          filePath: absPath || filePath,
+          workspaceRoot: wsPath,
+          conversationId: leaseOwnerId,
+        });
+        if (rawConvoId && rawConvoId !== 'default' && rawConvoId !== leaseOwnerId) {
+          hookDeps.readDedup.refreshOrClearReadSha1ForConvo({
+            filePath: absPath || filePath,
+            workspaceRoot: wsPath,
+            conversationId: rawConvoId,
+          });
+        }
+      } catch {}
+    }
+
+    let leaseSyncRes = null;
+    if (swarmCtx?.role === 'swarm_worker' && absPath && hookDeps.swarmFileLease?.syncSwarmLeaseBaseOnRead) {
+      try {
+        leaseSyncRes = hookDeps.swarmFileLease.syncSwarmLeaseBaseOnRead({
+          absPath,
+          ownerId: leaseOwnerId,
+        });
+      } catch {}
+    }
+
+    // Do not suppress re-read as "unchanged" when an active lease detected external ABA rollback
+    if (rd && rd.allow === false && !(rd.duplicate === true && leaseSyncRes?.refreshed === true)) {
+      return { decision: 'deny', reason: rd.reason };
     }
     if (state.sqliteKnowledgeEnabled !== false && wsPath && (absPath || filePath)) {
       try {
@@ -830,6 +860,67 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
     return { decision: 'allow' };
   }
 
+  const runSwarmOccLeaseCheck = (checkOnly) => {
+    if (
+      (toolName !== 'edit_file' && toolName !== 'write_file') ||
+      swarmCtx?.role !== 'swarm_worker' ||
+      !absPath ||
+      !hookDeps.swarmFileLease?.acquireOrCheckSwarmFileLease
+    ) {
+      return null;
+    }
+    try {
+      const leaseOwnerId = swarmCtx?.isolationKey || convoKey;
+      const rawConvoId = String(payload.conversationId || 'default');
+      let expectedBaseSha1 = null;
+      if (hookDeps.readDedup?.getLastReadSha1ForConvo) {
+        expectedBaseSha1 = hookDeps.readDedup.getLastReadSha1ForConvo({
+          filePath: absPath,
+          workspaceRoot: wsPath,
+          conversationId: leaseOwnerId,
+        });
+        if (!expectedBaseSha1 && rawConvoId && rawConvoId !== 'default' && rawConvoId !== leaseOwnerId) {
+          expectedBaseSha1 = hookDeps.readDedup.getLastReadSha1ForConvo({
+            filePath: absPath,
+            workspaceRoot: wsPath,
+            conversationId: rawConvoId,
+          });
+        }
+      }
+      const leaseRes = hookDeps.swarmFileLease.acquireOrCheckSwarmFileLease({
+        absPath,
+        ownerId: leaseOwnerId,
+        workerKind: swarmCtx?.workerKind || swarmCtx?.role || 'worker',
+        expectedBaseSha1,
+        checkOnly,
+      });
+      if (leaseRes && leaseRes.ok === false) {
+        const isEnLease = resolveUserLanguage(state) === 'en';
+        if (leaseRes.conflict === 'lease_held') {
+          return {
+            decision: 'deny',
+            reason: isEnLease
+              ? `🔒 [Swarm OCC Lease] File "${basename(absPath)}" is leased by worker "${leaseRes.holder}" (fence #${leaseRes.fenceToken}, TTL ~${leaseRes.expiresInSec}s). Coordinate on the board via post_message or wait until the holder finishes.`
+              : `🔒 [Swarm OCC Lease] Файл "${basename(absPath)}" занят воркером "${leaseRes.holder}" (fence #${leaseRes.fenceToken}, TTL ~${leaseRes.expiresInSec}с). Скоординируйтесь на доске через post_message или дождитесь завершения владельца.`,
+          };
+        }
+        if (leaseRes.conflict === 'occ_sha1_mismatch') {
+          const expShort = String(leaseRes.expectedSha1 || '').slice(0, 8);
+          const actShort = String(leaseRes.actualSha1 || '').slice(0, 8);
+          return {
+            decision: 'deny',
+            reason: isEnLease
+              ? `⚠️ [Swarm OCC SHA-1 Mismatch] File "${basename(absPath)}" changed on disk since your last read (expected ${expShort}, actual ${actShort}). Re-read the latest version via read_file before retrying.`
+              : `⚠️ [Swarm OCC SHA-1 Mismatch] Файл "${basename(absPath)}" изменился на диске с момента последнего чтения (ожидался ${expShort}, фактический ${actShort}). Перечитайте актуальную версию через read_file перед повторной правкой.`,
+          };
+        }
+      }
+    } catch (err) {
+      console.error('[hook] swarmFileLease check failed in PreToolUse:', err);
+    }
+    return null;
+  };
+
   if (toolName === 'edit_file' || toolName === 'write_file') {
     const editGate = evaluateEditPreTaskGateGuard({
       toolName,
@@ -843,6 +934,12 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
     });
     if (editGate && editGate.decision === 'deny') {
       return editGate;
+    }
+
+    // Phase A: read-only fail-fast OCC & ownership pre-check (never persists a lease before later guards pass)
+    const leasePreDeny = runSwarmOccLeaseCheck(true);
+    if (leasePreDeny) {
+      return leasePreDeny;
     }
   }
 
@@ -950,6 +1047,12 @@ export async function handlePreToolUse(payload = {}, rawState = {}) {
         return { decision: 'deny', reason: ow.reason };
       }
     } catch {}
+  }
+
+  // Phase B: atomically acquire/renew Swarm OCC file lease ONLY after all blocking guards have passed
+  const leaseAcquireDeny = runSwarmOccLeaseCheck(false);
+  if (leaseAcquireDeny) {
+    return leaseAcquireDeny;
   }
 
   // 4. Shadow checkpoint + pre-edit buffer snapshot for Post-Edit Critic

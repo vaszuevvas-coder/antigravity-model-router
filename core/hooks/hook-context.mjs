@@ -392,6 +392,7 @@ export const hookDeps = {
   securityGuard: null,
   modelProfileMod: null,
   swarmController: null,
+  swarmFileLease: null,
   localGpuMod: null,
   semanticTriageMod: null,
   obsMasker: null,
@@ -424,6 +425,7 @@ export const DEP_LOADERS = {
   securityGuard: () => import('../security-guard.mjs').then((m) => { hookDeps.securityGuard = m; return m; }),
   modelProfileMod: () => import('../model-profile.mjs').then((m) => { hookDeps.modelProfileMod = m; return m; }),
   swarmController: () => import('../swarm-controller.mjs').then((m) => { hookDeps.swarmController = m; return m; }),
+  swarmFileLease: () => import('../swarm-file-lease.mjs').then((m) => { hookDeps.swarmFileLease = m; return m; }),
   localGpuMod: () => import('../local-gpu-engine.mjs').then((m) => { hookDeps.localGpuMod = m; return m; }),
   semanticTriage: () => import('../semantic-triage.mjs').then((m) => { hookDeps.semanticTriageMod = m; return m; }),
   obsMasker: () => import('../obs-masker.mjs').then((m) => { hookDeps.obsMasker = m; return m; }),
@@ -478,13 +480,15 @@ export async function ensureHookDeps(eventName, toolName = '') {
         return loadDepsByNames(['swarmController', 'modelProfileMod', 'taskProgress']);
       }
       if (toolName === 'read_file') {
-        return loadDepsByNames(['swarmController', 'securityGuard', 'readDedup', 'modelProfileMod', 'taskProgress']);
+        return loadDepsByNames(['swarmController', 'swarmFileLease', 'securityGuard', 'readDedup', 'modelProfileMod', 'taskProgress']);
       }
       if (toolName === 'run_command') {
         return loadDepsByNames(['swarmController', 'securityGuard', 'taskProgress']);
       }
       return loadDepsByNames([
         'swarmController',
+        'swarmFileLease',
+        'readDedup',
         'modelProfileMod',
         'securityGuard',
         'diffPatcher',
@@ -503,6 +507,7 @@ export async function ensureHookDeps(eventName, toolName = '') {
       }
       return loadDepsByNames([
         'swarmController',
+        'swarmFileLease',
         'shadowGuard',
         'readDedup',
         'autoVerifierMod',
@@ -519,7 +524,7 @@ export async function ensureHookDeps(eventName, toolName = '') {
         'knowledgeHub',
       ]);
     case 'Stop':
-      return loadDepsByNames(['swarmController', 'taskProgress', 'executionTracker', 'sessionHandoff', 'knowledgeHub', 'completionGates']);
+      return loadDepsByNames(['swarmController', 'swarmFileLease', 'taskProgress', 'executionTracker', 'sessionHandoff', 'knowledgeHub', 'completionGates']);
     default:
       return [];
   }

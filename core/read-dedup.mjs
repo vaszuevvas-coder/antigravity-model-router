@@ -5,7 +5,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { peekActiveModelFromTranscript, resolveReadDedupPolicy } from './model-profile.mjs';
@@ -17,7 +17,7 @@ import {
   saveReadSnapshot,
 } from './cpu-delta-reread.mjs';
 import { recordCpuCompressionSaving } from './cpu-worker-pool.mjs';
-import { resolveTunnelCacheDir } from './cache-dir.mjs';
+import { resolveTunnelCacheDir, tryWinRealpathNative } from './cache-dir.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = join(__dirname, '..');
@@ -266,8 +266,14 @@ export function checkAndRecordRead(opts = {}) {
     return { allow: true, duplicate: false, savedBytes: 0, reason: '' };
   }
 
-  // Never block pagination of truncated lines/files via ByteOffset > 0
+  // Never block pagination of truncated lines/files via ByteOffset > 0; still refresh any stale OCC SHA-1
   if (Number(byteOffset) > 0) {
+    refreshOrClearReadSha1ForConvo({
+      filePath,
+      workspaceRoot,
+      conversationId,
+      nowMs: Number.isFinite(Number(opts?.nowMs)) ? Number(opts.nowMs) : Date.now(),
+    });
     return { allow: true, duplicate: false, savedBytes: 0, reason: '' };
   }
 
@@ -294,8 +300,15 @@ export function checkAndRecordRead(opts = {}) {
     return { allow: true, duplicate: false, savedBytes: 0, reason: '' };
   }
 
-  // Skip tiny files (<600 B) and large binary/blob files (>5 MB)
+  // Skip tiny files (<600 B) and large binary/blob files (>5 MB), while refreshing/clearing any pre-existing entry
+  // so shrunk (<600B) or grown (>5MB) files never leave a stale SHA-1 trapping OCC for 6 hours.
   if (!stat.isFile() || stat.size < 600 || stat.size > 5 * 1024 * 1024) {
+    refreshOrClearReadSha1ForConvo({
+      filePath: targetPath,
+      workspaceRoot,
+      conversationId,
+      nowMs: Number.isFinite(Number(opts?.nowMs)) ? Number(opts.nowMs) : Date.now(),
+    });
     return { allow: true, duplicate: false, savedBytes: 0, reason: '' };
   }
 
@@ -402,15 +415,16 @@ export function checkAndRecordRead(opts = {}) {
     );
     sliceBytes = Math.min(stat.size, Math.max(1, Math.round((stat.size * (effEnd - effStart + 1)) / totalLines)));
   } else {
-    let content = '';
+    let rawBuf;
     try {
-      content = readFileSync(targetPath, 'utf-8');
+      rawBuf = readFileSync(targetPath);
     } catch {
       return { allow: true, duplicate: false, savedBytes: 0, reason: '' };
     }
+    const content = rawBuf.toString('utf-8');
     rawContent = content;
 
-    sha1 = createHash('sha1').update(content).digest('hex');
+    sha1 = createHash('sha1').update(rawBuf).digest('hex');
     const lines = content.split('\n');
     totalLines = lines.length;
     if (effStart > totalLines) {
@@ -760,6 +774,198 @@ export function invalidateReadCacheForConvo(conversationId = 'default') {
   try {
     clearReadSnapshots({ conversationId: convoKey, convoKey });
   } catch {}
+}
+
+/**
+ * Normalizes a path with Win32 case-insensitivity and realpath fallback so 8.3 short paths,
+ * symlinks, relative paths, and mixed-case variants resolve to the same canonical key.
+ * @param {string} [filePath='']
+ * @returns {string}
+ */
+function normalizeDedupRealPath(filePath = '') {
+  if (!filePath || typeof filePath !== 'string') return '';
+  const trimmed = filePath.trim();
+  if (!trimmed || /[\0\r\n]/.test(trimmed) || /^[\\/]{2}/.test(trimmed) || /^[A-Za-z]:(?![\\/])/.test(trimmed)) {
+    return '';
+  }
+  let resolved = trimmed;
+  try {
+    resolved = resolve(trimmed);
+  } catch {
+    resolved = trimmed;
+  }
+  let real = resolved;
+  try {
+    if (process.platform === 'win32') {
+      real = tryWinRealpathNative(resolved, 'win32');
+    } else if (existsSync(resolved)) {
+      real = typeof realpathSync.native === 'function' ? realpathSync.native(resolved) : realpathSync(resolved);
+    }
+  } catch {
+    real = resolved;
+  }
+  return process.platform === 'win32' ? real.toLowerCase() : real;
+}
+
+/**
+ * Returns the last recorded full SHA-1 digest for (conversationId, filePath) if non-expired,
+ * or null if not recorded or expired.
+ * @param {object} [opts={}]
+ * @param {string} [opts.filePath='']
+ * @param {string} [opts.workspaceRoot='']
+ * @param {string} [opts.conversationId='default']
+ * @param {number} [opts.nowMs=Date.now()]
+ * @returns {string|null}
+ */
+export function getLastReadSha1ForConvo({
+  filePath = '',
+  workspaceRoot = '',
+  conversationId = 'default',
+  nowMs = Date.now(),
+} = {}) {
+  if (!filePath || typeof filePath !== 'string') return null;
+  const trimmed = filePath.trim();
+  if (!trimmed || /[\0\r\n]/.test(trimmed) || /^[\\/]{2}/.test(trimmed) || /^[A-Za-z]:(?![\\/])/.test(trimmed)) {
+    return null;
+  }
+  const targetPath = resolveDedupFilePath(trimmed, workspaceRoot);
+  if (!targetPath) return null;
+
+  const normPath = normalizeDedupPath(targetPath);
+  const realNormPath = normalizeDedupRealPath(targetPath);
+  const rawConvo = String(conversationId || 'default');
+  const convoKey = UNSAFE_PROTO_KEYS.has(rawConvo) ? 'default' : rawConvo;
+  const curTime = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+
+  const dedupFile = getDedupFile();
+  if (!existsSync(dedupFile)) return null;
+
+  const state = safeReadJsonSync(dedupFile, createInitialState, { selfHeal: false });
+  const entries = Array.isArray(state?.entries) ? state.entries : [];
+  if (entries.length === 0) return null;
+
+  let bestSha1 = null;
+  let bestTs = -1;
+  for (const e of entries) {
+    if (!e || e.convoKey !== convoKey) continue;
+    if (typeof e.sha1 !== 'string' || !e.sha1) continue;
+    const entryTs = Number(e.ts || 0);
+    if (!Number.isFinite(entryTs) || entryTs <= 0 || (curTime - entryTs) > TTL_MS) continue;
+
+    const entryNorm = typeof e.normPath === 'string' ? e.normPath : '';
+    if (!entryNorm) continue;
+    const matched =
+      entryNorm === normPath ||
+      (realNormPath && entryNorm === realNormPath) ||
+      (realNormPath && normalizeDedupRealPath(entryNorm) === realNormPath);
+    if (!matched) continue;
+
+    if (entryTs >= bestTs) {
+      bestTs = entryTs;
+      bestSha1 = e.sha1;
+    }
+  }
+  return bestSha1;
+}
+
+/**
+ * Refreshes an existing read-dedup entry's raw-byte SHA-1 (when file is <= 5MB, including shrunk <600B files)
+ * or removes the stale entry (when >5MB, missing, or non-file) for (conversationId, filePath).
+ * Performs an unlocked fast-path check and never creates a new entry when none previously existed.
+ * @param {object} [opts={}]
+ * @returns {{ updated: boolean, removed: boolean, sha1?: string }}
+ */
+export function refreshOrClearReadSha1ForConvo({
+  filePath = '',
+  workspaceRoot = '',
+  conversationId = 'default',
+  nowMs = Date.now(),
+} = {}) {
+  if (!filePath || typeof filePath !== 'string') return { updated: false, removed: false };
+  const trimmed = filePath.trim();
+  if (!trimmed || /[\0\r\n]/.test(trimmed) || /^[\\/]{2}/.test(trimmed) || /^[A-Za-z]:(?![\\/])/.test(trimmed)) {
+    return { updated: false, removed: false };
+  }
+  const dedupFile = getDedupFile();
+  if (!existsSync(dedupFile)) return { updated: false, removed: false };
+
+  const targetPath = resolveDedupFilePath(trimmed, workspaceRoot);
+  if (!targetPath) return { updated: false, removed: false };
+
+  const normPath = normalizeDedupPath(targetPath);
+  const realNormPath = normalizeDedupRealPath(targetPath);
+  const rawConvo = String(conversationId || 'default');
+  const convoKey = UNSAFE_PROTO_KEYS.has(rawConvo) ? 'default' : rawConvo;
+  const curTime = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+
+  const matchesEntry = (e) => {
+    if (!e || e.convoKey !== convoKey) return false;
+    const entryNorm = typeof e.normPath === 'string' ? e.normPath : '';
+    if (!entryNorm) return false;
+    return (
+      entryNorm === normPath ||
+      (realNormPath && entryNorm === realNormPath) ||
+      (realNormPath && normalizeDedupRealPath(entryNorm) === realNormPath)
+    );
+  };
+
+  const preState = safeReadJsonSync(dedupFile, createInitialState, { selfHeal: false });
+  const preEntries = Array.isArray(preState?.entries) ? preState.entries : [];
+  if (!preEntries.some(matchesEntry)) {
+    return { updated: false, removed: false };
+  }
+
+  let freshSha1 = '';
+  let freshStat = null;
+  let shouldRemove = true;
+  try {
+    if (existsSync(targetPath)) {
+      const st = statSync(targetPath);
+      if (st.isFile() && st.size <= 5 * 1024 * 1024) {
+        const rawBuf = readFileSync(targetPath);
+        freshSha1 = createHash('sha1').update(rawBuf).digest('hex');
+        freshStat = st;
+        shouldRemove = false;
+      }
+    }
+  } catch {
+    shouldRemove = true;
+  }
+
+  let updated = false;
+  let removed = false;
+  try {
+    ensureCacheDir();
+    updateJsonAtomicSync(dedupFile, createInitialState, (state) => {
+      const entries = Array.isArray(state?.entries) ? state.entries : [];
+      if (shouldRemove) {
+        const next = [];
+        for (const e of entries) {
+          if (matchesEntry(e)) {
+            removed = true;
+            continue;
+          }
+          next.push(e);
+        }
+        return { version: 1, entries: next };
+      }
+      for (const e of entries) {
+        if (matchesEntry(e)) {
+          e.sha1 = freshSha1;
+          e.mtimeMs = freshStat.mtimeMs;
+          e.fileSize = freshStat.size;
+          e.editedSinceRead = false;
+          e.blockedOnce = false;
+          e.ts = curTime;
+          updated = true;
+        }
+      }
+      return { version: 1, entries };
+    }, { maxWaitMs: 800, staleLockMs: 3000 });
+  } catch {
+    return { updated: false, removed: false };
+  }
+  return { updated, removed, ...(updated ? { sha1: freshSha1 } : {}) };
 }
 
 /**

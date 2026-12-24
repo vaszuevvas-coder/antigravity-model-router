@@ -125,7 +125,7 @@ export function ensureCacheDir(cacheDir) {
  * and falls back to a UID-scoped directory when the default shared name is unsafe.
  * @returns {string}
  */
-function tryWinRealpathNative(dir, platform = process.platform, hasCustomFs = false) {
+export function tryWinRealpathNative(dir, platform = process.platform, hasCustomFs = false) {
   if (platform !== 'win32' || hasCustomFs) return dir;
   try {
     return typeof realpathSync.native === 'function' ? realpathSync.native(dir) : realpathSync(dir);
