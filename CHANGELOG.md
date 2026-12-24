@@ -4,7 +4,20 @@
 
 All notable changes to **The Tunnel** (`antigravity-model-router`) are documented in this file in accordance with [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [SemVer](https://semver.org/).
 
-> The timeline from `v3.8.0` to `v4.13.4` was reconstructed from development logs and verified against the codebase (`11` built-in core skills and `271` automated test suites).
+> The timeline from `v3.8.0` to `v4.13.5` was reconstructed from development logs and verified against the codebase (`11` built-in core skills and `272` automated test suites).
+
+---
+
+## [4.13.5] — 2026-12-24
+
+### Added (Text-Only Context Footer at >=50%)
+- **Zero-tool-call context fill footer (`8161d75`)**:
+  - Added `buildContextFillFooterHint` in [core/hooks/hook-pure-helpers.mjs](core/hooks/hook-pure-helpers.mjs) returning a single compact RU/EN blockquote line with token ratio, progress bar, and KV-cache warmth countdown strictly when epoch fill reaches `>=50%` (silent below `50%`, zero extra MCP calls).
+  - Wired into `PreInvocation` tail injection (`thinkingBudgetHint`) in [core/hooks/pre-invocation.mjs](core/hooks/pre-invocation.mjs) for the main agent only (excluded for `swarm_worker`).
+  - Added unit coverage in [tests/context-footer-hint.test.mjs](tests/context-footer-hint.test.mjs) (`272` total test suites).
+
+### Removed
+- Reverted the experimental `ui://` telemetry pills MCP App prototype (`fb1b141`, `582bd22`) so the repository stays lean and zero-overhead.
 
 ---
 
