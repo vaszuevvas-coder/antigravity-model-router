@@ -1,6 +1,6 @@
 /**
  * @file pre-invocation.mjs
- * @description PreInvocation hook handler for The Tunnel v4.14.1.
+ * @description PreInvocation hook handler for The Tunnel v4.14.2.
  * Resolves 3D triage signals, RAM/semantic hints, UI/spec/pre-task gates,
  * and assembles the cache-aligned ephemeral context injection.
  */
@@ -510,7 +510,7 @@ async function evaluateUiAndSpecGates(triage, hints) {
         }
       : null;
 
-    // 2. Cognitive AI Autopilot v4.14.1 (3D Breadth × Depth × Risk matrix + unthrottled EN thinking on Gemini 4)
+    // 2. Cognitive AI Autopilot v4.14.2 (3D Breadth × Depth × Risk matrix + unthrottled EN thinking on Gemini 4)
     if (
       baseState.thinkingLimiter !== false &&
       hookDeps.toolPruner &&

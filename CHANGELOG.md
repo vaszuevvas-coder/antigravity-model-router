@@ -4,7 +4,22 @@
 
 All notable changes to **The Tunnel** (`antigravity-model-router`) are documented in this file in accordance with [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [SemVer](https://semver.org/).
 
-> The timeline from `v3.8.0` to `v4.14.1` was reconstructed from development logs and verified against the codebase (`11` built-in core skills and `276` automated test suites).
+> The timeline from `v3.8.0` to `v4.14.2` was reconstructed from development logs and verified against the codebase (`11` built-in core skills and `277` automated test suites).
+
+---
+
+## [4.14.2] — 2026-12-24
+
+### Fixed & Hardened (RAM Daemon Anti-Freeze, SQLite AST Auto-Prune & Panel Status Resilience)
+- **Minified bundle & ephemeral workspace filtering (`631f970`)**:
+  - Exported `isIgnoredDirName` (skips `*-dist` / `*_dist` / `dist-*` build folders like `workbench-dist` without false positives on `distributed`/`distance`), `isLikelyMinifiedAsset` (rejects `>=32 KB` JS/CSS bundles with `>450` bytes/line), and `isEphemeralWorkspacePath` (excludes `.gemini/antigravity*/worktrees/` and `brain/<id>/scratch` while preserving dev `scratch/` and `os.tmpdir()`) in [core/ram/ram-index-helpers.mjs](core/ram/ram-index-helpers.mjs) and wired them across [core/ram-memory-engine.mjs](core/ram-memory-engine.mjs).
+- **SQLite `ast_meta_cache` pruning & `VACUUM` compaction**:
+  - Blocked ephemeral workspaces in `saveAstMetaBatch`, added `pruneStaleAstMetaWorkspaces` (batched deletion of ephemeral, missing, expired, and over-quota LRU workspaces + `PRAGMA wal_checkpoint(TRUNCATE)` & `VACUUM` including high-freelist compaction) and rate-limited `maybeAutoPruneAstMeta` in [core/sqlite-knowledge-hub.mjs](core/sqlite-knowledge-hub.mjs), and wired safe maintenance compaction into [install.js](install.js).
+- **Non-blocking event loop & instant `/health`**:
+  - Added cooperative `setImmediate` yielding (`>=12 ms` slices with eviction/superseded guards) to `_discoverWorkspaceFilesAsync` and `warmWorkspaceAsync`, plus `getStats({ skipFsProbe })` (`15s` throttled `existsSync`) in [core/ram-memory-engine.mjs](core/ram-memory-engine.mjs), and `5s` TTL caching of `sentinelSnap` on `GET /health` in [core/ram/ram-ipc-router.mjs](core/ram/ram-ipc-router.mjs).
+- **Resilient panel RAM indicator (`timeout` vs `ECONNREFUSED`)**:
+  - Extended `querySingleRamDaemon(inst, timeoutMs, metaOut)` with failure reason reporting (preserving `null` return) in [sidecars/panel/lib/panel-state-skills.mjs](sidecars/panel/lib/panel-state-skills.mjs) and increased `RAM_STATUS_GRACE_MS` to `90_000` ms in [sidecars/panel/lib/panel-telemetry-collectors.mjs](sidecars/panel/lib/panel-telemetry-collectors.mjs) so live-PID `/health` timeouts hold `active: true, busy: true` while dead/refused ports accurately report `active: false`.
+  - Added [tests/ram-stability-antifreeze.test.mjs](tests/ram-stability-antifreeze.test.mjs) (`277` total test suites).
 
 ---
 

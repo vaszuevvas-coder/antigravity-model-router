@@ -4,7 +4,22 @@
 
 Все заметные изменения в **The Tunnel** (`antigravity-model-router`) документируются в этом файле в формате [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/) и [SemVer](https://semver.org/lang/ru/).
 
-> Хронология с `v3.8.0` по `v4.14.1` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`11` базовых встроенных навыков и `276` наборов автотестов).
+> Хронология с `v3.8.0` по `v4.14.2` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`11` базовых встроенных навыков и `277` наборов автотестов).
+
+---
+
+## [4.14.2] — 2026-12-24
+
+### Исправлено и усилено (Анти-фриз RAM-демона, авто-прунинг SQLite AST и устойчивость ОЗУ на панели)
+- **Фильтрация минифицированных бандлов и эфемерных worktrees (`631f970`)**:
+  - В [core/ram/ram-index-helpers.mjs](core/ram/ram-index-helpers.mjs) экспортированы `isIgnoredDirName` (исключает `*-dist`/`*_dist`/`dist-*` вроде `workbench-dist` без ложных срабатываний на `distributed`/`distance`), `isLikelyMinifiedAsset` (отсекает JS/CSS бандлы `>=32 КБ` со средней длиной строки `>450` байт) и `isEphemeralWorkspacePath` (отделяет временные `worktrees/` и `brain/<id>/scratch` без влияния на проекты в `scratch/` и `os.tmpdir()`); подключены в [core/ram-memory-engine.mjs](core/ram-memory-engine.mjs).
+- **Авто-очистка и сжатие SQLite `ast_meta_cache`**:
+  - В [core/sqlite-knowledge-hub.mjs](core/sqlite-knowledge-hub.mjs) запрещена запись эфемерных воркспейсов в `saveAstMetaBatch`, добавлены `pruneStaleAstMetaWorkspaces` (пакетное удаление + `wal_checkpoint(TRUNCATE)` и `VACUUM`, включая сжатие при высоком `freelist_count`) и rate-limited `maybeAutoPruneAstMeta`; безопасная очистка подключена в обслуживание [install.js](install.js).
+- **Неблокирующий event loop и мгновенный `/health`**:
+  - В [core/ram-memory-engine.mjs](core/ram-memory-engine.mjs) добавлен кооперативный `setImmediate`-yield (`>=12 мс` с защитой от гонок `evict()`/`warmSeq`) в `_discoverWorkspaceFilesAsync` и `warmWorkspaceAsync`, а также `getStats({ skipFsProbe })` (троттлинг `existsSync` раз в `15 с`); в [core/ram/ram-ipc-router.mjs](core/ram/ram-ipc-router.mjs) добавлено 5-секундное кэширование `sentinelSnap` на `GET /health`.
+- **Устойчивый индикатор ОЗУ в панели (`timeout` vs `ECONNREFUSED`)**:
+  - В [sidecars/panel/lib/panel-state-skills.mjs](sidecars/panel/lib/panel-state-skills.mjs) `querySingleRamDaemon(inst, timeoutMs, metaOut)` передаёт причину сбоя с сохранением возврата `null`, а в [sidecars/panel/lib/panel-telemetry-collectors.mjs](sidecars/panel/lib/panel-telemetry-collectors.mjs) `RAM_STATUS_GRACE_MS` увеличен до `90_000` мс: при таймауте живого PID статус удерживается как `active: true, busy: true`, а при `ECONNREFUSED`/мёртвом PID честно сбрасывается в `active: false`.
+  - Добавлены тесты [tests/ram-stability-antifreeze.test.mjs](tests/ram-stability-antifreeze.test.mjs) (всего `277` наборов тестов).
 
 ---
 

@@ -150,7 +150,7 @@ export function registerStateTelemetryRoutes(ctx) {
     Response,
     panelDir = DEFAULT_PANEL_DIR,
     pluginRoot = DEFAULT_PLUGIN_ROOT,
-    panelLoadedVersion = '4.14.1',
+    panelLoadedVersion = '4.14.2',
     resolveUpdaterRoot,
     logServerErr,
     logServerInfo,
@@ -179,7 +179,7 @@ export function registerStateTelemetryRoutes(ctx) {
       const ver = typeof meta?.version === 'string' ? meta.version.trim() : '';
       if (ver) return ver;
     } catch {}
-    return panelLoadedVersion || '4.14.1';
+    return panelLoadedVersion || '4.14.2';
   };
 
   // Short-TTL memoized read caches (auto-cleared via ctx.invalidateReadCaches)
