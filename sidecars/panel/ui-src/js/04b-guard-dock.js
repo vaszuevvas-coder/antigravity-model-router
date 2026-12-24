@@ -473,12 +473,12 @@
         if (surf === 'full' && b.sentinelList.length > 0) {
           primaryBtn = gdMakeActionBtn(L('Исправить всё', 'Fix all'), 'fixLiteSentinelFindings', '', 'is-primary-err', L('Отправить все находки на исправление в отдельный чат', 'Send all findings to a separate chat to fix'));
         } else if (b.wiretapList.length > 0 && b.sentinelList.length === 0) {
-          primaryBtn = gdMakeActionBtn(L('Очистить сбои', 'Clear faults'), 'clearWiretapFaults', '', '', L('Очистить журнал сбоев Wiretap', 'Clear Wiretap fault log'));
+          primaryBtn = gdMakeActionBtn(L('Очистить сбои', 'Clear faults'), 'clearWiretapFaults', '', 'win-btn-danger', L('Очистить журнал сбоев Wiretap', 'Clear Wiretap fault log'));
         } else {
-          primaryBtn = gdMakeActionBtn(L('Проверить', 'Scan'), 'runGuardAudit', 'bugs', '', L('Запустить проверку Фонового Дозора', 'Run Background Sentinel scan'));
+          primaryBtn = gdMakeActionBtn(L('Проверить', 'Scan'), 'runGuardAudit', 'bugs', 'win-btn-primary', L('Запустить проверку Фонового Дозора', 'Run Background Sentinel scan'));
         }
         if (surf === 'full') {
-          extraBtn = gdMakeActionBtn(L('↓ Дозор', '↓ Sentinel'), 'jumpGuardFullSection', 'sentinelSectionCard', '', L('Перейти к полному разделу Фонового Дозора', 'Jump to full Background Sentinel section'));
+          extraBtn = gdMakeActionBtn(L('↓ Дозор', '↓ Sentinel'), 'jumpGuardFullSection', 'sentinelSectionCard', 'win-btn-ghost', L('Перейти к полному разделу Фонового Дозора', 'Jump to full Background Sentinel section'));
           for (let i = 0; i < Math.min(4, b.sentinelList.length); i++) {
             const sf = b.sentinelList[i];
             const tagTone = (sf.category === 'bugbot' || sf.severity === 'error' || sf.severity === 'err') ? 'tone-err' : 'tone-warn';
@@ -486,7 +486,7 @@
             rows.push(
               '<div class="gd-item-row">' +
                 '<div class="gd-item-left"><span class="gd-item-tag ' + tagTone + '">' + gdEsc(sf.tagLabel || 'Дозор') + '</span><span class="gd-item-text" title="' + gdEsc(lineTxt) + '">' + gdEsc(lineTxt) + '</span></div>' +
-                '<div class="gd-item-btns">' + gdMakeActionBtn('Fix', 'fixSentinelFindingNow', '', '', L('Исправить в отдельном чате', 'Fix in a separate chat'), sf.prompt) + '</div>' +
+                '<div class="gd-item-btns">' + gdMakeActionBtn('Fix', 'fixSentinelFindingNow', '', 'win-btn-row', L('Исправить в отдельном чате', 'Fix in a separate chat'), sf.prompt) + '</div>' +
               '</div>'
             );
           }
@@ -500,7 +500,7 @@
           rows.push(
             '<div class="gd-item-row">' +
               '<div class="gd-item-left"><span class="gd-item-tag tone-err">Wiretap</span><span class="gd-item-text" title="' + gdEsc(wTxt) + '">' + gdEsc(wTxt) + '</span></div>' +
-              '<div class="gd-item-btns">' + gdMakeActionBtn('Fix', 'fixGuardItemInChat', '', '', L('Исправить ошибку в отдельном чате', 'Fix fault in separate chat'), wPrompt) + '</div>' +
+              '<div class="gd-item-btns">' + gdMakeActionBtn('Fix', 'fixGuardItemInChat', '', 'win-btn-row', L('Исправить ошибку в отдельном чате', 'Fix fault in separate chat'), wPrompt) + '</div>' +
             '</div>'
           );
         }
@@ -521,9 +521,9 @@
             : L('AgentShield · Оценка ' + s.grade + ' (' + s.score + '/100)', 'AgentShield · Grade ' + s.grade + ' (' + s.score + '/100)');
         primaryBtn = s.count > 0
           ? gdMakeActionBtn(L('Исправить всё', 'Fix all'), 'fixGuardAllShieldInChat', '', 'is-primary-err', L('Отправить замечания AgentShield на исправление в отдельный чат', 'Send AgentShield issues to a separate chat'))
-          : gdMakeActionBtn(L('Сканировать', 'Scan'), 'runGuardAudit', 'shield', '', L('Повторно проверить MCP, хуки и SKILL.md', 'Rescan MCP, hooks, and SKILL.md'));
+          : gdMakeActionBtn(L('Сканировать', 'Scan'), 'runGuardAudit', 'shield', 'win-btn-primary', L('Повторно проверить MCP, хуки и SKILL.md', 'Rescan MCP, hooks, and SKILL.md'));
         if (surf === 'full') {
-          extraBtn = gdMakeActionBtn(L('↓ Щит', '↓ Shield'), 'jumpGuardFullSection', 'expertGuardrailsCard', '', L('Перейти к разделу AgentShield', 'Jump to AgentShield section'));
+          extraBtn = gdMakeActionBtn(L('↓ Щит', '↓ Shield'), 'jumpGuardFullSection', 'expertGuardrailsCard', 'win-btn-ghost', L('Перейти к разделу AgentShield', 'Jump to AgentShield section'));
         }
         const list = Array.isArray(s.findings) ? s.findings : [];
         if (shieldUninitialized && list.length === 0) {
@@ -535,7 +535,7 @@
           rows.push(
             '<div class="gd-item-row">' +
               '<div class="gd-item-left"><span class="gd-item-tag tone-warn">AgentShield</span><span class="gd-item-text" title="' + gdEsc(sErrTxt) + '">' + gdEsc(sErrTxt) + '</span></div>' +
-              '<div class="gd-item-btns">' + gdMakeActionBtn(L('Сканировать', 'Scan'), 'runGuardAudit', 'shield', '', L('Повторно проверить MCP, хуки и SKILL.md', 'Rescan MCP, hooks, and SKILL.md')) + '</div>' +
+              '<div class="gd-item-btns">' + gdMakeActionBtn(L('Сканировать', 'Scan'), 'runGuardAudit', 'shield', 'win-btn-row', L('Повторно проверить MCP, хуки и SKILL.md', 'Rescan MCP, hooks, and SKILL.md')) + '</div>' +
             '</div>'
           );
         } else if (list.length === 0) {
@@ -552,7 +552,7 @@
             rows.push(
               '<div class="gd-item-row">' +
                 '<div class="gd-item-left"><span class="gd-item-tag ' + tCls + '">' + gdEsc(String(f.severity || 'warn').toUpperCase()) + '</span><span class="gd-item-text" title="' + gdEsc(fTxt) + '">' + gdEsc(fTxt) + '</span></div>' +
-                '<div class="gd-item-btns">' + gdMakeActionBtn('Fix', 'fixGuardItemInChat', '', '', L('Исправить замечание в отдельном чате', 'Fix finding in separate chat'), fPrompt) + '</div>' +
+                '<div class="gd-item-btns">' + gdMakeActionBtn('Fix', 'fixGuardItemInChat', '', 'win-btn-row', L('Исправить замечание в отдельном чате', 'Fix finding in separate chat'), fPrompt) + '</div>' +
               '</div>'
             );
           }
@@ -569,10 +569,10 @@
             ? gdMakeActionBtn(L('Создаём…', 'Creating…'), 'evolveAllInstinctsFromDock', '', 'is-primary-info is-busy', L('Идёт создание навыков из готовых инстинктов', 'Promoting ready instincts to skills'), '', true)
             : gdMakeActionBtn(L('Создать все (' + inst.readyCount + ')', 'Create all (' + inst.readyCount + ')'), 'evolveAllInstinctsFromDock', '', 'is-primary-info', L('Превратить все готовые инстинкты в постоянные навыки SKILL.md в 1 клик', 'Promote all ready instincts into permanent SKILL.md skills in 1 click'));
         } else {
-          primaryBtn = gdMakeActionBtn(L('Обновить', 'Refresh'), 'runGuardAudit', 'instincts', '', L('Обновить список накопленных инстинктов', 'Refresh learned project instincts'));
+          primaryBtn = gdMakeActionBtn(L('Обновить', 'Refresh'), 'runGuardAudit', 'instincts', 'win-btn-primary', L('Обновить список накопленных инстинктов', 'Refresh learned project instincts'));
         }
         if (surf === 'full') {
-          extraBtn = gdMakeActionBtn(L('↓ Все', '↓ All'), 'jumpGuardFullSection', 'projectInstinctsWrap', '', L('Перейти к полному списку инстинктов', 'Jump to full instincts list'));
+          extraBtn = gdMakeActionBtn(L('↓ Все', '↓ All'), 'jumpGuardFullSection', 'projectInstinctsWrap', 'win-btn-ghost', L('Перейти к полному списку инстинктов', 'Jump to full instincts list'));
         }
         const items = Array.isArray(inst.items) ? inst.items : [];
         if (items.length === 0) {
@@ -585,7 +585,7 @@
             const promoBtn = it.readyForPromotion
               ? gdMakeActionBtn(L('+ Навык', '+ Skill'), 'promoteInstinctFromDock', it.id, 'is-primary-info', L('Сохранить инстинкт как постоянный навык SKILL.md', 'Promote instinct to permanent SKILL.md'))
               : '';
-            const delBtn = gdMakeActionBtn('✕', 'deleteInstinctFromDock', it.id, '', L('Удалить инстинкт из памяти проекта', 'Delete instinct'));
+            const delBtn = gdMakeActionBtn('✕', 'deleteInstinctFromDock', it.id, 'win-btn-icon', L('Удалить инстинкт из памяти проекта', 'Delete instinct'));
             rows.push(
               '<div class="gd-item-row">' +
                 '<div class="gd-item-left"><span class="gd-item-tag ' + tagCls + '">' + gdEsc(tagTxt) + '</span><span class="gd-item-text" title="' + gdEsc(it.pattern) + '">' + gdEsc(it.pattern) + '</span></div>' +
@@ -601,18 +601,18 @@
         if (r.cbStatus !== 'CLOSED') {
           primaryBtn = gdMakeActionBtn(L('Сбросить CB', 'Reset CB'), 'resetCircuitFromDock', '', 'is-primary-err', L('Сбросить сработавший Circuit Breaker', 'Reset tripped Circuit Breaker'));
         } else if (r.pitfallsCount > 0) {
-          primaryBtn = gdMakeActionBtn(L('Очистить грабли', 'Clear pitfalls'), 'clearPitfallsFromDock', '', '', L('Очистить реестр грабель проекта', 'Clear workspace pitfall ledger'));
+          primaryBtn = gdMakeActionBtn(L('Очистить грабли', 'Clear pitfalls'), 'clearPitfallsFromDock', '', 'win-btn-danger', L('Очистить реестр грабель проекта', 'Clear workspace pitfall ledger'));
         } else if (r.fragileCount > 0) {
-          primaryBtn = gdMakeActionBtn(L('Сброс хрупк.', 'Reset fragile'), 'resetFragilityFromDock', '', '', L('Сбросить счётчики хрупких файлов', 'Reset workspace file fragility'));
+          primaryBtn = gdMakeActionBtn(L('Сброс хрупк.', 'Reset fragile'), 'resetFragilityFromDock', '', 'win-btn-caution', L('Сбросить счётчики хрупких файлов', 'Reset workspace file fragility'));
         }
         if (surf === 'full') {
-          extraBtn = gdMakeActionBtn(L('↓ Грабли', '↓ Risks'), 'jumpGuardFullSection', 'intelligenceBayesianCard', '', L('Перейти к барьерам сбоев и хрупкости', 'Jump to Fault Barriers & Fragility'));
+          extraBtn = gdMakeActionBtn(L('↓ Грабли', '↓ Risks'), 'jumpGuardFullSection', 'intelligenceBayesianCard', 'win-btn-ghost', L('Перейти к барьерам сбоев и хрупкости', 'Jump to Fault Barriers & Fragility'));
         }
         if (r.cbStatus !== 'CLOSED') {
           rows.push(
             '<div class="gd-item-row">' +
               '<div class="gd-item-left"><span class="gd-item-tag tone-err">CB ' + gdEsc(r.cbStatus) + '</span><span class="gd-item-text" title="' + gdEsc(r.cbReason || '') + '">' + gdEsc(r.cbReason || L('Зафиксирован цикл повторных ошибок', 'Repeated error loop detected')) + '</span></div>' +
-              '<div class="gd-item-btns">' + gdMakeActionBtn(L('Сброс', 'Reset'), 'resetCircuitFromDock', '', '', L('Вернуть автомат в норму (0/3)', 'Reset breaker to OK (0/3)')) + '</div>' +
+              '<div class="gd-item-btns">' + gdMakeActionBtn(L('Сброс', 'Reset'), 'resetCircuitFromDock', '', 'win-btn-row', L('Вернуть автомат в норму (0/3)', 'Reset breaker to OK (0/3)')) + '</div>' +
             '</div>'
           );
         }
@@ -623,7 +623,7 @@
           rows.push(
             '<div class="gd-item-row">' +
               '<div class="gd-item-left"><span class="gd-item-tag tone-warn">' + gdEsc(ff.reliabilityPercent + '%') + '</span><span class="gd-item-text" title="' + gdEsc(fTxt) + '">' + gdEsc(fTxt) + '</span></div>' +
-              '<div class="gd-item-btns">' + gdMakeActionBtn(L('Карта', 'Map'), 'openFragileInGraph', ff.file, '', L('Показать хрупкий файл и его зависимости на Карте проекта', 'Inspect fragile file in Project Map')) + '</div>' +
+              '<div class="gd-item-btns">' + gdMakeActionBtn(L('Карта', 'Map'), 'openFragileInGraph', ff.file, 'win-btn-row', L('Показать хрупкий файл и его зависимости на Карте проекта', 'Inspect fragile file in Project Map')) + '</div>' +
             '</div>'
           );
         }
@@ -652,15 +652,15 @@
           ? L('Среда · Ошибка проверки Health-Doctor', 'Env · Health-Doctor check failed')
           : L('Среда · Доктор ' + e.doctorScore + '/100 · GATES: ' + e.gatesUnmetCount + ' · Долг: ' + e.debtNoTriggerCount, 'Env · Doctor ' + e.doctorScore + '/100 · GATES: ' + e.gatesUnmetCount + ' · Debt: ' + e.debtNoTriggerCount);
         if (envFailed) {
-          primaryBtn = gdMakeActionBtn(L('Проверить', 'Check'), 'runGuardAudit', 'env', '', L('Перепроверить Health-Doctor, GATES.md и техдолг', 'Recheck Health-Doctor, GATES.md, and tech debt'));
+          primaryBtn = gdMakeActionBtn(L('Проверить', 'Check'), 'runGuardAudit', 'env', 'win-btn-primary', L('Перепроверить Health-Doctor, GATES.md и техдолг', 'Recheck Health-Doctor, GATES.md, and tech debt'));
         } else if (e.doctorCount > 0) {
           primaryBtn = docFixBusy
             ? gdMakeActionBtn(L('Чиним…', 'Fixing…'), 'runHealthDoctorFixFromDock', 'fix_all', 'is-primary-err is-busy', L('Идёт авто-исправление Health-Doctor', 'Health-Doctor auto-fix in progress'), '', true)
             : gdMakeActionBtn(L('Починить всё', 'Fix all'), 'runHealthDoctorFixFromDock', 'fix_all', 'is-primary-err', L('Автоматически исправить найденные проблемы среды (Health-Doctor)', 'Auto-fix runtime environment issues (Health-Doctor)'));
         } else if (!e.gatesExists) {
-          primaryBtn = gdMakeActionBtn(L('+ GATES.md', '+ GATES.md'), 'initGatesFromDock', '', '', L('Создать шаблон обязательных проверок GATES.md', 'Create GATES.md acceptance checklist'));
+          primaryBtn = gdMakeActionBtn(L('+ GATES.md', '+ GATES.md'), 'initGatesFromDock', '', 'win-btn-primary', L('Создать шаблон обязательных проверок GATES.md', 'Create GATES.md acceptance checklist'));
         } else {
-          primaryBtn = gdMakeActionBtn(L('Проверить', 'Check'), 'runGuardAudit', 'env', '', L('Перепроверить Health-Doctor, GATES.md и техдолг', 'Recheck Health-Doctor, GATES.md, and tech debt'));
+          primaryBtn = gdMakeActionBtn(L('Проверить', 'Check'), 'runGuardAudit', 'env', 'win-btn-primary', L('Перепроверить Health-Doctor, GATES.md и техдолг', 'Recheck Health-Doctor, GATES.md, and tech debt'));
         }
         if (docFixStatus) {
           const stKind = (docFixStatus.kind === 'running' || docFixStatus.kind === 'ok' || docFixStatus.kind === 'warn' || docFixStatus.kind === 'err')
@@ -697,7 +697,7 @@
                 isRowBusy ? L('Чиним…', 'Fixing…') : L('Починить', 'Fix'),
                 'runHealthDoctorFixFromDock',
                 di.fixAction,
-                isRowBusy ? 'is-busy' : '',
+                isRowBusy ? 'win-btn-row is-busy' : 'win-btn-row',
                 isRowBusy ? L('Идёт авто-исправление…', 'Auto-fix in progress…') : L('Авто-исправление в 1 клик', '1-click auto-fix'),
                 '',
                 Boolean(docFixBusy)
@@ -731,7 +731,7 @@
           rows.push(
             '<div class="gd-item-row">' +
               '<div class="gd-item-left"><span class="gd-item-tag ' + (dm.rotRisk ? 'tone-warn' : 'tone-ok') + '">' + L('Долг', 'Debt') + '</span><span class="gd-item-text" title="' + gdEsc(dmTxt) + '">' + gdEsc(dmTxt) + '</span></div>' +
-              '<div class="gd-item-btns">' + gdMakeActionBtn('Fix', 'fixGuardItemInChat', '', '', L('Отправить на рефакторинг в отдельный чат', 'Send to separate chat to refactor'), dmPrompt) + '</div>' +
+              '<div class="gd-item-btns">' + gdMakeActionBtn('Fix', 'fixGuardItemInChat', '', 'win-btn-row', L('Отправить на рефакторинг в отдельный чат', 'Send to separate chat to refactor'), dmPrompt) + '</div>' +
             '</div>'
           );
         }
@@ -743,7 +743,7 @@
           rows.push(
             '<div class="gd-item-row">' +
               '<div class="gd-item-left"><span class="gd-item-tag tone-warn">' + L('Доктор', 'Doctor') + '</span><span class="gd-item-text" title="' + gdEsc(eErrTxt) + '">' + gdEsc(eErrTxt) + '</span></div>' +
-              '<div class="gd-item-btns">' + gdMakeActionBtn(L('Проверить', 'Check'), 'runGuardAudit', 'env', '', L('Перепроверить Health-Doctor, GATES.md и техдолг', 'Recheck Health-Doctor, GATES.md, and tech debt')) + '</div>' +
+              '<div class="gd-item-btns">' + gdMakeActionBtn(L('Проверить', 'Check'), 'runGuardAudit', 'env', 'win-btn-row', L('Перепроверить Health-Doctor, GATES.md и техдолг', 'Recheck Health-Doctor, GATES.md, and tech debt')) + '</div>' +
             '</div>'
           );
         }
@@ -799,7 +799,7 @@
         '<div class="gd-drawer-acts">' +
           model.primaryBtn +
           model.extraBtn +
-          '<button type="button" class="win-btn gd-mini-btn" data-action="closeGuardDrawer" data-arg="' + surf + '" aria-label="' + L('Закрыть карман', 'Close drawer') + '" title="' + L('Свернуть карман', 'Collapse drawer') + '">✕</button>' +
+          '<button type="button" class="win-btn gd-mini-btn win-btn-icon" data-action="closeGuardDrawer" data-arg="' + surf + '" aria-label="' + L('Закрыть карман', 'Close drawer') + '" title="' + L('Свернуть карман', 'Collapse drawer') + '">✕</button>' +
         '</div>';
 
       bodyEl.innerHTML = model.rows.join('');

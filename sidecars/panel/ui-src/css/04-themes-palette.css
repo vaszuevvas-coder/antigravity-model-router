@@ -3277,27 +3277,63 @@
       color: var(--swiss-sand-soft) !important;
     }
 
-    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):not(.bugs-top-view-bar > button.win-btn):not(.bento-subtabs-bar > button.win-btn):not(.composer-send-btn):not(.win-btn-danger):not(.win-btn-caution):not(.bmx-cell):not(.bmx-off-btn):not(.bmx-pill-btn):not(.bmx-mini-btn) {
-      background: var(--c-surface-dim) !important;
-      border-color: rgba(255, 255, 255, 0.18) !important;
+    /* Tactile Hairline ("Тонкий контур") standalone button system — Dark & Custom Palettes */
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):not(.bugs-top-view-bar > button.win-btn):not(.bento-subtabs-bar > button.win-btn):not(.composer-send-btn):not(.win-btn-primary):not(.win-btn-ghost):not(.win-btn-icon):not(.win-btn-row):not(.win-btn-danger):not(.win-btn-caution):not(.is-primary-info):not(.is-primary-err):not(.bmx-cell):not(.bmx-off-btn):not(.bmx-pill-btn):not(.bmx-mini-btn):not(.color-preset-chip):not(.lang-pill-btn):not(.ws-reset-auto-btn):not(.plugin-update-apply-btn) {
+      background: rgba(var(--text-rgb), 0.038) !important;
+      border-color: var(--border-strong) !important;
+      color: var(--text-main) !important;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06) !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):not(.bugs-top-view-bar > button.win-btn):not(.bento-subtabs-bar > button.win-btn):not(.composer-send-btn):not(.win-btn-primary):not(.win-btn-ghost):not(.win-btn-icon):not(.win-btn-row):not(.win-btn-danger):not(.win-btn-caution):not(.is-primary-info):not(.is-primary-err):not(.bmx-cell):not(.bmx-off-btn):not(.bmx-pill-btn):not(.bmx-mini-btn):not(.color-preset-chip):not(.lang-pill-btn):not(.ws-reset-auto-btn):not(.plugin-update-apply-btn):hover:not(:disabled) {
+      background: rgba(var(--accent-rgb), 0.10) !important;
+      border-color: rgba(var(--accent-rgb), 0.48) !important;
+      color: var(--c-white) !important;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09) !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn.win-btn-primary {
+      background: rgba(var(--accent-rgb), 0.15) !important;
+      border-color: rgba(var(--accent-rgb), 0.48) !important;
+      color: var(--swiss-teal-soft) !important;
+      font-weight: 600 !important;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09) !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn.win-btn-primary:hover:not(:disabled) {
+      background: rgba(var(--accent-rgb), 0.24) !important;
+      border-color: rgba(var(--accent-rgb), 0.78) !important;
+      color: var(--c-white) !important;
+      box-shadow: 0 0 0 1px rgba(var(--accent-rgb), 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.12) !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn.win-btn-ghost,
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn.win-btn-icon,
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn.win-btn-row {
+      background: transparent !important;
+      border-color: transparent !important;
+      color: var(--text-sub) !important;
+      box-shadow: none !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn.win-btn-ghost:hover:not(:disabled),
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn.win-btn-icon:hover:not(:disabled),
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn.win-btn-row:hover:not(:disabled) {
+      background: rgba(var(--accent-rgb), 0.10) !important;
+      border-color: rgba(var(--accent-rgb), 0.30) !important;
       color: var(--text-main) !important;
     }
 
-    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):not(.bugs-top-view-bar > button.win-btn):not(.bento-subtabs-bar > button.win-btn):not(.composer-send-btn):not(.win-btn-danger):not(.win-btn-caution):not(.bmx-cell):not(.bmx-off-btn):not(.bmx-pill-btn):not(.bmx-mini-btn):hover:not(:disabled) {
-      background: var(--glass-pill-active) !important;
-      border-color: rgba(255, 255, 255, 0.34) !important;
-      color: var(--c-white) !important;
-    }
-
-    /* Caution / Destructive buttons: readable contrast when active, clean muted when empty/disabled */
+    /* Caution / Destructive buttons: readable hairline tint when active, clean muted when empty/disabled */
     body:not([data-panel-theme="swiss_mono_light"]) .win-btn-caution {
-      background: rgba(var(--warn-rgb), 0.10) !important;
-      border-color: rgba(var(--warn-rgb), 0.34) !important;
+      background: rgba(var(--warn-rgb), 0.08) !important;
+      border-color: rgba(var(--warn-rgb), 0.30) !important;
       color: var(--swiss-sand-soft) !important;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05) !important;
     }
 
     body:not([data-panel-theme="swiss_mono_light"]) .win-btn-caution:hover:not(:disabled) {
-      background: rgba(var(--warn-rgb), 0.18) !important;
+      background: rgba(var(--warn-rgb), 0.16) !important;
       border-color: rgba(var(--warn-rgb), 0.56) !important;
       color: var(--c-amber-pale) !important;
     }
@@ -3305,14 +3341,15 @@
     body:not([data-panel-theme="swiss_mono_light"]) .knowledge-head-actions .win-btn-danger,
     body:not([data-panel-theme="swiss_mono_light"]) .win-btn-danger {
       color: var(--c-crimson-soft) !important;
-      border-color: rgba(var(--err-rgb), 0.38) !important;
-      background: rgba(var(--err-rgb), 0.10) !important;
+      border-color: rgba(var(--err-rgb), 0.30) !important;
+      background: rgba(var(--err-rgb), 0.07) !important;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05) !important;
     }
 
     body:not([data-panel-theme="swiss_mono_light"]) .win-btn-danger:hover:not(:disabled) {
       color: var(--c-crimson-pale) !important;
-      border-color: rgba(var(--err-rgb), 0.62) !important;
-      background: rgba(var(--err-rgb), 0.18) !important;
+      border-color: rgba(var(--err-rgb), 0.58) !important;
+      background: rgba(var(--err-rgb), 0.16) !important;
     }
 
     .knowledge-head-actions .win-btn.is-empty-muted,
@@ -4277,16 +4314,62 @@
       color: var(--status-ok);
     }
 
+    /* Tactile Hairline ("Тонкий контур") standalone button system — Light Theme */
+    body[data-panel-theme="swiss_mono_light"] button.win-btn:not(.win-btn-group > button.win-btn):not(.bugs-top-view-bar > button.win-btn):not(.bento-subtabs-bar > button.win-btn):not(.composer-send-btn):not(.win-btn-primary):not(.win-btn-ghost):not(.win-btn-icon):not(.win-btn-row):not(.win-btn-danger):not(.win-btn-caution):not(.is-primary-info):not(.is-primary-err):not(.bmx-cell):not(.bmx-off-btn):not(.bmx-pill-btn):not(.bmx-mini-btn):not(.color-preset-chip):not(.lang-pill-btn):not(.ws-reset-auto-btn):not(.plugin-update-apply-btn) {
+      background: rgba(var(--text-rgb), 0.03) !important;
+      border-color: var(--border-subtle) !important;
+      color: var(--text-main) !important;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] button.win-btn:not(.win-btn-group > button.win-btn):not(.bugs-top-view-bar > button.win-btn):not(.bento-subtabs-bar > button.win-btn):not(.composer-send-btn):not(.win-btn-primary):not(.win-btn-ghost):not(.win-btn-icon):not(.win-btn-row):not(.win-btn-danger):not(.win-btn-caution):not(.is-primary-info):not(.is-primary-err):not(.bmx-cell):not(.bmx-off-btn):not(.bmx-pill-btn):not(.bmx-mini-btn):not(.color-preset-chip):not(.lang-pill-btn):not(.ws-reset-auto-btn):not(.plugin-update-apply-btn):hover:not(:disabled) {
+      background: rgba(var(--accent-rgb), 0.08) !important;
+      border-color: rgba(var(--accent-rgb), 0.44) !important;
+      color: var(--text-main) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] button.win-btn.win-btn-primary {
+      background: rgba(var(--accent-rgb), 0.11) !important;
+      border-color: rgba(var(--accent-rgb), 0.40) !important;
+      color: var(--swiss-teal-soft) !important;
+      font-weight: 600 !important;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] button.win-btn.win-btn-primary:hover:not(:disabled) {
+      background: rgba(var(--accent-rgb), 0.18) !important;
+      border-color: rgba(var(--accent-rgb), 0.65) !important;
+      color: var(--text-main) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] button.win-btn.win-btn-ghost,
+    body[data-panel-theme="swiss_mono_light"] button.win-btn.win-btn-icon,
+    body[data-panel-theme="swiss_mono_light"] button.win-btn.win-btn-row {
+      background: transparent !important;
+      border-color: transparent !important;
+      color: var(--text-sub) !important;
+      box-shadow: none !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] button.win-btn.win-btn-ghost:hover:not(:disabled),
+    body[data-panel-theme="swiss_mono_light"] button.win-btn.win-btn-icon:hover:not(:disabled),
+    body[data-panel-theme="swiss_mono_light"] button.win-btn.win-btn-row:hover:not(:disabled) {
+      background: rgba(var(--accent-rgb), 0.08) !important;
+      border-color: rgba(var(--accent-rgb), 0.28) !important;
+      color: var(--text-main) !important;
+    }
+
     body[data-panel-theme="swiss_mono_light"] .knowledge-head-actions .win-btn-danger,
     body[data-panel-theme="swiss_mono_light"] .win-btn-danger {
-      background: rgba(var(--err-rgb), 0.08) !important;
-      border-color: rgba(var(--err-rgb), 0.36) !important;
+      background: rgba(var(--err-rgb), 0.07) !important;
+      border-color: rgba(var(--err-rgb), 0.32) !important;
       color: var(--c-crimson-soft) !important;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7) !important;
     }
 
     body[data-panel-theme="swiss_mono_light"] .win-btn-danger:hover:not(:disabled) {
-      background: rgba(var(--err-rgb), 0.15) !important;
-      border-color: rgba(var(--err-rgb), 0.56) !important;
+      background: rgba(var(--err-rgb), 0.14) !important;
+      border-color: rgba(var(--err-rgb), 0.54) !important;
       color: var(--c-crimson-pale) !important;
     }
 

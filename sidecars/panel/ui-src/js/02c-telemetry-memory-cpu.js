@@ -1877,7 +1877,7 @@
           escapeHtml(b.fromFile + ':L' + (b.callSiteLine || 1) + ' → ' + b.toFile + (b.toSymbol ? '#' + b.toSymbol : '')) +
         '</div>';
       }).join('');
-      const closeBtnHtml = '<button type="button" class="win-btn gd-mini-btn" data-action="closeGraphDebtDrawer" aria-label="' + L('Свернуть карточку', 'Collapse drawer') + '" title="' + L('Свернуть карточку', 'Collapse drawer') + '">✕</button>';
+      const closeBtnHtml = '<button type="button" class="win-btn gd-mini-btn win-btn-icon" data-action="closeGraphDebtDrawer" aria-label="' + L('Свернуть карточку', 'Collapse drawer') + '" title="' + L('Свернуть карточку', 'Collapse drawer') + '">✕</button>';
       drawer.innerHTML =
         '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;color:var(--text-sub);">' +
           '<div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px;flex:1;min-width:0;">' +
@@ -1943,7 +1943,7 @@
         badge.textContent = L('Техдолг shortcut: ', 'Shortcut debt: ') + items.length + ' (no-trigger: ' + Number(data.noTriggerCount || 0) + ')';
         badge.style.color = Number(data.noTriggerCount || 0) > 0 ? 'var(--status-warn)' : 'var(--status-ok)';
       }
-      const closeBtnHtml = '<button type="button" class="win-btn gd-mini-btn" data-action="closeGraphDebtDrawer" aria-label="' + L('Свернуть карточку', 'Collapse drawer') + '" title="' + L('Свернуть карточку', 'Collapse drawer') + '">✕</button>';
+      const closeBtnHtml = '<button type="button" class="win-btn gd-mini-btn win-btn-icon" data-action="closeGraphDebtDrawer" aria-label="' + L('Свернуть карточку', 'Collapse drawer') + '" title="' + L('Свернуть карточку', 'Collapse drawer') + '">✕</button>';
       if (items.length === 0) {
         drawer.innerHTML =
           '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">' +

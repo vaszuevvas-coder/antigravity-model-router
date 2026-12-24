@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-sYBXZAZCk0GkWl1Rd8Mpzq0C69/lo5lVg56E7sTRrGE='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-eQyd4I8FMzOXfFeYEJJwU7uMFm9mS1NlvGdBUog2c3M='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='4.5' y='5.5' width='14.5' height='5' rx='1.5' fill='%23f4f4f5'/%3E%3Crect x='21.5' y='5.5' width='6' height='5' rx='1.5' fill='%232dd4bf'/%3E%3Crect x='13.25' y='13' width='5.5' height='13.5' rx='1.5' fill='%23f4f4f5'/%3E%3C/svg%3E" />
@@ -408,7 +408,7 @@
     .lg-icon-btn {
       height: 24px;
       padding: 0 9px;
-      border-radius: var(--r-sm);
+      border-radius: var(--r-md);
       border: 1px solid var(--border-subtle);
       background: transparent;
       color: var(--text-sub);
@@ -421,7 +421,7 @@
       justify-content: center;
       gap: 5px;
       box-shadow: none;
-      transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+      transition: background 140ms var(--ease-enter), color 140ms var(--ease-enter), border-color 140ms var(--ease-enter), transform 120ms var(--ease-enter);
     }
 
     .lg-header-actions .lg-icon-btn {
@@ -434,8 +434,8 @@
     }
 
     .lg-icon-btn:hover {
-      background: var(--glass-card-active);
-      border-color: rgba(255, 255, 255, 0.18);
+      background: rgba(var(--accent-rgb), 0.10);
+      border-color: rgba(var(--accent-rgb), 0.42);
       color: var(--text-main);
     }
 
@@ -1903,20 +1903,44 @@
       font-family: inherit;
       cursor: pointer;
       outline: none;
-      transition: background 140ms var(--ease-enter), color 140ms var(--ease-enter), border-color 140ms var(--ease-enter), transform 140ms var(--ease-enter);
+      transition: background 140ms var(--ease-enter), color 140ms var(--ease-enter), border-color 140ms var(--ease-enter), box-shadow 140ms var(--ease-enter), transform 120ms var(--ease-enter);
     }
 
     .win-btn svg {
       transition: transform 160ms var(--ease-spring), color 140ms var(--ease-enter);
     }
 
-    /* Standalone buttons outside win-btn-group */
-    button.win-btn:not(.win-btn-group > button.win-btn) {
-      background: var(--glass-card);
-      border-color: var(--border-subtle);
+    /* Standalone buttons outside win-btn-group — Tactile Hairline system */
+    button.win-btn:not(.win-btn-group > button.win-btn):not(.bugs-top-view-bar > button.win-btn):not(.bento-subtabs-bar > button.win-btn):not(.bmx-cell):not(.bmx-off-btn):not(.bmx-pill-btn):not(.bmx-mini-btn):not(.color-preset-chip):not(.lang-pill-btn) {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      min-height: 26px;
+      padding: 3px 10px;
+      line-height: 1.25;
+      background: rgba(var(--text-rgb), 0.038);
+      border-color: var(--border-strong);
       color: var(--text-main);
-      border-radius: var(--r-sm);
-      box-shadow: none;
+      border-radius: var(--r-md);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    }
+
+    button.win-btn.win-btn-icon {
+      min-width: 24px;
+      width: 24px;
+      min-height: 24px;
+      height: 24px;
+      padding: 0;
+      border-radius: var(--r-md);
+    }
+
+    button.win-btn.win-btn-row {
+      min-height: 22px;
+      height: 22px;
+      padding: 0 8px;
+      font-size: 10.5px;
+      border-radius: var(--r-md);
     }
 
     .win-btn:hover:not(:disabled),
@@ -2910,8 +2934,9 @@
     }
 
     .sentinel-action-btn {
-      padding: 3px 8px !important;
-      font-size: 10.5px !important;
+      min-height: 26px;
+      padding: 3px 10px !important;
+      font-size: 11px !important;
       line-height: 1.25 !important;
     }
 
@@ -9048,12 +9073,24 @@
     }
 
     .gd-mini-btn {
-      padding: 2px 7px;
-      font-size: 10px;
-      font-weight: 600;
-      line-height: 1.25;
-      border-radius: var(--r-sm);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      min-height: 22px;
+      height: 22px;
+      padding: 0 8px !important;
+      font-size: 10.5px;
+      font-weight: 500;
+      line-height: 1.2;
+      border-radius: var(--r-md) !important;
       white-space: nowrap;
+    }
+
+    .gd-mini-btn.win-btn-icon {
+      min-width: 22px;
+      width: 22px;
+      padding: 0 !important;
     }
 
     .gd-mini-btn:disabled {
@@ -10770,7 +10807,11 @@
     }
 
     .tunnel-modal-close {
-      padding: 3px 8px !important;
+      min-width: 26px !important;
+      width: 26px !important;
+      min-height: 26px !important;
+      height: 26px !important;
+      padding: 0 !important;
       font-size: 11px !important;
     }
 
@@ -14371,27 +14412,63 @@
       color: var(--swiss-sand-soft) !important;
     }
 
-    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):not(.bugs-top-view-bar > button.win-btn):not(.bento-subtabs-bar > button.win-btn):not(.composer-send-btn):not(.win-btn-danger):not(.win-btn-caution):not(.bmx-cell):not(.bmx-off-btn):not(.bmx-pill-btn):not(.bmx-mini-btn) {
-      background: var(--c-surface-dim) !important;
-      border-color: rgba(255, 255, 255, 0.18) !important;
+    /* Tactile Hairline ("Тонкий контур") standalone button system — Dark & Custom Palettes */
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):not(.bugs-top-view-bar > button.win-btn):not(.bento-subtabs-bar > button.win-btn):not(.composer-send-btn):not(.win-btn-primary):not(.win-btn-ghost):not(.win-btn-icon):not(.win-btn-row):not(.win-btn-danger):not(.win-btn-caution):not(.is-primary-info):not(.is-primary-err):not(.bmx-cell):not(.bmx-off-btn):not(.bmx-pill-btn):not(.bmx-mini-btn):not(.color-preset-chip):not(.lang-pill-btn):not(.ws-reset-auto-btn):not(.plugin-update-apply-btn) {
+      background: rgba(var(--text-rgb), 0.038) !important;
+      border-color: var(--border-strong) !important;
+      color: var(--text-main) !important;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06) !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):not(.bugs-top-view-bar > button.win-btn):not(.bento-subtabs-bar > button.win-btn):not(.composer-send-btn):not(.win-btn-primary):not(.win-btn-ghost):not(.win-btn-icon):not(.win-btn-row):not(.win-btn-danger):not(.win-btn-caution):not(.is-primary-info):not(.is-primary-err):not(.bmx-cell):not(.bmx-off-btn):not(.bmx-pill-btn):not(.bmx-mini-btn):not(.color-preset-chip):not(.lang-pill-btn):not(.ws-reset-auto-btn):not(.plugin-update-apply-btn):hover:not(:disabled) {
+      background: rgba(var(--accent-rgb), 0.10) !important;
+      border-color: rgba(var(--accent-rgb), 0.48) !important;
+      color: var(--c-white) !important;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09) !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn.win-btn-primary {
+      background: rgba(var(--accent-rgb), 0.15) !important;
+      border-color: rgba(var(--accent-rgb), 0.48) !important;
+      color: var(--swiss-teal-soft) !important;
+      font-weight: 600 !important;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09) !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn.win-btn-primary:hover:not(:disabled) {
+      background: rgba(var(--accent-rgb), 0.24) !important;
+      border-color: rgba(var(--accent-rgb), 0.78) !important;
+      color: var(--c-white) !important;
+      box-shadow: 0 0 0 1px rgba(var(--accent-rgb), 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.12) !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn.win-btn-ghost,
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn.win-btn-icon,
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn.win-btn-row {
+      background: transparent !important;
+      border-color: transparent !important;
+      color: var(--text-sub) !important;
+      box-shadow: none !important;
+    }
+
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn.win-btn-ghost:hover:not(:disabled),
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn.win-btn-icon:hover:not(:disabled),
+    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn.win-btn-row:hover:not(:disabled) {
+      background: rgba(var(--accent-rgb), 0.10) !important;
+      border-color: rgba(var(--accent-rgb), 0.30) !important;
       color: var(--text-main) !important;
     }
 
-    body:not([data-panel-theme="swiss_mono_light"]) button.win-btn:not(.win-btn-group > button.win-btn):not(.bugs-top-view-bar > button.win-btn):not(.bento-subtabs-bar > button.win-btn):not(.composer-send-btn):not(.win-btn-danger):not(.win-btn-caution):not(.bmx-cell):not(.bmx-off-btn):not(.bmx-pill-btn):not(.bmx-mini-btn):hover:not(:disabled) {
-      background: var(--glass-pill-active) !important;
-      border-color: rgba(255, 255, 255, 0.34) !important;
-      color: var(--c-white) !important;
-    }
-
-    /* Caution / Destructive buttons: readable contrast when active, clean muted when empty/disabled */
+    /* Caution / Destructive buttons: readable hairline tint when active, clean muted when empty/disabled */
     body:not([data-panel-theme="swiss_mono_light"]) .win-btn-caution {
-      background: rgba(var(--warn-rgb), 0.10) !important;
-      border-color: rgba(var(--warn-rgb), 0.34) !important;
+      background: rgba(var(--warn-rgb), 0.08) !important;
+      border-color: rgba(var(--warn-rgb), 0.30) !important;
       color: var(--swiss-sand-soft) !important;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05) !important;
     }
 
     body:not([data-panel-theme="swiss_mono_light"]) .win-btn-caution:hover:not(:disabled) {
-      background: rgba(var(--warn-rgb), 0.18) !important;
+      background: rgba(var(--warn-rgb), 0.16) !important;
       border-color: rgba(var(--warn-rgb), 0.56) !important;
       color: var(--c-amber-pale) !important;
     }
@@ -14399,14 +14476,15 @@
     body:not([data-panel-theme="swiss_mono_light"]) .knowledge-head-actions .win-btn-danger,
     body:not([data-panel-theme="swiss_mono_light"]) .win-btn-danger {
       color: var(--c-crimson-soft) !important;
-      border-color: rgba(var(--err-rgb), 0.38) !important;
-      background: rgba(var(--err-rgb), 0.10) !important;
+      border-color: rgba(var(--err-rgb), 0.30) !important;
+      background: rgba(var(--err-rgb), 0.07) !important;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05) !important;
     }
 
     body:not([data-panel-theme="swiss_mono_light"]) .win-btn-danger:hover:not(:disabled) {
       color: var(--c-crimson-pale) !important;
-      border-color: rgba(var(--err-rgb), 0.62) !important;
-      background: rgba(var(--err-rgb), 0.18) !important;
+      border-color: rgba(var(--err-rgb), 0.58) !important;
+      background: rgba(var(--err-rgb), 0.16) !important;
     }
 
     .knowledge-head-actions .win-btn.is-empty-muted,
@@ -15371,16 +15449,62 @@
       color: var(--status-ok);
     }
 
+    /* Tactile Hairline ("Тонкий контур") standalone button system — Light Theme */
+    body[data-panel-theme="swiss_mono_light"] button.win-btn:not(.win-btn-group > button.win-btn):not(.bugs-top-view-bar > button.win-btn):not(.bento-subtabs-bar > button.win-btn):not(.composer-send-btn):not(.win-btn-primary):not(.win-btn-ghost):not(.win-btn-icon):not(.win-btn-row):not(.win-btn-danger):not(.win-btn-caution):not(.is-primary-info):not(.is-primary-err):not(.bmx-cell):not(.bmx-off-btn):not(.bmx-pill-btn):not(.bmx-mini-btn):not(.color-preset-chip):not(.lang-pill-btn):not(.ws-reset-auto-btn):not(.plugin-update-apply-btn) {
+      background: rgba(var(--text-rgb), 0.03) !important;
+      border-color: var(--border-subtle) !important;
+      color: var(--text-main) !important;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] button.win-btn:not(.win-btn-group > button.win-btn):not(.bugs-top-view-bar > button.win-btn):not(.bento-subtabs-bar > button.win-btn):not(.composer-send-btn):not(.win-btn-primary):not(.win-btn-ghost):not(.win-btn-icon):not(.win-btn-row):not(.win-btn-danger):not(.win-btn-caution):not(.is-primary-info):not(.is-primary-err):not(.bmx-cell):not(.bmx-off-btn):not(.bmx-pill-btn):not(.bmx-mini-btn):not(.color-preset-chip):not(.lang-pill-btn):not(.ws-reset-auto-btn):not(.plugin-update-apply-btn):hover:not(:disabled) {
+      background: rgba(var(--accent-rgb), 0.08) !important;
+      border-color: rgba(var(--accent-rgb), 0.44) !important;
+      color: var(--text-main) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] button.win-btn.win-btn-primary {
+      background: rgba(var(--accent-rgb), 0.11) !important;
+      border-color: rgba(var(--accent-rgb), 0.40) !important;
+      color: var(--swiss-teal-soft) !important;
+      font-weight: 600 !important;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] button.win-btn.win-btn-primary:hover:not(:disabled) {
+      background: rgba(var(--accent-rgb), 0.18) !important;
+      border-color: rgba(var(--accent-rgb), 0.65) !important;
+      color: var(--text-main) !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] button.win-btn.win-btn-ghost,
+    body[data-panel-theme="swiss_mono_light"] button.win-btn.win-btn-icon,
+    body[data-panel-theme="swiss_mono_light"] button.win-btn.win-btn-row {
+      background: transparent !important;
+      border-color: transparent !important;
+      color: var(--text-sub) !important;
+      box-shadow: none !important;
+    }
+
+    body[data-panel-theme="swiss_mono_light"] button.win-btn.win-btn-ghost:hover:not(:disabled),
+    body[data-panel-theme="swiss_mono_light"] button.win-btn.win-btn-icon:hover:not(:disabled),
+    body[data-panel-theme="swiss_mono_light"] button.win-btn.win-btn-row:hover:not(:disabled) {
+      background: rgba(var(--accent-rgb), 0.08) !important;
+      border-color: rgba(var(--accent-rgb), 0.28) !important;
+      color: var(--text-main) !important;
+    }
+
     body[data-panel-theme="swiss_mono_light"] .knowledge-head-actions .win-btn-danger,
     body[data-panel-theme="swiss_mono_light"] .win-btn-danger {
-      background: rgba(var(--err-rgb), 0.08) !important;
-      border-color: rgba(var(--err-rgb), 0.36) !important;
+      background: rgba(var(--err-rgb), 0.07) !important;
+      border-color: rgba(var(--err-rgb), 0.32) !important;
       color: var(--c-crimson-soft) !important;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7) !important;
     }
 
     body[data-panel-theme="swiss_mono_light"] .win-btn-danger:hover:not(:disabled) {
-      background: rgba(var(--err-rgb), 0.15) !important;
-      border-color: rgba(var(--err-rgb), 0.56) !important;
+      background: rgba(var(--err-rgb), 0.14) !important;
+      border-color: rgba(var(--err-rgb), 0.54) !important;
       color: var(--c-crimson-pale) !important;
     }
 
@@ -17615,7 +17739,7 @@
       </div>
       <div class="plugin-update-actions">
         <button type="button" class="win-btn plugin-update-apply-btn" id="pluginUpdateApplyBtn" data-action="applyPluginUpdateFromPanel" title="Скачать и установить обновление с GitHub с сохранением настроек">Да, обновить</button>
-        <button type="button" class="win-btn plugin-update-dismiss-btn" id="pluginUpdateDismissBtn" data-action="dismissPluginUpdateBanner" title="Позже" aria-label="Позже">✕</button>
+        <button type="button" class="win-btn win-btn-icon plugin-update-dismiss-btn" id="pluginUpdateDismissBtn" data-action="dismissPluginUpdateBanner" title="Позже" aria-label="Позже">✕</button>
       </div>
     </div>
 
@@ -17879,8 +18003,8 @@
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px;">
             <span id="wiretapAlertText" style="font-size: 10.5px; color: var(--text-main); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">Сбой выполнения</span>
             <div style="display: flex; gap: 4px; flex-shrink: 0;">
-              <button type="button" class="win-btn" style="padding: 1px 6px; font-size: 10px;" data-action="sendWiretapFaultToComposer" title="Вставить ошибку и фрагмент кода в Умный Композер">В Композер</button>
-              <button type="button" class="win-btn" style="padding: 1px 6px; font-size: 10px;" data-action="clearWiretapFaults" title="Очистить журнал сбоев">✕</button>
+              <button type="button" class="win-btn win-btn-row" data-action="sendWiretapFaultToComposer" title="Вставить ошибку и фрагмент кода в Умный Композер">В Композер</button>
+              <button type="button" class="win-btn win-btn-icon" data-action="clearWiretapFaults" title="Очистить журнал сбоев" aria-label="Очистить журнал сбоев">✕</button>
             </div>
           </div>
         </div>
@@ -17903,8 +18027,8 @@
               <span id="composerImageMeta" style="font-size: 10.5px; color: var(--text-sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">Скриншот UI</span>
             </div>
             <div style="display: flex; gap: 4px; flex-shrink: 0;">
-              <button type="button" class="win-btn" id="btnAnalyzeVision" style="padding: 2px 7px; font-size: 10px;" data-action="analyzeComposerScreenshot" title="Локальный визуальный аудит скриншота (Gemma 4, 0 тк облака)">Разобрать UI · 0 тк</button>
-              <button type="button" class="win-btn" style="padding: 2px 6px; font-size: 10px;" data-action="clearComposerScreenshot" title="Удалить прикреплённый скриншот">✕</button>
+              <button type="button" class="win-btn win-btn-primary win-btn-row" id="btnAnalyzeVision" data-action="analyzeComposerScreenshot" title="Локальный визуальный аудит скриншота (Gemma 4, 0 тк облака)">Разобрать UI · 0 тк</button>
+              <button type="button" class="win-btn win-btn-icon" data-action="clearComposerScreenshot" title="Удалить прикреплённый скриншот" aria-label="Удалить прикреплённый скриншот">✕</button>
             </div>
           </div>
         </div>
@@ -18503,12 +18627,12 @@
 
             <div id="hwQuickActionsBar" class="hw-quick-actions-bar">
               <div class="hw-quick-actions-main">
-                <button type="button" class="win-btn" data-action="autoCalibrateHardware" title="Автоматически определить CPU, ОЗУ и видеокарту и выставить безопасные лимиты">Калибровка</button>
+                <button type="button" class="win-btn win-btn-primary" data-action="autoCalibrateHardware" title="Автоматически определить CPU, ОЗУ и видеокарту и выставить безопасные лимиты">Калибровка</button>
                 <button type="button" class="win-btn" data-action="sendHardwareTunePrompt" title="Сформировать паспорт вашего ПК и отправить в чат ИИ для подбора моделей">Подбор в чате</button>
                 <span class="hw-actions-divider" aria-hidden="true"></span>
-                <button type="button" class="win-btn" data-action="runGpuPanelAction" data-arg="warm" title="Проиндексировать текущий проект для поиска по смыслу">Индекс</button>
-                <button type="button" class="win-btn" data-action="runGpuPanelAction" data-arg="test_distill" title="Проверить сжатие тестового лога на видеокарте">Тест GPU</button>
-                <button type="button" class="win-btn" data-action="runGpuRealityCheck" title="Проверить фактический VRAM (своп в ОЗУ) и скорость tok/s активной модели">Проверка VRAM</button>
+                <button type="button" class="win-btn win-btn-ghost" data-action="runGpuPanelAction" data-arg="warm" title="Проиндексировать текущий проект для поиска по смыслу">Индекс</button>
+                <button type="button" class="win-btn win-btn-ghost" data-action="runGpuPanelAction" data-arg="test_distill" title="Проверить сжатие тестового лога на видеокарте">Тест GPU</button>
+                <button type="button" class="win-btn win-btn-ghost" data-action="runGpuRealityCheck" title="Проверить фактический VRAM (своп в ОЗУ) и скорость tok/s активной модели">Проверка VRAM</button>
               </div>
               <div class="hw-quick-actions-danger">
                 <button type="button" class="win-btn win-btn-danger" data-action="runGpuPanelAction" data-arg="unload" title="Мгновенно выгрузить нейросети из видеопамяти">Сброс VRAM</button>
@@ -18541,8 +18665,8 @@
               <div id="gpuModelCatalogBar" style="display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 6px; flex-wrap: wrap;">
                 <span id="gpuModelCatalogMeta" style="font-size: 11px; color: var(--text-sub);">Каталог моделей: локальный</span>
                 <div class="gpu-catalog-actions">
-                  <button type="button" class="win-btn gpu-model-search-btn" data-action="prepareModelSearchPrompt" title="Собрать список установленных моделей и сразу отправить запрос в чат для поиска актуальных версий">Поиск моделей</button>
-                  <button type="button" class="win-btn" id="btnRefreshModelCatalog" style="padding: 2px 7px; font-size: 10.5px;" data-action="refreshModelCatalogFromPanel" title="Обновить каталог рекомендуемых моделей Ollama с GitHub">↻ Каталог</button>
+                  <button type="button" class="win-btn win-btn-primary gpu-model-search-btn" data-action="prepareModelSearchPrompt" title="Собрать список установленных моделей и сразу отправить запрос в чат для поиска актуальных версий">Поиск моделей</button>
+                  <button type="button" class="win-btn" id="btnRefreshModelCatalog" data-action="refreshModelCatalogFromPanel" title="Обновить каталог рекомендуемых моделей Ollama с GitHub">↻ Каталог</button>
                 </div>
               </div>
               <div id="gpuCascadeToolbarRow" style="display: none; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 4px;">
@@ -18873,7 +18997,7 @@
 Зачем: ловит сломанные импорты, несовпадения аргументов и баги в git diff ещё до запуска тестов.">Фоновый Дозор · P0 Auto-Yield</span>
           <div class="lg-card-head-actions">
             <span class="sentinel-live-badge is-idle" id="sentinelLiveBadge" title="Показывает фазу Дозора: ожидание простоя, сканирование контрактов или уступку ресурса активному чату">Ожидание простоя</span>
-            <button type="button" class="win-btn sentinel-action-btn" id="btnRunSentinelNow" data-action="runSentinelNow" title="Запустить мгновенную фоновую проверку контрактов и индексацию">Проверить сейчас</button>
+            <button type="button" class="win-btn win-btn-primary sentinel-action-btn" id="btnRunSentinelNow" data-action="runSentinelNow" title="Запустить мгновенную фоновую проверку контрактов и индексацию">Проверить сейчас</button>
             <button type="button" class="win-btn sentinel-action-btn" id="btnClearSentinelFindings" data-action="clearSentinelFindings" style="display: none;" disabled title="Сбросить накопленные предупреждения и находки Фонового Дозора">Сброс</button>
           </div>
         </div>
@@ -19412,7 +19536,7 @@
         <div class="bento-tile">
           <div class="skill-search-bar">
             <input type="text" id="skillSearchInput" class="skill-search-input" placeholder="Найти навык (дизайн, видео, баги, игра)..." data-input-action="filterSkillsView" />
-            <button type="button" class="win-btn" data-action="resetAllSkillsToAuto" title="Вернуть все навыки под управление ИИ-автопилота">Все в Авто</button>
+            <button type="button" class="win-btn win-btn-primary" data-action="resetAllSkillsToAuto" title="Вернуть все навыки под управление ИИ-автопилота">Все в Авто</button>
             <button type="button" class="win-btn" id="btnToggleSkillRegistry" data-action="toggleSkillRegistryDrawer" title="Поиск по каталогу и безопасный карантинный импорт внешних навыков">Импорт</button>
           </div>
           <div class="sunken-box" id="skillRegistryDrawer" style="display: none; margin-bottom: 8px; padding: 8px;">
@@ -20116,7 +20240,7 @@
         </div>
         <div class="tunnel-modal-head-actions">
           <a class="tunnel-modal-ext-link" id="changelogGithubLink" href="https://github.com/vaszuevvas-coder/antigravity-model-router/releases" target="_blank" rel="noopener noreferrer" title="Открыть страницу релизов на GitHub">GitHub ↗</a>
-          <button type="button" class="win-btn tunnel-modal-close" id="changelogCloseBtn" data-action="closeChangelogModal" title="Закрыть" aria-label="Закрыть">✕</button>
+          <button type="button" class="win-btn win-btn-icon tunnel-modal-close" id="changelogCloseBtn" data-action="closeChangelogModal" title="Закрыть" aria-label="Закрыть">✕</button>
         </div>
       </div>
       <div class="tunnel-modal-toolbar">
@@ -20140,7 +20264,7 @@
           <span class="tunnel-modal-pill" id="debugModalModeBadge">Ошибки</span>
         </div>
         <div class="tunnel-modal-head-actions">
-          <button type="button" class="win-btn tunnel-modal-close" id="debugModalCloseBtn" data-action="closeDebugLogModal" title="Закрыть" aria-label="Закрыть">✕</button>
+          <button type="button" class="win-btn win-btn-icon tunnel-modal-close" id="debugModalCloseBtn" data-action="closeDebugLogModal" title="Закрыть" aria-label="Закрыть">✕</button>
         </div>
       </div>
 
@@ -20156,7 +20280,7 @@
       <div class="debug-privacy-note" id="debugPrivacyNote">Токены, ключи и пути пользователя автоматически скрываются перед сохранением и выгрузкой.</div>
 
       <div class="debug-actions-row">
-        <button type="button" class="win-btn debug-export-btn" id="debugExportDownloadBtn" data-action="exportDebugBundleDownload" title="Скачать обезличенный JSON-пакет с логом, настройками и диагностикой среды">⬇ Скачать лог (.json)</button>
+        <button type="button" class="win-btn win-btn-primary debug-export-btn" id="debugExportDownloadBtn" data-action="exportDebugBundleDownload" title="Скачать обезличенный JSON-пакет с логом, настройками и диагностикой среды">⬇ Скачать лог (.json)</button>
         <button type="button" class="win-btn" id="debugCopySummaryBtn" data-action="copyDebugBundleSummary" title="Скопировать краткую Markdown-сводку для отправки разработчику или в GitHub Issue">Копировать отчёт</button>
         <button type="button" class="win-btn" id="debugRefreshLogBtn" data-action="refreshDebugLogFromPanel" title="Обновить список событий дебаг-лога">↻ Обновить</button>
         <button type="button" class="win-btn" id="debugClearLogBtn" data-action="clearDebugLogFromPanel" title="Удалить накопленные записи локального дебаг-лога">Очистить</button>
@@ -20210,7 +20334,7 @@
     <div id="tunnelTourBubble" class="tunnel-tour-bubble">
       <div class="tunnel-tour-head">
         <span id="tunnelTourProgress" class="tunnel-tour-progress">Скан-Бот</span>
-        <button type="button" id="tunnelTourCloseBtn" class="win-btn tunnel-tour-close-btn" data-action="closeMascotTour" aria-label="Закрыть гид" title="Закрыть гид">✕</button>
+        <button type="button" id="tunnelTourCloseBtn" class="win-btn win-btn-icon tunnel-tour-close-btn" data-action="closeMascotTour" aria-label="Закрыть гид" title="Закрыть гид">✕</button>
       </div>
       <h3 id="tunnelTourTitle" class="tunnel-tour-title">Знакомство с The Tunnel</h3>
       <p id="tunnelTourBody" class="tunnel-tour-body"></p>
@@ -29288,7 +29412,7 @@
           escapeHtml(b.fromFile + ':L' + (b.callSiteLine || 1) + ' → ' + b.toFile + (b.toSymbol ? '#' + b.toSymbol : '')) +
         '</div>';
       }).join('');
-      const closeBtnHtml = '<button type="button" class="win-btn gd-mini-btn" data-action="closeGraphDebtDrawer" aria-label="' + L('Свернуть карточку', 'Collapse drawer') + '" title="' + L('Свернуть карточку', 'Collapse drawer') + '">✕</button>';
+      const closeBtnHtml = '<button type="button" class="win-btn gd-mini-btn win-btn-icon" data-action="closeGraphDebtDrawer" aria-label="' + L('Свернуть карточку', 'Collapse drawer') + '" title="' + L('Свернуть карточку', 'Collapse drawer') + '">✕</button>';
       drawer.innerHTML =
         '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;color:var(--text-sub);">' +
           '<div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px;flex:1;min-width:0;">' +
@@ -29354,7 +29478,7 @@
         badge.textContent = L('Техдолг shortcut: ', 'Shortcut debt: ') + items.length + ' (no-trigger: ' + Number(data.noTriggerCount || 0) + ')';
         badge.style.color = Number(data.noTriggerCount || 0) > 0 ? 'var(--status-warn)' : 'var(--status-ok)';
       }
-      const closeBtnHtml = '<button type="button" class="win-btn gd-mini-btn" data-action="closeGraphDebtDrawer" aria-label="' + L('Свернуть карточку', 'Collapse drawer') + '" title="' + L('Свернуть карточку', 'Collapse drawer') + '">✕</button>';
+      const closeBtnHtml = '<button type="button" class="win-btn gd-mini-btn win-btn-icon" data-action="closeGraphDebtDrawer" aria-label="' + L('Свернуть карточку', 'Collapse drawer') + '" title="' + L('Свернуть карточку', 'Collapse drawer') + '">✕</button>';
       if (items.length === 0) {
         drawer.innerHTML =
           '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">' +
@@ -38319,12 +38443,12 @@
         if (surf === 'full' && b.sentinelList.length > 0) {
           primaryBtn = gdMakeActionBtn(L('Исправить всё', 'Fix all'), 'fixLiteSentinelFindings', '', 'is-primary-err', L('Отправить все находки на исправление в отдельный чат', 'Send all findings to a separate chat to fix'));
         } else if (b.wiretapList.length > 0 && b.sentinelList.length === 0) {
-          primaryBtn = gdMakeActionBtn(L('Очистить сбои', 'Clear faults'), 'clearWiretapFaults', '', '', L('Очистить журнал сбоев Wiretap', 'Clear Wiretap fault log'));
+          primaryBtn = gdMakeActionBtn(L('Очистить сбои', 'Clear faults'), 'clearWiretapFaults', '', 'win-btn-danger', L('Очистить журнал сбоев Wiretap', 'Clear Wiretap fault log'));
         } else {
-          primaryBtn = gdMakeActionBtn(L('Проверить', 'Scan'), 'runGuardAudit', 'bugs', '', L('Запустить проверку Фонового Дозора', 'Run Background Sentinel scan'));
+          primaryBtn = gdMakeActionBtn(L('Проверить', 'Scan'), 'runGuardAudit', 'bugs', 'win-btn-primary', L('Запустить проверку Фонового Дозора', 'Run Background Sentinel scan'));
         }
         if (surf === 'full') {
-          extraBtn = gdMakeActionBtn(L('↓ Дозор', '↓ Sentinel'), 'jumpGuardFullSection', 'sentinelSectionCard', '', L('Перейти к полному разделу Фонового Дозора', 'Jump to full Background Sentinel section'));
+          extraBtn = gdMakeActionBtn(L('↓ Дозор', '↓ Sentinel'), 'jumpGuardFullSection', 'sentinelSectionCard', 'win-btn-ghost', L('Перейти к полному разделу Фонового Дозора', 'Jump to full Background Sentinel section'));
           for (let i = 0; i < Math.min(4, b.sentinelList.length); i++) {
             const sf = b.sentinelList[i];
             const tagTone = (sf.category === 'bugbot' || sf.severity === 'error' || sf.severity === 'err') ? 'tone-err' : 'tone-warn';
@@ -38332,7 +38456,7 @@
             rows.push(
               '<div class="gd-item-row">' +
                 '<div class="gd-item-left"><span class="gd-item-tag ' + tagTone + '">' + gdEsc(sf.tagLabel || 'Дозор') + '</span><span class="gd-item-text" title="' + gdEsc(lineTxt) + '">' + gdEsc(lineTxt) + '</span></div>' +
-                '<div class="gd-item-btns">' + gdMakeActionBtn('Fix', 'fixSentinelFindingNow', '', '', L('Исправить в отдельном чате', 'Fix in a separate chat'), sf.prompt) + '</div>' +
+                '<div class="gd-item-btns">' + gdMakeActionBtn('Fix', 'fixSentinelFindingNow', '', 'win-btn-row', L('Исправить в отдельном чате', 'Fix in a separate chat'), sf.prompt) + '</div>' +
               '</div>'
             );
           }
@@ -38346,7 +38470,7 @@
           rows.push(
             '<div class="gd-item-row">' +
               '<div class="gd-item-left"><span class="gd-item-tag tone-err">Wiretap</span><span class="gd-item-text" title="' + gdEsc(wTxt) + '">' + gdEsc(wTxt) + '</span></div>' +
-              '<div class="gd-item-btns">' + gdMakeActionBtn('Fix', 'fixGuardItemInChat', '', '', L('Исправить ошибку в отдельном чате', 'Fix fault in separate chat'), wPrompt) + '</div>' +
+              '<div class="gd-item-btns">' + gdMakeActionBtn('Fix', 'fixGuardItemInChat', '', 'win-btn-row', L('Исправить ошибку в отдельном чате', 'Fix fault in separate chat'), wPrompt) + '</div>' +
             '</div>'
           );
         }
@@ -38367,9 +38491,9 @@
             : L('AgentShield · Оценка ' + s.grade + ' (' + s.score + '/100)', 'AgentShield · Grade ' + s.grade + ' (' + s.score + '/100)');
         primaryBtn = s.count > 0
           ? gdMakeActionBtn(L('Исправить всё', 'Fix all'), 'fixGuardAllShieldInChat', '', 'is-primary-err', L('Отправить замечания AgentShield на исправление в отдельный чат', 'Send AgentShield issues to a separate chat'))
-          : gdMakeActionBtn(L('Сканировать', 'Scan'), 'runGuardAudit', 'shield', '', L('Повторно проверить MCP, хуки и SKILL.md', 'Rescan MCP, hooks, and SKILL.md'));
+          : gdMakeActionBtn(L('Сканировать', 'Scan'), 'runGuardAudit', 'shield', 'win-btn-primary', L('Повторно проверить MCP, хуки и SKILL.md', 'Rescan MCP, hooks, and SKILL.md'));
         if (surf === 'full') {
-          extraBtn = gdMakeActionBtn(L('↓ Щит', '↓ Shield'), 'jumpGuardFullSection', 'expertGuardrailsCard', '', L('Перейти к разделу AgentShield', 'Jump to AgentShield section'));
+          extraBtn = gdMakeActionBtn(L('↓ Щит', '↓ Shield'), 'jumpGuardFullSection', 'expertGuardrailsCard', 'win-btn-ghost', L('Перейти к разделу AgentShield', 'Jump to AgentShield section'));
         }
         const list = Array.isArray(s.findings) ? s.findings : [];
         if (shieldUninitialized && list.length === 0) {
@@ -38381,7 +38505,7 @@
           rows.push(
             '<div class="gd-item-row">' +
               '<div class="gd-item-left"><span class="gd-item-tag tone-warn">AgentShield</span><span class="gd-item-text" title="' + gdEsc(sErrTxt) + '">' + gdEsc(sErrTxt) + '</span></div>' +
-              '<div class="gd-item-btns">' + gdMakeActionBtn(L('Сканировать', 'Scan'), 'runGuardAudit', 'shield', '', L('Повторно проверить MCP, хуки и SKILL.md', 'Rescan MCP, hooks, and SKILL.md')) + '</div>' +
+              '<div class="gd-item-btns">' + gdMakeActionBtn(L('Сканировать', 'Scan'), 'runGuardAudit', 'shield', 'win-btn-row', L('Повторно проверить MCP, хуки и SKILL.md', 'Rescan MCP, hooks, and SKILL.md')) + '</div>' +
             '</div>'
           );
         } else if (list.length === 0) {
@@ -38398,7 +38522,7 @@
             rows.push(
               '<div class="gd-item-row">' +
                 '<div class="gd-item-left"><span class="gd-item-tag ' + tCls + '">' + gdEsc(String(f.severity || 'warn').toUpperCase()) + '</span><span class="gd-item-text" title="' + gdEsc(fTxt) + '">' + gdEsc(fTxt) + '</span></div>' +
-                '<div class="gd-item-btns">' + gdMakeActionBtn('Fix', 'fixGuardItemInChat', '', '', L('Исправить замечание в отдельном чате', 'Fix finding in separate chat'), fPrompt) + '</div>' +
+                '<div class="gd-item-btns">' + gdMakeActionBtn('Fix', 'fixGuardItemInChat', '', 'win-btn-row', L('Исправить замечание в отдельном чате', 'Fix finding in separate chat'), fPrompt) + '</div>' +
               '</div>'
             );
           }
@@ -38415,10 +38539,10 @@
             ? gdMakeActionBtn(L('Создаём…', 'Creating…'), 'evolveAllInstinctsFromDock', '', 'is-primary-info is-busy', L('Идёт создание навыков из готовых инстинктов', 'Promoting ready instincts to skills'), '', true)
             : gdMakeActionBtn(L('Создать все (' + inst.readyCount + ')', 'Create all (' + inst.readyCount + ')'), 'evolveAllInstinctsFromDock', '', 'is-primary-info', L('Превратить все готовые инстинкты в постоянные навыки SKILL.md в 1 клик', 'Promote all ready instincts into permanent SKILL.md skills in 1 click'));
         } else {
-          primaryBtn = gdMakeActionBtn(L('Обновить', 'Refresh'), 'runGuardAudit', 'instincts', '', L('Обновить список накопленных инстинктов', 'Refresh learned project instincts'));
+          primaryBtn = gdMakeActionBtn(L('Обновить', 'Refresh'), 'runGuardAudit', 'instincts', 'win-btn-primary', L('Обновить список накопленных инстинктов', 'Refresh learned project instincts'));
         }
         if (surf === 'full') {
-          extraBtn = gdMakeActionBtn(L('↓ Все', '↓ All'), 'jumpGuardFullSection', 'projectInstinctsWrap', '', L('Перейти к полному списку инстинктов', 'Jump to full instincts list'));
+          extraBtn = gdMakeActionBtn(L('↓ Все', '↓ All'), 'jumpGuardFullSection', 'projectInstinctsWrap', 'win-btn-ghost', L('Перейти к полному списку инстинктов', 'Jump to full instincts list'));
         }
         const items = Array.isArray(inst.items) ? inst.items : [];
         if (items.length === 0) {
@@ -38431,7 +38555,7 @@
             const promoBtn = it.readyForPromotion
               ? gdMakeActionBtn(L('+ Навык', '+ Skill'), 'promoteInstinctFromDock', it.id, 'is-primary-info', L('Сохранить инстинкт как постоянный навык SKILL.md', 'Promote instinct to permanent SKILL.md'))
               : '';
-            const delBtn = gdMakeActionBtn('✕', 'deleteInstinctFromDock', it.id, '', L('Удалить инстинкт из памяти проекта', 'Delete instinct'));
+            const delBtn = gdMakeActionBtn('✕', 'deleteInstinctFromDock', it.id, 'win-btn-icon', L('Удалить инстинкт из памяти проекта', 'Delete instinct'));
             rows.push(
               '<div class="gd-item-row">' +
                 '<div class="gd-item-left"><span class="gd-item-tag ' + tagCls + '">' + gdEsc(tagTxt) + '</span><span class="gd-item-text" title="' + gdEsc(it.pattern) + '">' + gdEsc(it.pattern) + '</span></div>' +
@@ -38447,18 +38571,18 @@
         if (r.cbStatus !== 'CLOSED') {
           primaryBtn = gdMakeActionBtn(L('Сбросить CB', 'Reset CB'), 'resetCircuitFromDock', '', 'is-primary-err', L('Сбросить сработавший Circuit Breaker', 'Reset tripped Circuit Breaker'));
         } else if (r.pitfallsCount > 0) {
-          primaryBtn = gdMakeActionBtn(L('Очистить грабли', 'Clear pitfalls'), 'clearPitfallsFromDock', '', '', L('Очистить реестр грабель проекта', 'Clear workspace pitfall ledger'));
+          primaryBtn = gdMakeActionBtn(L('Очистить грабли', 'Clear pitfalls'), 'clearPitfallsFromDock', '', 'win-btn-danger', L('Очистить реестр грабель проекта', 'Clear workspace pitfall ledger'));
         } else if (r.fragileCount > 0) {
-          primaryBtn = gdMakeActionBtn(L('Сброс хрупк.', 'Reset fragile'), 'resetFragilityFromDock', '', '', L('Сбросить счётчики хрупких файлов', 'Reset workspace file fragility'));
+          primaryBtn = gdMakeActionBtn(L('Сброс хрупк.', 'Reset fragile'), 'resetFragilityFromDock', '', 'win-btn-caution', L('Сбросить счётчики хрупких файлов', 'Reset workspace file fragility'));
         }
         if (surf === 'full') {
-          extraBtn = gdMakeActionBtn(L('↓ Грабли', '↓ Risks'), 'jumpGuardFullSection', 'intelligenceBayesianCard', '', L('Перейти к барьерам сбоев и хрупкости', 'Jump to Fault Barriers & Fragility'));
+          extraBtn = gdMakeActionBtn(L('↓ Грабли', '↓ Risks'), 'jumpGuardFullSection', 'intelligenceBayesianCard', 'win-btn-ghost', L('Перейти к барьерам сбоев и хрупкости', 'Jump to Fault Barriers & Fragility'));
         }
         if (r.cbStatus !== 'CLOSED') {
           rows.push(
             '<div class="gd-item-row">' +
               '<div class="gd-item-left"><span class="gd-item-tag tone-err">CB ' + gdEsc(r.cbStatus) + '</span><span class="gd-item-text" title="' + gdEsc(r.cbReason || '') + '">' + gdEsc(r.cbReason || L('Зафиксирован цикл повторных ошибок', 'Repeated error loop detected')) + '</span></div>' +
-              '<div class="gd-item-btns">' + gdMakeActionBtn(L('Сброс', 'Reset'), 'resetCircuitFromDock', '', '', L('Вернуть автомат в норму (0/3)', 'Reset breaker to OK (0/3)')) + '</div>' +
+              '<div class="gd-item-btns">' + gdMakeActionBtn(L('Сброс', 'Reset'), 'resetCircuitFromDock', '', 'win-btn-row', L('Вернуть автомат в норму (0/3)', 'Reset breaker to OK (0/3)')) + '</div>' +
             '</div>'
           );
         }
@@ -38469,7 +38593,7 @@
           rows.push(
             '<div class="gd-item-row">' +
               '<div class="gd-item-left"><span class="gd-item-tag tone-warn">' + gdEsc(ff.reliabilityPercent + '%') + '</span><span class="gd-item-text" title="' + gdEsc(fTxt) + '">' + gdEsc(fTxt) + '</span></div>' +
-              '<div class="gd-item-btns">' + gdMakeActionBtn(L('Карта', 'Map'), 'openFragileInGraph', ff.file, '', L('Показать хрупкий файл и его зависимости на Карте проекта', 'Inspect fragile file in Project Map')) + '</div>' +
+              '<div class="gd-item-btns">' + gdMakeActionBtn(L('Карта', 'Map'), 'openFragileInGraph', ff.file, 'win-btn-row', L('Показать хрупкий файл и его зависимости на Карте проекта', 'Inspect fragile file in Project Map')) + '</div>' +
             '</div>'
           );
         }
@@ -38498,15 +38622,15 @@
           ? L('Среда · Ошибка проверки Health-Doctor', 'Env · Health-Doctor check failed')
           : L('Среда · Доктор ' + e.doctorScore + '/100 · GATES: ' + e.gatesUnmetCount + ' · Долг: ' + e.debtNoTriggerCount, 'Env · Doctor ' + e.doctorScore + '/100 · GATES: ' + e.gatesUnmetCount + ' · Debt: ' + e.debtNoTriggerCount);
         if (envFailed) {
-          primaryBtn = gdMakeActionBtn(L('Проверить', 'Check'), 'runGuardAudit', 'env', '', L('Перепроверить Health-Doctor, GATES.md и техдолг', 'Recheck Health-Doctor, GATES.md, and tech debt'));
+          primaryBtn = gdMakeActionBtn(L('Проверить', 'Check'), 'runGuardAudit', 'env', 'win-btn-primary', L('Перепроверить Health-Doctor, GATES.md и техдолг', 'Recheck Health-Doctor, GATES.md, and tech debt'));
         } else if (e.doctorCount > 0) {
           primaryBtn = docFixBusy
             ? gdMakeActionBtn(L('Чиним…', 'Fixing…'), 'runHealthDoctorFixFromDock', 'fix_all', 'is-primary-err is-busy', L('Идёт авто-исправление Health-Doctor', 'Health-Doctor auto-fix in progress'), '', true)
             : gdMakeActionBtn(L('Починить всё', 'Fix all'), 'runHealthDoctorFixFromDock', 'fix_all', 'is-primary-err', L('Автоматически исправить найденные проблемы среды (Health-Doctor)', 'Auto-fix runtime environment issues (Health-Doctor)'));
         } else if (!e.gatesExists) {
-          primaryBtn = gdMakeActionBtn(L('+ GATES.md', '+ GATES.md'), 'initGatesFromDock', '', '', L('Создать шаблон обязательных проверок GATES.md', 'Create GATES.md acceptance checklist'));
+          primaryBtn = gdMakeActionBtn(L('+ GATES.md', '+ GATES.md'), 'initGatesFromDock', '', 'win-btn-primary', L('Создать шаблон обязательных проверок GATES.md', 'Create GATES.md acceptance checklist'));
         } else {
-          primaryBtn = gdMakeActionBtn(L('Проверить', 'Check'), 'runGuardAudit', 'env', '', L('Перепроверить Health-Doctor, GATES.md и техдолг', 'Recheck Health-Doctor, GATES.md, and tech debt'));
+          primaryBtn = gdMakeActionBtn(L('Проверить', 'Check'), 'runGuardAudit', 'env', 'win-btn-primary', L('Перепроверить Health-Doctor, GATES.md и техдолг', 'Recheck Health-Doctor, GATES.md, and tech debt'));
         }
         if (docFixStatus) {
           const stKind = (docFixStatus.kind === 'running' || docFixStatus.kind === 'ok' || docFixStatus.kind === 'warn' || docFixStatus.kind === 'err')
@@ -38543,7 +38667,7 @@
                 isRowBusy ? L('Чиним…', 'Fixing…') : L('Починить', 'Fix'),
                 'runHealthDoctorFixFromDock',
                 di.fixAction,
-                isRowBusy ? 'is-busy' : '',
+                isRowBusy ? 'win-btn-row is-busy' : 'win-btn-row',
                 isRowBusy ? L('Идёт авто-исправление…', 'Auto-fix in progress…') : L('Авто-исправление в 1 клик', '1-click auto-fix'),
                 '',
                 Boolean(docFixBusy)
@@ -38577,7 +38701,7 @@
           rows.push(
             '<div class="gd-item-row">' +
               '<div class="gd-item-left"><span class="gd-item-tag ' + (dm.rotRisk ? 'tone-warn' : 'tone-ok') + '">' + L('Долг', 'Debt') + '</span><span class="gd-item-text" title="' + gdEsc(dmTxt) + '">' + gdEsc(dmTxt) + '</span></div>' +
-              '<div class="gd-item-btns">' + gdMakeActionBtn('Fix', 'fixGuardItemInChat', '', '', L('Отправить на рефакторинг в отдельный чат', 'Send to separate chat to refactor'), dmPrompt) + '</div>' +
+              '<div class="gd-item-btns">' + gdMakeActionBtn('Fix', 'fixGuardItemInChat', '', 'win-btn-row', L('Отправить на рефакторинг в отдельный чат', 'Send to separate chat to refactor'), dmPrompt) + '</div>' +
             '</div>'
           );
         }
@@ -38589,7 +38713,7 @@
           rows.push(
             '<div class="gd-item-row">' +
               '<div class="gd-item-left"><span class="gd-item-tag tone-warn">' + L('Доктор', 'Doctor') + '</span><span class="gd-item-text" title="' + gdEsc(eErrTxt) + '">' + gdEsc(eErrTxt) + '</span></div>' +
-              '<div class="gd-item-btns">' + gdMakeActionBtn(L('Проверить', 'Check'), 'runGuardAudit', 'env', '', L('Перепроверить Health-Doctor, GATES.md и техдолг', 'Recheck Health-Doctor, GATES.md, and tech debt')) + '</div>' +
+              '<div class="gd-item-btns">' + gdMakeActionBtn(L('Проверить', 'Check'), 'runGuardAudit', 'env', 'win-btn-row', L('Перепроверить Health-Doctor, GATES.md и техдолг', 'Recheck Health-Doctor, GATES.md, and tech debt')) + '</div>' +
             '</div>'
           );
         }
@@ -38645,7 +38769,7 @@
         '<div class="gd-drawer-acts">' +
           model.primaryBtn +
           model.extraBtn +
-          '<button type="button" class="win-btn gd-mini-btn" data-action="closeGuardDrawer" data-arg="' + surf + '" aria-label="' + L('Закрыть карман', 'Close drawer') + '" title="' + L('Свернуть карман', 'Collapse drawer') + '">✕</button>' +
+          '<button type="button" class="win-btn gd-mini-btn win-btn-icon" data-action="closeGuardDrawer" data-arg="' + surf + '" aria-label="' + L('Закрыть карман', 'Close drawer') + '" title="' + L('Свернуть карман', 'Collapse drawer') + '">✕</button>' +
         '</div>';
 
       bodyEl.innerHTML = model.rows.join('');

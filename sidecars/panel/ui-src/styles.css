@@ -397,7 +397,7 @@
     .lg-icon-btn {
       height: 24px;
       padding: 0 9px;
-      border-radius: var(--r-sm);
+      border-radius: var(--r-md);
       border: 1px solid var(--border-subtle);
       background: transparent;
       color: var(--text-sub);
@@ -410,7 +410,7 @@
       justify-content: center;
       gap: 5px;
       box-shadow: none;
-      transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+      transition: background 140ms var(--ease-enter), color 140ms var(--ease-enter), border-color 140ms var(--ease-enter), transform 120ms var(--ease-enter);
     }
 
     .lg-header-actions .lg-icon-btn {
@@ -423,8 +423,8 @@
     }
 
     .lg-icon-btn:hover {
-      background: var(--glass-card-active);
-      border-color: rgba(255, 255, 255, 0.18);
+      background: rgba(var(--accent-rgb), 0.10);
+      border-color: rgba(var(--accent-rgb), 0.42);
       color: var(--text-main);
     }
 

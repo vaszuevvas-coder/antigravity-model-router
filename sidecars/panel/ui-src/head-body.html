@@ -38,7 +38,7 @@
       </div>
       <div class="plugin-update-actions">
         <button type="button" class="win-btn plugin-update-apply-btn" id="pluginUpdateApplyBtn" data-action="applyPluginUpdateFromPanel" title="Скачать и установить обновление с GitHub с сохранением настроек">Да, обновить</button>
-        <button type="button" class="win-btn plugin-update-dismiss-btn" id="pluginUpdateDismissBtn" data-action="dismissPluginUpdateBanner" title="Позже" aria-label="Позже">✕</button>
+        <button type="button" class="win-btn win-btn-icon plugin-update-dismiss-btn" id="pluginUpdateDismissBtn" data-action="dismissPluginUpdateBanner" title="Позже" aria-label="Позже">✕</button>
       </div>
     </div>
 
@@ -302,8 +302,8 @@
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px;">
             <span id="wiretapAlertText" style="font-size: 10.5px; color: var(--text-main); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">Сбой выполнения</span>
             <div style="display: flex; gap: 4px; flex-shrink: 0;">
-              <button type="button" class="win-btn" style="padding: 1px 6px; font-size: 10px;" data-action="sendWiretapFaultToComposer" title="Вставить ошибку и фрагмент кода в Умный Композер">В Композер</button>
-              <button type="button" class="win-btn" style="padding: 1px 6px; font-size: 10px;" data-action="clearWiretapFaults" title="Очистить журнал сбоев">✕</button>
+              <button type="button" class="win-btn win-btn-row" data-action="sendWiretapFaultToComposer" title="Вставить ошибку и фрагмент кода в Умный Композер">В Композер</button>
+              <button type="button" class="win-btn win-btn-icon" data-action="clearWiretapFaults" title="Очистить журнал сбоев" aria-label="Очистить журнал сбоев">✕</button>
             </div>
           </div>
         </div>
@@ -326,8 +326,8 @@
               <span id="composerImageMeta" style="font-size: 10.5px; color: var(--text-sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">Скриншот UI</span>
             </div>
             <div style="display: flex; gap: 4px; flex-shrink: 0;">
-              <button type="button" class="win-btn" id="btnAnalyzeVision" style="padding: 2px 7px; font-size: 10px;" data-action="analyzeComposerScreenshot" title="Локальный визуальный аудит скриншота (Gemma 4, 0 тк облака)">Разобрать UI · 0 тк</button>
-              <button type="button" class="win-btn" style="padding: 2px 6px; font-size: 10px;" data-action="clearComposerScreenshot" title="Удалить прикреплённый скриншот">✕</button>
+              <button type="button" class="win-btn win-btn-primary win-btn-row" id="btnAnalyzeVision" data-action="analyzeComposerScreenshot" title="Локальный визуальный аудит скриншота (Gemma 4, 0 тк облака)">Разобрать UI · 0 тк</button>
+              <button type="button" class="win-btn win-btn-icon" data-action="clearComposerScreenshot" title="Удалить прикреплённый скриншот" aria-label="Удалить прикреплённый скриншот">✕</button>
             </div>
           </div>
         </div>
@@ -926,12 +926,12 @@
 
             <div id="hwQuickActionsBar" class="hw-quick-actions-bar">
               <div class="hw-quick-actions-main">
-                <button type="button" class="win-btn" data-action="autoCalibrateHardware" title="Автоматически определить CPU, ОЗУ и видеокарту и выставить безопасные лимиты">Калибровка</button>
+                <button type="button" class="win-btn win-btn-primary" data-action="autoCalibrateHardware" title="Автоматически определить CPU, ОЗУ и видеокарту и выставить безопасные лимиты">Калибровка</button>
                 <button type="button" class="win-btn" data-action="sendHardwareTunePrompt" title="Сформировать паспорт вашего ПК и отправить в чат ИИ для подбора моделей">Подбор в чате</button>
                 <span class="hw-actions-divider" aria-hidden="true"></span>
-                <button type="button" class="win-btn" data-action="runGpuPanelAction" data-arg="warm" title="Проиндексировать текущий проект для поиска по смыслу">Индекс</button>
-                <button type="button" class="win-btn" data-action="runGpuPanelAction" data-arg="test_distill" title="Проверить сжатие тестового лога на видеокарте">Тест GPU</button>
-                <button type="button" class="win-btn" data-action="runGpuRealityCheck" title="Проверить фактический VRAM (своп в ОЗУ) и скорость tok/s активной модели">Проверка VRAM</button>
+                <button type="button" class="win-btn win-btn-ghost" data-action="runGpuPanelAction" data-arg="warm" title="Проиндексировать текущий проект для поиска по смыслу">Индекс</button>
+                <button type="button" class="win-btn win-btn-ghost" data-action="runGpuPanelAction" data-arg="test_distill" title="Проверить сжатие тестового лога на видеокарте">Тест GPU</button>
+                <button type="button" class="win-btn win-btn-ghost" data-action="runGpuRealityCheck" title="Проверить фактический VRAM (своп в ОЗУ) и скорость tok/s активной модели">Проверка VRAM</button>
               </div>
               <div class="hw-quick-actions-danger">
                 <button type="button" class="win-btn win-btn-danger" data-action="runGpuPanelAction" data-arg="unload" title="Мгновенно выгрузить нейросети из видеопамяти">Сброс VRAM</button>
@@ -964,8 +964,8 @@
               <div id="gpuModelCatalogBar" style="display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 6px; flex-wrap: wrap;">
                 <span id="gpuModelCatalogMeta" style="font-size: 11px; color: var(--text-sub);">Каталог моделей: локальный</span>
                 <div class="gpu-catalog-actions">
-                  <button type="button" class="win-btn gpu-model-search-btn" data-action="prepareModelSearchPrompt" title="Собрать список установленных моделей и сразу отправить запрос в чат для поиска актуальных версий">Поиск моделей</button>
-                  <button type="button" class="win-btn" id="btnRefreshModelCatalog" style="padding: 2px 7px; font-size: 10.5px;" data-action="refreshModelCatalogFromPanel" title="Обновить каталог рекомендуемых моделей Ollama с GitHub">↻ Каталог</button>
+                  <button type="button" class="win-btn win-btn-primary gpu-model-search-btn" data-action="prepareModelSearchPrompt" title="Собрать список установленных моделей и сразу отправить запрос в чат для поиска актуальных версий">Поиск моделей</button>
+                  <button type="button" class="win-btn" id="btnRefreshModelCatalog" data-action="refreshModelCatalogFromPanel" title="Обновить каталог рекомендуемых моделей Ollama с GitHub">↻ Каталог</button>
                 </div>
               </div>
               <div id="gpuCascadeToolbarRow" style="display: none; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 4px;">
@@ -1296,7 +1296,7 @@
 Зачем: ловит сломанные импорты, несовпадения аргументов и баги в git diff ещё до запуска тестов.">Фоновый Дозор · P0 Auto-Yield</span>
           <div class="lg-card-head-actions">
             <span class="sentinel-live-badge is-idle" id="sentinelLiveBadge" title="Показывает фазу Дозора: ожидание простоя, сканирование контрактов или уступку ресурса активному чату">Ожидание простоя</span>
-            <button type="button" class="win-btn sentinel-action-btn" id="btnRunSentinelNow" data-action="runSentinelNow" title="Запустить мгновенную фоновую проверку контрактов и индексацию">Проверить сейчас</button>
+            <button type="button" class="win-btn win-btn-primary sentinel-action-btn" id="btnRunSentinelNow" data-action="runSentinelNow" title="Запустить мгновенную фоновую проверку контрактов и индексацию">Проверить сейчас</button>
             <button type="button" class="win-btn sentinel-action-btn" id="btnClearSentinelFindings" data-action="clearSentinelFindings" style="display: none;" disabled title="Сбросить накопленные предупреждения и находки Фонового Дозора">Сброс</button>
           </div>
         </div>
@@ -1835,7 +1835,7 @@
         <div class="bento-tile">
           <div class="skill-search-bar">
             <input type="text" id="skillSearchInput" class="skill-search-input" placeholder="Найти навык (дизайн, видео, баги, игра)..." data-input-action="filterSkillsView" />
-            <button type="button" class="win-btn" data-action="resetAllSkillsToAuto" title="Вернуть все навыки под управление ИИ-автопилота">Все в Авто</button>
+            <button type="button" class="win-btn win-btn-primary" data-action="resetAllSkillsToAuto" title="Вернуть все навыки под управление ИИ-автопилота">Все в Авто</button>
             <button type="button" class="win-btn" id="btnToggleSkillRegistry" data-action="toggleSkillRegistryDrawer" title="Поиск по каталогу и безопасный карантинный импорт внешних навыков">Импорт</button>
           </div>
           <div class="sunken-box" id="skillRegistryDrawer" style="display: none; margin-bottom: 8px; padding: 8px;">
@@ -2539,7 +2539,7 @@
         </div>
         <div class="tunnel-modal-head-actions">
           <a class="tunnel-modal-ext-link" id="changelogGithubLink" href="https://github.com/vaszuevvas-coder/antigravity-model-router/releases" target="_blank" rel="noopener noreferrer" title="Открыть страницу релизов на GitHub">GitHub ↗</a>
-          <button type="button" class="win-btn tunnel-modal-close" id="changelogCloseBtn" data-action="closeChangelogModal" title="Закрыть" aria-label="Закрыть">✕</button>
+          <button type="button" class="win-btn win-btn-icon tunnel-modal-close" id="changelogCloseBtn" data-action="closeChangelogModal" title="Закрыть" aria-label="Закрыть">✕</button>
         </div>
       </div>
       <div class="tunnel-modal-toolbar">
@@ -2563,7 +2563,7 @@
           <span class="tunnel-modal-pill" id="debugModalModeBadge">Ошибки</span>
         </div>
         <div class="tunnel-modal-head-actions">
-          <button type="button" class="win-btn tunnel-modal-close" id="debugModalCloseBtn" data-action="closeDebugLogModal" title="Закрыть" aria-label="Закрыть">✕</button>
+          <button type="button" class="win-btn win-btn-icon tunnel-modal-close" id="debugModalCloseBtn" data-action="closeDebugLogModal" title="Закрыть" aria-label="Закрыть">✕</button>
         </div>
       </div>
 
@@ -2579,7 +2579,7 @@
       <div class="debug-privacy-note" id="debugPrivacyNote">Токены, ключи и пути пользователя автоматически скрываются перед сохранением и выгрузкой.</div>
 
       <div class="debug-actions-row">
-        <button type="button" class="win-btn debug-export-btn" id="debugExportDownloadBtn" data-action="exportDebugBundleDownload" title="Скачать обезличенный JSON-пакет с логом, настройками и диагностикой среды">⬇ Скачать лог (.json)</button>
+        <button type="button" class="win-btn win-btn-primary debug-export-btn" id="debugExportDownloadBtn" data-action="exportDebugBundleDownload" title="Скачать обезличенный JSON-пакет с логом, настройками и диагностикой среды">⬇ Скачать лог (.json)</button>
         <button type="button" class="win-btn" id="debugCopySummaryBtn" data-action="copyDebugBundleSummary" title="Скопировать краткую Markdown-сводку для отправки разработчику или в GitHub Issue">Копировать отчёт</button>
         <button type="button" class="win-btn" id="debugRefreshLogBtn" data-action="refreshDebugLogFromPanel" title="Обновить список событий дебаг-лога">↻ Обновить</button>
         <button type="button" class="win-btn" id="debugClearLogBtn" data-action="clearDebugLogFromPanel" title="Удалить накопленные записи локального дебаг-лога">Очистить</button>
@@ -2633,7 +2633,7 @@
     <div id="tunnelTourBubble" class="tunnel-tour-bubble">
       <div class="tunnel-tour-head">
         <span id="tunnelTourProgress" class="tunnel-tour-progress">Скан-Бот</span>
-        <button type="button" id="tunnelTourCloseBtn" class="win-btn tunnel-tour-close-btn" data-action="closeMascotTour" aria-label="Закрыть гид" title="Закрыть гид">✕</button>
+        <button type="button" id="tunnelTourCloseBtn" class="win-btn win-btn-icon tunnel-tour-close-btn" data-action="closeMascotTour" aria-label="Закрыть гид" title="Закрыть гид">✕</button>
       </div>
       <h3 id="tunnelTourTitle" class="tunnel-tour-title">Знакомство с The Tunnel</h3>
       <p id="tunnelTourBody" class="tunnel-tour-body"></p>

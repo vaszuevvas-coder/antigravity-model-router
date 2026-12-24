@@ -2402,12 +2402,24 @@
     }
 
     .gd-mini-btn {
-      padding: 2px 7px;
-      font-size: 10px;
-      font-weight: 600;
-      line-height: 1.25;
-      border-radius: var(--r-sm);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      min-height: 22px;
+      height: 22px;
+      padding: 0 8px !important;
+      font-size: 10.5px;
+      font-weight: 500;
+      line-height: 1.2;
+      border-radius: var(--r-md) !important;
       white-space: nowrap;
+    }
+
+    .gd-mini-btn.win-btn-icon {
+      min-width: 22px;
+      width: 22px;
+      padding: 0 !important;
     }
 
     .gd-mini-btn:disabled {
@@ -4124,7 +4136,11 @@
     }
 
     .tunnel-modal-close {
-      padding: 3px 8px !important;
+      min-width: 26px !important;
+      width: 26px !important;
+      min-height: 26px !important;
+      height: 26px !important;
+      padding: 0 !important;
       font-size: 11px !important;
     }
 

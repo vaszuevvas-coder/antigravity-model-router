@@ -1393,20 +1393,44 @@
       font-family: inherit;
       cursor: pointer;
       outline: none;
-      transition: background 140ms var(--ease-enter), color 140ms var(--ease-enter), border-color 140ms var(--ease-enter), transform 140ms var(--ease-enter);
+      transition: background 140ms var(--ease-enter), color 140ms var(--ease-enter), border-color 140ms var(--ease-enter), box-shadow 140ms var(--ease-enter), transform 120ms var(--ease-enter);
     }
 
     .win-btn svg {
       transition: transform 160ms var(--ease-spring), color 140ms var(--ease-enter);
     }
 
-    /* Standalone buttons outside win-btn-group */
-    button.win-btn:not(.win-btn-group > button.win-btn) {
-      background: var(--glass-card);
-      border-color: var(--border-subtle);
+    /* Standalone buttons outside win-btn-group — Tactile Hairline system */
+    button.win-btn:not(.win-btn-group > button.win-btn):not(.bugs-top-view-bar > button.win-btn):not(.bento-subtabs-bar > button.win-btn):not(.bmx-cell):not(.bmx-off-btn):not(.bmx-pill-btn):not(.bmx-mini-btn):not(.color-preset-chip):not(.lang-pill-btn) {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      min-height: 26px;
+      padding: 3px 10px;
+      line-height: 1.25;
+      background: rgba(var(--text-rgb), 0.038);
+      border-color: var(--border-strong);
       color: var(--text-main);
-      border-radius: var(--r-sm);
-      box-shadow: none;
+      border-radius: var(--r-md);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    }
+
+    button.win-btn.win-btn-icon {
+      min-width: 24px;
+      width: 24px;
+      min-height: 24px;
+      height: 24px;
+      padding: 0;
+      border-radius: var(--r-md);
+    }
+
+    button.win-btn.win-btn-row {
+      min-height: 22px;
+      height: 22px;
+      padding: 0 8px;
+      font-size: 10.5px;
+      border-radius: var(--r-md);
     }
 
     .win-btn:hover:not(:disabled),
@@ -2400,8 +2424,9 @@
     }
 
     .sentinel-action-btn {
-      padding: 3px 8px !important;
-      font-size: 10.5px !important;
+      min-height: 26px;
+      padding: 3px 10px !important;
+      font-size: 11px !important;
       line-height: 1.25 !important;
     }
 
