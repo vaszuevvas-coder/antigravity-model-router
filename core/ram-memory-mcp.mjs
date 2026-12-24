@@ -38,6 +38,11 @@ import {
   formatSemanticSearchHeader,
   validateLspTargetPath,
 } from './ram/ram-mcp-tools.mjs';
+import {
+  capStructuredContent,
+  listMcpAppResources,
+  readMcpAppResource,
+} from './ram/ram-mcp-apps.mjs';
 
 export { MCP_TOOLS, formatSemanticSearchHeader, validateLspTargetPath };
 
@@ -1458,6 +1463,9 @@ function buildMcpToolDeps() {
     canonicalizeJson,
     executeRamBatchQuery,
     checkFileSecurity,
+    getCpuStatusSnapshot,
+    getCacheDir,
+    loadRawState: () => safeReadJsonSync(STATE_FILE, () => ({}), { selfHeal: false }),
   };
 }
 
@@ -1499,7 +1507,7 @@ function handleJsonRpcRequest(req) {
       id,
       result: {
         protocolVersion: clientVer,
-        capabilities: { tools: {} },
+        capabilities: { tools: {}, resources: {} },
         serverInfo: { name: 'antigravity-ram-memory', version: '1.0.0' },
       },
     });
@@ -1507,6 +1515,38 @@ function handleJsonRpcRequest(req) {
 
   if (method === 'ping') {
     return sendRpcMessage({ jsonrpc: '2.0', id, result: {} });
+  }
+
+  if (method === 'resources/list') {
+    return sendRpcMessage({
+      jsonrpc: '2.0',
+      id,
+      result: { resources: listMcpAppResources() },
+    });
+  }
+
+  if (method === 'resources/templates/list') {
+    return sendRpcMessage({
+      jsonrpc: '2.0',
+      id,
+      result: { resourceTemplates: [] },
+    });
+  }
+
+  if (method === 'resources/read') {
+    const res = readMcpAppResource(params?.uri);
+    if (!res.ok) {
+      return sendRpcMessage({
+        jsonrpc: '2.0',
+        id,
+        error: { code: res.code || -32002, message: res.message || 'Resource not found' },
+      });
+    }
+    return sendRpcMessage({
+      jsonrpc: '2.0',
+      id,
+      result: { contents: res.contents },
+    });
   }
 
   if (method === 'tools/list') {
@@ -1522,13 +1562,18 @@ function handleJsonRpcRequest(req) {
     const toolArgs = params?.arguments || {};
     executeMcpTool(toolName, toolArgs)
       .then((out) => {
+        const rpcResult = {
+          content: [{ type: 'text', text: out.text }],
+          isError: Boolean(out.isError),
+        };
+        if (out && out.structuredContent && typeof out.structuredContent === 'object') {
+          const capped = capStructuredContent(out.structuredContent);
+          if (capped) rpcResult.structuredContent = capped;
+        }
         sendRpcMessage({
           jsonrpc: '2.0',
           id,
-          result: {
-            content: [{ type: 'text', text: out.text }],
-            isError: Boolean(out.isError),
-          },
+          result: rpcResult,
         });
       })
       .catch((err) => {

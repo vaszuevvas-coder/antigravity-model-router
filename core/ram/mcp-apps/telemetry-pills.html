@@ -1,0 +1,652 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>The Tunnel · Telemetry Pills</title>
+  <style>
+    :root {
+      --t-bg-card: var(--color-background-secondary, rgba(128, 128, 148, 0.12));
+      --t-bg-track: var(--color-background-tertiary, rgba(128, 128, 148, 0.22));
+      --t-bg-btn: var(--color-background-tertiary, rgba(128, 128, 148, 0.18));
+      --t-fg: var(--color-text-primary, #e6e8ef);
+      --t-fg-muted: var(--color-text-secondary, #9aa2b3);
+      --t-border: var(--color-border-primary, rgba(148, 163, 184, 0.24));
+      --t-accent: var(--color-ring-primary, #60a5fa);
+      --t-ok: var(--color-text-success, #34d399);
+      --t-warn: var(--color-text-warning, #fbbf24);
+      --t-err: var(--color-text-danger, #f87171);
+      --t-info: var(--color-text-info, #60a5fa);
+      --t-font: var(--font-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+      --t-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    html[data-theme="light"] {
+      --t-bg-card: var(--color-background-secondary, rgba(15, 23, 42, 0.04));
+      --t-bg-track: var(--color-background-tertiary, rgba(15, 23, 42, 0.1));
+      --t-bg-btn: var(--color-background-tertiary, rgba(15, 23, 42, 0.07));
+      --t-fg: var(--color-text-primary, #111827);
+      --t-fg-muted: var(--color-text-secondary, #4b5563);
+      --t-border: var(--color-border-primary, rgba(15, 23, 42, 0.14));
+      --t-accent: var(--color-ring-primary, #2563eb);
+      --t-ok: var(--color-text-success, #059669);
+      --t-warn: var(--color-text-warning, #d97706);
+      --t-err: var(--color-text-danger, #dc2626);
+      --t-info: var(--color-text-info, #2563eb);
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      padding: 4px 0;
+      background: transparent;
+      color: var(--t-fg);
+      font-family: var(--t-font);
+      font-size: 12px;
+      line-height: 1.35;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .pills-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .pill {
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--t-border);
+      background: var(--t-bg-card);
+      color: var(--t-fg);
+      font: inherit;
+      font-size: 12px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: border-color 130ms ease-out, transform 100ms ease-out, opacity 130ms ease-out;
+    }
+
+    .pill:hover { border-color: var(--t-accent); }
+    .pill:active { transform: scale(0.97); }
+    .pill:focus-visible { outline: 2px solid var(--t-accent); outline-offset: 1px; }
+    .pill.is-open { border-color: var(--t-accent); }
+
+    .pill-icon {
+      padding: 0;
+      width: 26px;
+      height: 26px;
+      justify-content: center;
+      color: var(--t-fg-muted);
+    }
+
+    .pill-icon:hover { color: var(--t-fg); }
+    .pill-icon[disabled] { opacity: 0.45; cursor: default; }
+
+    .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: var(--t-ok);
+    }
+
+    .dot.ok { background: var(--t-ok); }
+    .dot.warn { background: var(--t-warn); }
+    .dot.err { background: var(--t-err); }
+    .dot.info { background: var(--t-info); }
+    .dot.muted { background: var(--t-fg-muted); }
+
+    .lbl { font-weight: 600; }
+    .mono { font-family: var(--t-mono); font-variant-numeric: tabular-nums; }
+    .muted { color: var(--t-fg-muted); }
+
+    .track {
+      width: 44px;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--t-bg-track);
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+
+    .fill {
+      display: block;
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: var(--t-accent);
+      transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .fill.warn { background: var(--t-warn); }
+    .fill.err { background: var(--t-err); }
+
+    .detail {
+      display: none;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: 10px;
+      border: 1px solid var(--t-border);
+      background: var(--t-bg-card);
+      min-width: 0;
+    }
+
+    .detail.is-visible { display: flex; }
+
+    .detail-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex: 1 1 auto;
+    }
+
+    .detail-text {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+
+    .detail-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .act-btn {
+      appearance: none;
+      padding: 3px 9px;
+      border-radius: 6px;
+      border: 1px solid var(--t-border);
+      background: var(--t-bg-btn);
+      color: var(--t-fg);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: border-color 130ms ease-out, opacity 130ms ease-out, transform 100ms ease-out;
+    }
+
+    .act-btn:hover { border-color: var(--t-accent); }
+    .act-btn:active { transform: scale(0.97); }
+    .act-btn:focus-visible { outline: 2px solid var(--t-accent); outline-offset: 1px; }
+    .act-btn[disabled] { opacity: 0.45; cursor: default; }
+
+    .close-btn {
+      padding: 2px 6px;
+      border: none;
+      background: transparent;
+      color: var(--t-fg-muted);
+    }
+
+    .close-btn:hover { color: var(--t-fg); }
+
+    @media (max-width: 440px) {
+      .hide-sm { display: none; }
+      .detail-text { white-space: normal; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .pill, .fill, .act-btn { transition: none; transform: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap" id="appRoot">
+    <div class="pills-row" role="toolbar" aria-label="The Tunnel Telemetry">
+      <button type="button" class="pill" data-pill="ctx" aria-expanded="false">
+        <span class="dot muted" id="ctxDot"></span>
+        <span class="lbl" id="ctxLbl">Контекст</span>
+        <span class="track"><span class="fill" id="ctxFill"></span></span>
+        <span class="mono" id="ctxVal">—</span>
+        <span class="mono muted hide-sm" id="ctxSub"></span>
+      </button>
+
+      <button type="button" class="pill" data-pill="ram" aria-expanded="false">
+        <span class="dot ok" id="ramDot"></span>
+        <span class="lbl">RAM</span>
+        <span class="mono muted" id="ramVal">—</span>
+      </button>
+
+      <button type="button" class="pill" data-pill="gpu" aria-expanded="false">
+        <span class="dot muted" id="gpuDot"></span>
+        <span class="lbl">GPU</span>
+        <span class="mono muted" id="gpuVal">—</span>
+      </button>
+
+      <button type="button" class="pill" data-pill="cpu" aria-expanded="false">
+        <span class="dot ok" id="cpuDot"></span>
+        <span class="lbl">CPU</span>
+        <span class="mono muted" id="cpuVal">—</span>
+      </button>
+
+      <button type="button" class="pill pill-icon" id="btnRefresh" title="Обновить" aria-label="Обновить">↻</button>
+    </div>
+
+    <div class="detail" id="detailStrip">
+      <div class="detail-left">
+        <span class="dot info" id="detailDot"></span>
+        <span class="detail-text" id="detailText"></span>
+      </div>
+      <div class="detail-actions">
+        <button type="button" class="act-btn" id="detailAction"></button>
+        <button type="button" class="act-btn close-btn" id="detailClose" aria-label="Закрыть">✕</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const I18N = {
+        ru: {
+          ctx: 'Контекст',
+          refresh: 'Обновить',
+          evictRam: 'Очистить RAM',
+          unloadGpu: 'Выгрузить VRAM',
+          off: 'выкл.',
+          idle: 'ожидание',
+          gb: 'ГБ',
+          mb: 'МБ',
+          sec: 'с',
+          kvWarm: 'KV тёплый',
+          kvCooling: 'KV остывает',
+          kvCold: 'KV холодный',
+          ctxWaiting: 'Нет активных метрик окна контекста',
+          ramDetail: (r) => `In-RAM: ${r.workspacesCount} пр. · ${r.filesCount} файлов · Hit ${r.hitRatePct}% · Лимит ${formatGb(r.budgetMb, 'ru')}`,
+          gpuOff: 'Локальный GPU отключён в настройках',
+          gpuIdle: (g) => `Ollama: ${g.model || 'готов'} · Ожидание (${formatGb(g.totalMb, 'ru')} лимит)`,
+          gpuLive: (g) => `Ollama: ${g.model || 'активен'} · ${formatGb(g.usedMb, 'ru')}/${formatGb(g.totalMb, 'ru')} · ${g.tempC}°C · ${g.utilPct}%`,
+          cpuDetail: (c) => `CPU-пул: ${c.activeWorkers}/${c.maxThreads} ворк. · Ядер: ${c.logicalCores} · Очередь: ${c.queueDepth} · ${c.avgLoadPct}%`,
+          ctxDetail: (x, kvLbl) => `Контекст ${formatK(x.tokens)} / ${formatK(x.thresholdTokens)} (${x.fillPercent}%) · Эпоха #${x.epoch} · ${kvLbl}${x.kvRemainingSec > 0 ? ' (' + x.kvRemainingSec + 'с)' : ''}`,
+        },
+        en: {
+          ctx: 'Context',
+          refresh: 'Refresh',
+          evictRam: 'Evict RAM',
+          unloadGpu: 'Unload VRAM',
+          off: 'off',
+          idle: 'idle',
+          gb: 'GB',
+          mb: 'MB',
+          sec: 's',
+          kvWarm: 'KV warm',
+          kvCooling: 'KV cooling',
+          kvCold: 'KV cold',
+          ctxWaiting: 'No active context window metrics yet',
+          ramDetail: (r) => `In-RAM: ${r.workspacesCount} ws · ${r.filesCount} files · Hit ${r.hitRatePct}% · Cap ${formatGb(r.budgetMb, 'en')}`,
+          gpuOff: 'Local GPU is disabled in settings',
+          gpuIdle: (g) => `Ollama: ${g.model || 'ready'} · Idle (${formatGb(g.totalMb, 'en')} cap)`,
+          gpuLive: (g) => `Ollama: ${g.model || 'active'} · ${formatGb(g.usedMb, 'en')}/${formatGb(g.totalMb, 'en')} · ${g.tempC}°C · ${g.utilPct}%`,
+          cpuDetail: (c) => `CPU pool: ${c.activeWorkers}/${c.maxThreads} workers · Cores: ${c.logicalCores} · Queue: ${c.queueDepth} · ${c.avgLoadPct}%`,
+          ctxDetail: (x, kvLbl) => `Context ${formatK(x.tokens)} / ${formatK(x.thresholdTokens)} (${x.fillPercent}%) · Epoch #${x.epoch} · ${kvLbl}${x.kvRemainingSec > 0 ? ' (' + x.kvRemainingSec + 's)' : ''}`,
+        },
+      };
+
+      function formatGb(mb, lang) {
+        const unitGb = lang === 'en' ? 'GB' : 'ГБ';
+        const unitMb = lang === 'en' ? 'MB' : 'МБ';
+        const n = Number(mb) || 0;
+        if (n >= 1024) return (n / 1024).toFixed(n >= 10240 ? 0 : 1) + ' ' + unitGb;
+        return Math.round(n) + ' ' + unitMb;
+      }
+
+      function formatK(tok) {
+        const n = Number(tok) || 0;
+        if (n >= 1000) return Math.round(n / 1000) + 'K';
+        return String(Math.round(n));
+      }
+
+      function resolveLang(raw) {
+        return String(raw || '').toLowerCase().startsWith('en') ? 'en' : 'ru';
+      }
+
+      const state = {
+        lang: 'ru',
+        openPill: null,
+        busy: false,
+        snapshot: null,
+        hostCapabilities: {},
+      };
+
+      const el = {
+        ctxDot: document.getElementById('ctxDot'),
+        ctxLbl: document.getElementById('ctxLbl'),
+        ctxFill: document.getElementById('ctxFill'),
+        ctxVal: document.getElementById('ctxVal'),
+        ctxSub: document.getElementById('ctxSub'),
+        ramDot: document.getElementById('ramDot'),
+        ramVal: document.getElementById('ramVal'),
+        gpuDot: document.getElementById('gpuDot'),
+        gpuVal: document.getElementById('gpuVal'),
+        cpuDot: document.getElementById('cpuDot'),
+        cpuVal: document.getElementById('cpuVal'),
+        btnRefresh: document.getElementById('btnRefresh'),
+        detailStrip: document.getElementById('detailStrip'),
+        detailDot: document.getElementById('detailDot'),
+        detailText: document.getElementById('detailText'),
+        detailAction: document.getElementById('detailAction'),
+        detailClose: document.getElementById('detailClose'),
+        pillBtns: Array.from(document.querySelectorAll('[data-pill]')),
+      };
+
+      function t() {
+        return I18N[state.lang] || I18N.ru;
+      }
+
+      function applyHostContext(ctx) {
+        if (!ctx || typeof ctx !== 'object') return;
+        if (ctx.theme === 'light' || ctx.theme === 'dark') {
+          document.documentElement.dataset.theme = ctx.theme;
+        }
+        if (ctx.locale && !state.snapshot?.lang) {
+          state.lang = resolveLang(ctx.locale);
+        }
+        const vars = ctx.styles && ctx.styles.variables;
+        if (vars && typeof vars === 'object') {
+          const rootStyle = document.documentElement.style;
+          for (const key of Object.keys(vars)) {
+            if (key.startsWith('--') && typeof vars[key] === 'string') {
+              rootStyle.setProperty(key, vars[key]);
+            }
+          }
+        }
+      }
+
+      function setDotTone(node, tone) {
+        node.className = 'dot ' + (tone || 'muted');
+      }
+
+      function renderDetail() {
+        const snap = state.snapshot;
+        if (!state.openPill || !snap) {
+          el.detailStrip.classList.remove('is-visible');
+          return;
+        }
+        const L = t();
+        let dotTone = 'info';
+        let text = '';
+        let actionLabel = L.refresh;
+        let actionName = 'refresh';
+
+        if (state.openPill === 'ctx') {
+          const x = snap.context || {};
+          const kvLbl = x.kvStatus === 'warm' ? L.kvWarm : x.kvStatus === 'cooling' ? L.kvCooling : L.kvCold;
+          dotTone = x.fillPercent >= 80 ? 'warn' : x.kvStatus === 'warm' ? 'ok' : 'info';
+          text = x.available ? L.ctxDetail(x, kvLbl) : L.ctxWaiting;
+          actionLabel = L.refresh;
+          actionName = 'refresh';
+        } else if (state.openPill === 'ram') {
+          const r = snap.ram || {};
+          dotTone = r.enabled === false ? 'muted' : 'ok';
+          text = L.ramDetail(r);
+          actionLabel = L.evictRam;
+          actionName = 'evict_ram';
+        } else if (state.openPill === 'gpu') {
+          const g = snap.gpu || {};
+          if (!g.enabled) {
+            dotTone = 'muted';
+            text = L.gpuOff;
+            actionLabel = L.refresh;
+            actionName = 'refresh';
+          } else if (g.available && g.usedMb > 0) {
+            dotTone = g.tempC >= 80 ? 'warn' : 'info';
+            text = L.gpuLive(g);
+            actionLabel = L.unloadGpu;
+            actionName = 'unload_gpu';
+          } else {
+            dotTone = 'muted';
+            text = L.gpuIdle(g);
+            actionLabel = L.refresh;
+            actionName = 'refresh';
+          }
+        } else {
+          const c = snap.cpu || {};
+          dotTone = c.avgLoadPct >= 85 ? 'warn' : 'ok';
+          text = L.cpuDetail(c);
+          actionLabel = L.refresh;
+          actionName = 'refresh';
+        }
+
+        setDotTone(el.detailDot, dotTone);
+        el.detailText.textContent = text;
+        el.detailAction.textContent = actionLabel;
+        el.detailAction.dataset.action = actionName;
+        el.detailAction.disabled = state.busy;
+        el.detailStrip.classList.add('is-visible');
+      }
+
+      function render() {
+        const snap = state.snapshot;
+        const L = t();
+        el.ctxLbl.textContent = L.ctx;
+        el.btnRefresh.title = L.refresh;
+        el.btnRefresh.disabled = state.busy;
+
+        if (!snap) {
+          el.ctxVal.textContent = '—';
+          el.ramVal.textContent = '—';
+          el.gpuVal.textContent = '—';
+          el.cpuVal.textContent = '—';
+          renderDetail();
+          return;
+        }
+
+        const x = snap.context || {};
+        const pct = Math.max(0, Math.min(100, Number(x.fillPercent) || 0));
+        el.ctxFill.style.width = pct + '%';
+        el.ctxFill.className = 'fill' + (pct >= 90 ? ' err' : pct >= 78 ? ' warn' : '');
+        setDotTone(el.ctxDot, pct >= 90 ? 'err' : pct >= 78 ? 'warn' : x.kvStatus === 'warm' ? 'ok' : x.available ? 'info' : 'muted');
+        el.ctxVal.textContent = x.available ? pct + '%' : '0%';
+        el.ctxSub.textContent = x.thresholdTokens ? formatK(x.tokens) + '/' + formatK(x.thresholdTokens) : '';
+
+        const r = snap.ram || {};
+        setDotTone(el.ramDot, r.enabled === false ? 'muted' : 'ok');
+        el.ramVal.textContent = r.enabled === false
+          ? L.off
+          : formatGb(r.usedMb, state.lang) + '/' + formatGb(r.budgetMb, state.lang);
+
+        const g = snap.gpu || {};
+        if (!g.enabled) {
+          setDotTone(el.gpuDot, 'muted');
+          el.gpuVal.textContent = L.off;
+        } else if (g.available && g.totalMb > 0) {
+          setDotTone(el.gpuDot, g.tempC >= 80 ? 'warn' : 'info');
+          const tempPart = g.tempC > 0 ? ' · ' + g.tempC + '°C' : '';
+          el.gpuVal.textContent = formatGb(g.usedMb, state.lang) + '/' + formatGb(g.totalMb, state.lang) + tempPart;
+        } else {
+          setDotTone(el.gpuDot, 'muted');
+          el.gpuVal.textContent = L.idle;
+        }
+
+        const c = snap.cpu || {};
+        setDotTone(el.cpuDot, c.avgLoadPct >= 85 ? 'warn' : 'ok');
+        el.cpuVal.textContent = `${c.activeWorkers || 0}/${c.maxThreads || 1} · ${c.avgLoadPct || 0}%`;
+
+        el.pillBtns.forEach((btn) => {
+          const open = btn.dataset.pill === state.openPill;
+          btn.classList.toggle('is-open', open);
+          btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        });
+
+        renderDetail();
+        notifySize();
+      }
+
+      function applyToolResult(res) {
+        if (!res || typeof res !== 'object') return;
+        const sc = res.structuredContent;
+        if (sc && typeof sc === 'object' && sc.kind === 'tunnel_telemetry_pills') {
+          state.snapshot = sc;
+          if (sc.lang) state.lang = resolveLang(sc.lang);
+          state.busy = false;
+          render();
+        }
+      }
+
+      // --- Zero-dependency SEP-1865 JSON-RPC 2.0 postMessage bridge ---
+      let rpcSeq = 1;
+      const pending = new Map();
+      let lastWidth = 0;
+      let lastHeight = 0;
+      let resizeRaf = 0;
+
+      function postRpc(payload) {
+        if (window.parent && window.parent !== window) {
+          window.parent.postMessage(payload, '*');
+        }
+      }
+
+      function sendRequest(method, params) {
+        const id = rpcSeq++;
+        return new Promise((resolve, reject) => {
+          pending.set(id, { resolve, reject });
+          postRpc({ jsonrpc: '2.0', id, method, params: params || {} });
+          setTimeout(() => {
+            if (pending.has(id)) {
+              pending.delete(id);
+              reject(new Error('RPC timeout: ' + method));
+            }
+          }, 15000);
+        });
+      }
+
+      function sendNotification(method, params) {
+        postRpc({ jsonrpc: '2.0', method, params: params || {} });
+      }
+
+      function notifySize() {
+        if (resizeRaf) return;
+        resizeRaf = requestAnimationFrame(() => {
+          resizeRaf = 0;
+          const rect = document.documentElement.getBoundingClientRect();
+          const w = Math.ceil(rect.width);
+          const h = Math.ceil(document.body.scrollHeight || rect.height);
+          if (w > 0 && h > 0 && (w !== lastWidth || h !== lastHeight)) {
+            lastWidth = w;
+            lastHeight = h;
+            sendNotification('ui/notifications/size-changed', { width: w, height: h });
+          }
+        });
+      }
+
+      // Register listener BEFORE sending ui/initialize so no host notification is missed
+      window.addEventListener('message', (ev) => {
+        if (ev.source !== window.parent) return;
+        const msg = ev.data;
+        if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') return;
+
+        if (msg.id !== undefined && !msg.method) {
+          const waiter = pending.get(msg.id);
+          if (!waiter) return;
+          pending.delete(msg.id);
+          if (msg.error) waiter.reject(msg.error);
+          else waiter.resolve(msg.result);
+          return;
+        }
+
+        if (msg.method === 'ping' && msg.id !== undefined) {
+          postRpc({ jsonrpc: '2.0', id: msg.id, result: {} });
+          return;
+        }
+
+        if (msg.method === 'ui/notifications/tool-input') {
+          state.busy = true;
+          render();
+          return;
+        }
+
+        if (msg.method === 'ui/notifications/tool-result') {
+          applyToolResult(msg.params);
+          return;
+        }
+
+        if (msg.method === 'ui/notifications/tool-cancelled') {
+          state.busy = false;
+          render();
+          return;
+        }
+
+        if (msg.method === 'ui/notifications/host-context-changed') {
+          applyHostContext(msg.params);
+          render();
+        }
+      });
+
+      async function callAppAction(action) {
+        if (state.busy) return;
+        state.busy = true;
+        render();
+        try {
+          const res = await sendRequest('tools/call', {
+            name: 'ram_app_telemetry_refresh',
+            arguments: { action: action || 'refresh' },
+          });
+          applyToolResult(res);
+        } catch {
+          state.busy = false;
+          render();
+        }
+      }
+
+      el.pillBtns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.pill;
+          state.openPill = state.openPill === id ? null : id;
+          render();
+        });
+      });
+
+      el.detailClose.addEventListener('click', () => {
+        state.openPill = null;
+        render();
+      });
+
+      el.detailAction.addEventListener('click', () => {
+        void callAppAction(el.detailAction.dataset.action || 'refresh');
+      });
+
+      el.btnRefresh.addEventListener('click', () => {
+        void callAppAction('refresh');
+      });
+
+      if (typeof ResizeObserver === 'function') {
+        new ResizeObserver(() => notifySize()).observe(document.body);
+      }
+
+      sendRequest('ui/initialize', {
+        protocolVersion: '2026-01-26',
+        appInfo: { name: 'The Tunnel Telemetry Pills', version: '1.0.0' },
+        appCapabilities: {},
+      })
+        .then((res) => {
+          state.hostCapabilities = (res && res.hostCapabilities) || {};
+          applyHostContext(res && res.hostContext);
+          sendNotification('ui/notifications/initialized', {});
+          render();
+        })
+        .catch(() => {
+          render();
+        });
+    })();
+  </script>
+</body>
+</html>

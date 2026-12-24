@@ -22,6 +22,9 @@
         "ram_stats": {
           "eager": false
         },
+        "ram_app_telemetry_refresh": {
+          "eager": false
+        },
         "gpu_distill": {
           "eager": true
         },
