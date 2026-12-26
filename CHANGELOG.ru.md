@@ -4,7 +4,21 @@
 
 Все заметные изменения в **The Tunnel** (`antigravity-model-router`) документируются в этом файле в формате [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/) и [SemVer](https://semver.org/lang/ru/).
 
-> Хронология с `v3.8.0` по `v4.14.2` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`11` базовых встроенных навыков и `277` наборов автотестов).
+> Хронология с `v3.8.0` по `v4.14.3` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`11` базовых встроенных навыков и `277` наборов автотестов).
+
+---
+
+## [4.14.3] — 2026-12-27
+
+### Добавлено и усилено (Переходный релиз перед переименованием репозитория в `The-Tunnel`)
+- **Поддержка алиаса репозитория в апдейтере плагина (`785bc7e`)**:
+  - В [core/plugin-updater.mjs](core/plugin-updater.mjs) добавлены `REPO_SLUG_ALIASES` (`vaszuevvas-coder/antigravity-model-router` ↔ `vaszuevvas-coder/the-tunnel`) и `isCompatibleRepoSlug`: проверки `isAllowedPluginDownloadUrl` и метаданных скачанного архива без ошибок примут будущие релизы из `The-Tunnel`, сохраняя строгую привязку для сторонних кастомных репозиториев.
+  - В этом переходном релизе `DEFAULT_GITHUB_REPO` и [plugin.json](plugin.json) намеренно остаются на `antigravity-model-router`, чтобы текущие установки `<= v4.14.2` бесшовно обновились до переименования на GitHub.
+- **Безопасная обработка HTTP-редиректов для каталога GPU-моделей**:
+  - В [core/gpu/gpu-model-catalog.mjs](core/gpu/gpu-model-catalog.mjs) экспортирована `fetchCatalogJsonWithRedirects` (`MAX_CATALOG_REDIRECTS = 3`, коды `301`/`302`/`303`/`307`/`308`) с проверкой `isAllowedCatalogUrl` на каждом переходе (защита от SSRF и даунгрейда на `http://`) и общим дедлайном таймаута.
+- **Чтение `repository.url` в диагностическом бандле**:
+  - Исправлена `readLocalPluginInfo` в [core/debug-logger.mjs](core/debug-logger.mjs) — теперь корректно извлекает `owner/repo` из объектного формата `plugin.json.repository.url`.
+  - Расширены автотесты в [tests/plugin-updater.test.mjs](tests/plugin-updater.test.mjs), [tests/gpu-model-catalog-cycle.test.mjs](tests/gpu-model-catalog-cycle.test.mjs) и [tests/changelog-debug-panel.test.mjs](tests/changelog-debug-panel.test.mjs).
 
 ---
 

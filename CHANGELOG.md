@@ -4,7 +4,21 @@
 
 All notable changes to **The Tunnel** (`antigravity-model-router`) are documented in this file in accordance with [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [SemVer](https://semver.org/).
 
-> The timeline from `v3.8.0` to `v4.14.2` was reconstructed from development logs and verified against the codebase (`11` built-in core skills and `277` automated test suites).
+> The timeline from `v3.8.0` to `v4.14.3` was reconstructed from development logs and verified against the codebase (`11` built-in core skills and `277` automated test suites).
+
+---
+
+## [4.14.3] — 2026-12-27
+
+### Added & Hardened (Transitional Release for Upcoming `The-Tunnel` GitHub Rename)
+- **Repository slug alias support in plugin updater (`785bc7e`)**:
+  - Added `REPO_SLUG_ALIASES` (`vaszuevvas-coder/antigravity-model-router` ↔ `vaszuevvas-coder/the-tunnel`) and `isCompatibleRepoSlug` in [core/plugin-updater.mjs](core/plugin-updater.mjs) so `isAllowedPluginDownloadUrl` and the archive repository check seamlessly accept release archives from `The-Tunnel` once the repository is renamed, while keeping custom third-party repositories strictly pinned.
+  - Kept `DEFAULT_GITHUB_REPO` and [plugin.json](plugin.json) on `antigravity-model-router` in this transitional release so existing `<= v4.14.2` installations upgrade cleanly before the GitHub rename.
+- **Safe HTTP redirect following for remote GPU model catalog**:
+  - Exported `fetchCatalogJsonWithRedirects` (`MAX_CATALOG_REDIRECTS = 3`, `301`/`302`/`303`/`307`/`308`) in [core/gpu/gpu-model-catalog.mjs](core/gpu/gpu-model-catalog.mjs) with per-hop `isAllowedCatalogUrl` SSRF/HTTPS-downgrade checks and a shared deadline timeout.
+- **Diagnostic bundle repository parsing**:
+  - Fixed `readLocalPluginInfo` in [core/debug-logger.mjs](core/debug-logger.mjs) to extract and normalize `owner/repo` from object-shaped `plugin.json.repository.url`.
+  - Expanded coverage in [tests/plugin-updater.test.mjs](tests/plugin-updater.test.mjs), [tests/gpu-model-catalog-cycle.test.mjs](tests/gpu-model-catalog-cycle.test.mjs), and [tests/changelog-debug-panel.test.mjs](tests/changelog-debug-panel.test.mjs).
 
 ---
 
