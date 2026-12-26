@@ -15,10 +15,12 @@ import {
   getPluginUpdateStatus,
   isAllowedGitHubUrl,
   isAllowedPluginDownloadUrl,
+  isCompatibleRepoSlug,
   isUpdateCheckDisabledByEnv,
   parseGitHubRepoSlug,
   parseSemver,
   readPluginMeta,
+  REPO_SLUG_ALIASES,
   resolveSafeInstallTarget,
   validateExtractedTreeSafe,
 } from '../core/plugin-updater.mjs';
@@ -883,6 +885,87 @@ test('10. AUD-262 & AUD-263: normalized activeJobs keys, disk-first finished sta
     }
     fs.rmSync(devRoot, { recursive: true, force: true });
     fs.rmSync(targetRoot, { recursive: true, force: true });
+  }
+});
+
+test('10. Transitional repo rename aliases (antigravity-model-router <-> The-Tunnel) stay pinned and allow seamless upgrade', async () => {
+  assert.equal(REPO_SLUG_ALIASES.has('vaszuevvas-coder/antigravity-model-router'), true);
+  assert.equal(REPO_SLUG_ALIASES.has('vaszuevvas-coder/the-tunnel'), true);
+
+  assert.equal(isCompatibleRepoSlug('vaszuevvas-coder/The-Tunnel', 'vaszuevvas-coder/antigravity-model-router'), true);
+  assert.equal(isCompatibleRepoSlug('vaszuevvas-coder/antigravity-model-router', 'vaszuevvas-coder/The-Tunnel'), true);
+  assert.equal(isCompatibleRepoSlug('evil-org/The-Tunnel', 'vaszuevvas-coder/antigravity-model-router'), false);
+  // Third-party custom repos must never expand to official aliases
+  assert.equal(isCompatibleRepoSlug('vaszuevvas-coder/The-Tunnel', 'acme/custom-plugin'), false);
+  assert.equal(isCompatibleRepoSlug('acme/custom-plugin', 'acme/custom-plugin'), true);
+
+  assert.equal(
+    isAllowedPluginDownloadUrl(
+      'https://github.com/vaszuevvas-coder/The-Tunnel/releases/download/v4.14.4/The-Tunnel-v4.14.4.zip',
+      'vaszuevvas-coder/antigravity-model-router'
+    ),
+    true
+  );
+  assert.equal(
+    isAllowedPluginDownloadUrl(
+      'https://codeload.github.com/vaszuevvas-coder/The-Tunnel/zip/refs/tags/v4.14.4',
+      'vaszuevvas-coder/antigravity-model-router'
+    ),
+    true
+  );
+  assert.equal(
+    isAllowedPluginDownloadUrl(
+      'https://github.com/evil-org/The-Tunnel/releases/download/v4.14.4/The-Tunnel-v4.14.4.zip',
+      'vaszuevvas-coder/antigravity-model-router'
+    ),
+    false
+  );
+  assert.equal(
+    isAllowedPluginDownloadUrl(
+      'https://github.com/vaszuevvas-coder/The-Tunnel/releases/download/v4.14.4/The-Tunnel-v4.14.4.zip',
+      'acme/custom-plugin'
+    ),
+    false
+  );
+
+  // End-to-end upgrade: local plugin pinned to old repo accepts archive with new The-Tunnel repo metadata
+  const installedRoot = makeFakePluginRoot('4.14.3');
+  try {
+    const fakeZipBytes = Buffer.from('PK\x03\x04alias-upgrade-archive');
+    const res = await applyPluginUpdate({
+      pluginRoot: installedRoot,
+      downloadUrl: 'https://github.com/vaszuevvas-coder/The-Tunnel/releases/download/v4.14.4/The-Tunnel-v4.14.4.zip',
+      targetVersion: '4.14.4',
+      lang: 'en',
+      fetchFn: async () => ({
+        ok: true,
+        status: 200,
+        url: 'https://objects.githubusercontent.com/github-production-release-asset/The-Tunnel-v4.14.4.zip',
+        headers: { get: (k) => (k.toLowerCase() === 'content-length' ? String(fakeZipBytes.length) : null) },
+        arrayBuffer: async () => fakeZipBytes.buffer.slice(fakeZipBytes.byteOffset, fakeZipBytes.byteOffset + fakeZipBytes.byteLength),
+      }),
+      extractZipFn: async (_zipPath, destDir) => {
+        const inner = path.join(destDir, 'The-Tunnel-4.14.4');
+        fs.mkdirSync(path.join(inner, 'core'), { recursive: true });
+        fs.writeFileSync(
+          path.join(inner, 'plugin.json'),
+          JSON.stringify({
+            name: 'antigravity-model-router',
+            version: '4.14.4',
+            homepage: 'https://github.com/vaszuevvas-coder/The-Tunnel',
+            repository: { type: 'git', url: 'https://github.com/vaszuevvas-coder/The-Tunnel.git' },
+          }, null, 2),
+          'utf8'
+        );
+      },
+    });
+    assert.equal(res.ok, true, `Alias upgrade should succeed, got error: ${res.error}`);
+    assert.equal(res.phase, 'done');
+    const updatedManifest = JSON.parse(fs.readFileSync(path.join(installedRoot, 'plugin.json'), 'utf8'));
+    assert.equal(updatedManifest.version, '4.14.4');
+    assert.equal(updatedManifest.repository.url, 'https://github.com/vaszuevvas-coder/The-Tunnel.git');
+  } finally {
+    fs.rmSync(installedRoot, { recursive: true, force: true });
   }
 });
 

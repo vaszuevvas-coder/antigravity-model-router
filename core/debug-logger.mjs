@@ -591,8 +591,14 @@ function readLocalPluginInfo(root) {
   const name = (typeof pluginManifest?.name === 'string' && pluginManifest.name.trim())
     || (typeof pkgManifest?.name === 'string' && pkgManifest.name.trim())
     || 'antigravity-model-router';
-  const repo = (typeof pluginManifest?.repository === 'string' && pluginManifest.repository.trim())
-    || 'vaszuevvas-coder/antigravity-model-router';
+  const rawRepo =
+    (typeof pluginManifest?.repository?.url === 'string' && pluginManifest.repository.url.trim())
+    || (typeof pluginManifest?.repository === 'string' && pluginManifest.repository.trim())
+    || (typeof pkgManifest?.repository?.url === 'string' && pkgManifest.repository.url.trim())
+    || (typeof pkgManifest?.repository === 'string' && pkgManifest.repository.trim())
+    || '';
+  const ghMatch = /(?:^|github\.com[/:])([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i.exec(rawRepo);
+  const repo = (ghMatch ? ghMatch[1] : rawRepo) || 'vaszuevvas-coder/antigravity-model-router';
   return { name, version, repo };
 }
 

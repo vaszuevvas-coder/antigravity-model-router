@@ -21,6 +21,8 @@ export const CATALOG_CACHE_FILENAME = 'models-catalog-cache.json';
 export const CATALOG_REFRESH_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const CATALOG_REMOTE_TIMEOUT_MS = 1800;
 export const MAX_CATALOG_BYTES = 256 * 1024;
+const MAX_CATALOG_REDIRECTS = 3;
+const CATALOG_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 const ALLOWED_CATALOG_HOSTS = new Set([
   'raw.githubusercontent.com',
@@ -495,10 +497,21 @@ export function getModelCatalogMeta(rawOpts = {}) {
   };
 }
 
-function defaultFetchHttpsJson(urlStr, timeoutMs = CATALOG_REMOTE_TIMEOUT_MS) {
+export function fetchCatalogJsonWithRedirects(urlStr, opts = {}) {
+  const {
+    timeoutMs = CATALOG_REMOTE_TIMEOUT_MS,
+    maxRedirects = MAX_CATALOG_REDIRECTS,
+    requestImpl = https.request,
+    _redirectDepth = 0,
+    _deadlineMs = 0,
+  } = opts && typeof opts === 'object' ? opts : {};
+
   return new Promise((resolvePromise) => {
     if (!isAllowedCatalogUrl(urlStr)) {
-      return resolvePromise({ ok: false, error: 'disallowed_catalog_url' });
+      return resolvePromise({
+        ok: false,
+        error: _redirectDepth > 0 ? 'disallowed_catalog_redirect' : 'disallowed_catalog_url',
+      });
     }
     let parsed;
     try {
@@ -506,7 +519,13 @@ function defaultFetchHttpsJson(urlStr, timeoutMs = CATALOG_REMOTE_TIMEOUT_MS) {
     } catch {
       return resolvePromise({ ok: false, error: 'invalid_url' });
     }
-    const safeTimeout = Math.max(200, Math.min(10_000, Number(timeoutMs) || CATALOG_REMOTE_TIMEOUT_MS));
+    const baseTimeout = Math.max(200, Math.min(10_000, Number(timeoutMs) || CATALOG_REMOTE_TIMEOUT_MS));
+    const deadlineMs = _deadlineMs > 0 ? _deadlineMs : (Date.now() + baseTimeout);
+    const remainingMs = deadlineMs - Date.now();
+    if (remainingMs <= 0) {
+      return resolvePromise({ ok: false, error: 'timeout' });
+    }
+    const safeTimeout = Math.max(50, remainingMs);
     let done = false;
     let req = null;
     let timer = null;
@@ -525,7 +544,7 @@ function defaultFetchHttpsJson(urlStr, timeoutMs = CATALOG_REMOTE_TIMEOUT_MS) {
     }, safeTimeout);
     if (typeof timer.unref === 'function') timer.unref();
 
-    req = https.request(
+    req = requestImpl(
       {
         hostname: parsed.hostname,
         port: Number(parsed.port) || 443,
@@ -544,9 +563,42 @@ function defaultFetchHttpsJson(urlStr, timeoutMs = CATALOG_REMOTE_TIMEOUT_MS) {
             finish({ ok: false, error: 'aborted' });
           }
         });
-        if (res.statusCode !== 200) {
+        const statusCode = Number(res.statusCode || 0);
+        if (CATALOG_REDIRECT_STATUSES.has(statusCode)) {
+          const rawLoc = typeof res.headers?.location === 'string' ? res.headers.location.trim() : '';
           res.resume();
-          return finish({ ok: false, error: `http_${res.statusCode}` });
+          if (!rawLoc) {
+            return finish({ ok: false, error: `http_${statusCode}` });
+          }
+          if (_redirectDepth >= Math.max(0, Number(maxRedirects) || 0)) {
+            return finish({ ok: false, error: 'too_many_redirects' });
+          }
+          let nextUrl = '';
+          try {
+            nextUrl = new URL(rawLoc, parsed).toString();
+          } catch {
+            return finish({ ok: false, error: 'invalid_redirect_url' });
+          }
+          if (!isAllowedCatalogUrl(nextUrl)) {
+            return finish({ ok: false, error: 'disallowed_catalog_redirect' });
+          }
+          if (timer) {
+            clearTimeout(timer);
+            timer = null;
+          }
+          done = true;
+          fetchCatalogJsonWithRedirects(nextUrl, {
+            timeoutMs: baseTimeout,
+            maxRedirects,
+            requestImpl,
+            _redirectDepth: _redirectDepth + 1,
+            _deadlineMs: deadlineMs,
+          }).then(resolvePromise);
+          return;
+        }
+        if (statusCode !== 200) {
+          res.resume();
+          return finish({ ok: false, error: `http_${statusCode}` });
         }
         let body = '';
         let bytes = 0;
@@ -579,6 +631,10 @@ function defaultFetchHttpsJson(urlStr, timeoutMs = CATALOG_REMOTE_TIMEOUT_MS) {
     });
     req.end();
   });
+}
+
+function defaultFetchHttpsJson(urlStr, timeoutMs = CATALOG_REMOTE_TIMEOUT_MS) {
+  return fetchCatalogJsonWithRedirects(urlStr, { timeoutMs });
 }
 
 /**

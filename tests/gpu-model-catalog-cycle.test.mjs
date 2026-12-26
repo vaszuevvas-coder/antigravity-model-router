@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT_DIR, makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
+import { EventEmitter } from 'node:events';
 import {
   clearModelCatalogMemoryCache,
+  fetchCatalogJsonWithRedirects,
   getModelCatalogMeta,
   isAllowedCatalogUrl,
   loadBundledModelCatalog,
@@ -390,4 +392,96 @@ test('7. getModelCatalogMeta exposes compact UI model lists and scripts/update-m
   });
   assert.equal(updAgain.ok, true);
   assert.equal(updAgain.changed, false);
+});
+
+test('8. fetchCatalogJsonWithRedirects follows allowlisted 301/302 redirects and blocks untrusted hosts or loops', async () => {
+  const makeMockRequestImpl = (handler) => (options, cb) => {
+    const req = new EventEmitter();
+    req.destroy = () => {};
+    req.end = () => {
+      queueMicrotask(() => {
+        const res = new EventEmitter();
+        res.complete = true;
+        res.setEncoding = () => {};
+        res.resume = () => {};
+        res.destroy = () => {};
+        const spec = handler(options);
+        res.statusCode = spec.statusCode;
+        res.headers = spec.headers || {};
+        cb(res);
+        if (spec.body !== undefined) {
+          res.emit('data', spec.body);
+          res.emit('end');
+        }
+      });
+    };
+    return req;
+  };
+
+  // 1) Valid 301 redirect from old repo slug to renamed The-Tunnel slug on raw.githubusercontent.com
+  const visited = [];
+  const okRes = await fetchCatalogJsonWithRedirects(
+    'https://raw.githubusercontent.com/vaszuevvas-coder/antigravity-model-router/main/models-catalog.json',
+    {
+      requestImpl: makeMockRequestImpl((opts) => {
+        visited.push(`${opts.hostname}${opts.path}`);
+        if (opts.path.includes('antigravity-model-router')) {
+          return {
+            statusCode: 301,
+            headers: {
+              location: 'https://raw.githubusercontent.com/vaszuevvas-coder/The-Tunnel/main/models-catalog.json',
+            },
+          };
+        }
+        return {
+          statusCode: 200,
+          body: JSON.stringify({ version: 1, updatedAt: '2026-12-27T00:00:00Z' }),
+        };
+      }),
+    }
+  );
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.data?.version, 1);
+  assert.equal(visited.length, 2);
+  assert.ok(visited[1].includes('/vaszuevvas-coder/The-Tunnel/main/models-catalog.json'));
+
+  // 2) Redirect to untrusted host must be blocked
+  const evilRes = await fetchCatalogJsonWithRedirects(
+    'https://raw.githubusercontent.com/vaszuevvas-coder/antigravity-model-router/main/models-catalog.json',
+    {
+      requestImpl: makeMockRequestImpl(() => ({
+        statusCode: 302,
+        headers: { location: 'https://evil.example.com/models-catalog.json' },
+      })),
+    }
+  );
+  assert.equal(evilRes.ok, false);
+  assert.equal(evilRes.error, 'disallowed_catalog_redirect');
+
+  // 3) Protocol downgrade to http:// must be blocked
+  const downgradeRes = await fetchCatalogJsonWithRedirects(
+    'https://raw.githubusercontent.com/vaszuevvas-coder/antigravity-model-router/main/models-catalog.json',
+    {
+      requestImpl: makeMockRequestImpl(() => ({
+        statusCode: 301,
+        headers: { location: 'http://raw.githubusercontent.com/vaszuevvas-coder/The-Tunnel/main/models-catalog.json' },
+      })),
+    }
+  );
+  assert.equal(downgradeRes.ok, false);
+  assert.equal(downgradeRes.error, 'disallowed_catalog_redirect');
+
+  // 4) Redirect loop exceeding maxRedirects must fail safely
+  const loopRes = await fetchCatalogJsonWithRedirects(
+    'https://raw.githubusercontent.com/vaszuevvas-coder/antigravity-model-router/main/models-catalog.json',
+    {
+      maxRedirects: 2,
+      requestImpl: makeMockRequestImpl(() => ({
+        statusCode: 302,
+        headers: { location: 'https://raw.githubusercontent.com/vaszuevvas-coder/The-Tunnel/main/models-catalog.json' },
+      })),
+    }
+  );
+  assert.equal(loopRes.ok, false);
+  assert.equal(loopRes.error, 'too_many_redirects');
 });

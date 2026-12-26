@@ -41,6 +41,10 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PLUGIN_ROOT = resolve(__dirname, '..');
 
 export const DEFAULT_GITHUB_REPO = 'vaszuevvas-coder/antigravity-model-router';
+export const REPO_SLUG_ALIASES = new Set([
+  'vaszuevvas-coder/antigravity-model-router',
+  'vaszuevvas-coder/the-tunnel',
+]);
 export const UPDATE_CHECK_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 export const MAX_UPDATE_ARCHIVE_BYTES = 80 * 1024 * 1024;
 export const MAX_UPDATE_ARCHIVE_ENTRIES = 5000;
@@ -204,8 +208,31 @@ export function isAllowedGitHubUrl(rawUrl = '') {
   }
 }
 
+function getAcceptedRepoSlugsLower(expectedRepo = DEFAULT_GITHUB_REPO) {
+  const repo = parseGitHubRepoSlug(expectedRepo) || DEFAULT_GITHUB_REPO;
+  const repoLower = repo.toLowerCase();
+  if (REPO_SLUG_ALIASES.has(repoLower)) {
+    return REPO_SLUG_ALIASES;
+  }
+  return new Set([repoLower]);
+}
+
 /**
- * Validates that a plugin download or checksum URL points strictly to the pinned GitHub repository.
+ * Checks whether a candidate GitHub repo slug matches the expected repo (or a trusted official alias).
+ * Never relaxes pinning for unrelated or custom third-party repositories.
+ * @param {string} candidateRepo
+ * @param {string} [expectedRepo]
+ * @returns {boolean}
+ */
+export function isCompatibleRepoSlug(candidateRepo = '', expectedRepo = DEFAULT_GITHUB_REPO) {
+  const parsedCandidate = parseGitHubRepoSlug(candidateRepo);
+  if (!parsedCandidate) return false;
+  return getAcceptedRepoSlugsLower(expectedRepo).has(parsedCandidate.toLowerCase());
+}
+
+/**
+ * Validates that a plugin download or checksum URL points strictly to the pinned GitHub repository
+ * (or its trusted official rename alias during repository migration).
  * Prevents arbitrary third-party GitHub repo downloads while allowing CDN redirects inside downloadUpdateArchive.
  * @param {string} rawUrl
  * @param {string} [expectedRepo]
@@ -213,8 +240,7 @@ export function isAllowedGitHubUrl(rawUrl = '') {
  */
 export function isAllowedPluginDownloadUrl(rawUrl = '', expectedRepo = DEFAULT_GITHUB_REPO) {
   if (!isAllowedGitHubUrl(rawUrl)) return false;
-  const repo = parseGitHubRepoSlug(expectedRepo) || DEFAULT_GITHUB_REPO;
-  const repoLower = repo.toLowerCase();
+  const acceptedRepos = getAcceptedRepoSlugsLower(expectedRepo);
   try {
     const u = new URL(rawUrl.trim());
     const host = String(u.hostname || '').toLowerCase();
@@ -228,17 +254,24 @@ export function isAllowedPluginDownloadUrl(rawUrl = '', expectedRepo = DEFAULT_G
       return false;
     }
     const pathLower = decodedPath.toLowerCase();
-    if (host === 'github.com') {
-      return pathLower.startsWith(`/${repoLower}/releases/download/`) || pathLower.startsWith(`/${repoLower}/archive/`);
-    }
-    if (host === 'codeload.github.com') {
-      return pathLower.startsWith(`/${repoLower}/zip/`);
-    }
-    if (host === 'api.github.com') {
-      return pathLower.startsWith(`/repos/${repoLower}/zipball`);
-    }
-    if (host === 'raw.githubusercontent.com') {
-      return pathLower.startsWith(`/${repoLower}/`);
+    for (const repoLower of acceptedRepos) {
+      if (host === 'github.com') {
+        if (pathLower.startsWith(`/${repoLower}/releases/download/`) || pathLower.startsWith(`/${repoLower}/archive/`)) {
+          return true;
+        }
+      } else if (host === 'codeload.github.com') {
+        if (pathLower.startsWith(`/${repoLower}/zip/`)) {
+          return true;
+        }
+      } else if (host === 'api.github.com') {
+        if (pathLower.startsWith(`/repos/${repoLower}/zipball`)) {
+          return true;
+        }
+      } else if (host === 'raw.githubusercontent.com') {
+        if (pathLower.startsWith(`/${repoLower}/`)) {
+          return true;
+        }
+      }
     }
     return false;
   } catch {
@@ -2322,12 +2355,12 @@ export async function applyPluginUpdate(options = {}) {
       );
       if (typeof rawExtractedRepo === 'string' && rawExtractedRepo.trim()) {
         const parsedExtractedRepo = parseGitHubRepoSlug(rawExtractedRepo);
-        if (!parsedExtractedRepo || parsedExtractedRepo.toLowerCase() !== meta.repo.toLowerCase()) {
+        if (!parsedExtractedRepo || !isCompatibleRepoSlug(parsedExtractedRepo, meta.repo)) {
           throw new Error(isEn ? `Archive repository mismatch: ${parsedExtractedRepo || rawExtractedRepo}` : `Репозиторий в архиве не совпадает с плагином: ${parsedExtractedRepo || rawExtractedRepo}`);
         }
       } else if (rawExtractedRepo && typeof rawExtractedRepo === 'object') {
         throw new Error(isEn ? 'Invalid repository metadata in archive plugin.json' : 'Некорректное поле repository в plugin.json архива');
-      } else if (localHasExplicitRepo || meta.repo.toLowerCase() !== DEFAULT_GITHUB_REPO.toLowerCase()) {
+      } else if (localHasExplicitRepo || !isCompatibleRepoSlug(meta.repo, DEFAULT_GITHUB_REPO)) {
         throw new Error(isEn ? 'Archive plugin.json is missing repository metadata' : 'В plugin.json архива отсутствует информация о репозитории');
       }
       const extractedMeta = readPluginMeta(sourceDir);

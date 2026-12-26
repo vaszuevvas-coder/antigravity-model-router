@@ -229,6 +229,19 @@ test('2. debug-logger respects modes, rotates files, and redacts secrets & user 
 
     clearDebugLog({ pluginRoot: tmpPlugin });
     assert.equal(getDebugLogStatus({ pluginRoot: tmpPlugin, state: { debugLogMode: 'errors' } }).totalEntries, 0);
+
+    // Object-shaped plugin.json repository.url is normalized cleanly to owner/repo
+    fs.writeFileSync(
+      path.join(tmpPlugin, 'plugin.json'),
+      JSON.stringify({
+        name: 'antigravity-model-router',
+        version: '4.14.3',
+        repository: { type: 'git', url: 'https://github.com/vaszuevvas-coder/The-Tunnel.git' },
+      }, null, 2),
+      'utf8'
+    );
+    const repoBundle = buildDiagnosticBundle({ pluginRoot: tmpPlugin, state: { debugLogMode: 'errors' } });
+    assert.equal(repoBundle.plugin.repo, 'vaszuevvas-coder/The-Tunnel');
   } finally {
     if (prevCacheEnv === undefined) delete process.env.TUNNEL_CACHE_DIR;
     else process.env.TUNNEL_CACHE_DIR = prevCacheEnv;
