@@ -700,6 +700,32 @@
       display: none !important;
     }
 
+    .full-workspace-shell > .window-body #lspBridgeChip .toggle-chip-text,
+    .full-workspace-shell > .window-body #selfVerifyChip .toggle-chip-text {
+      display: flex;
+      flex-direction: row;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+
+    .full-workspace-shell > .window-body #lspBridgeSub,
+    .full-workspace-shell > .window-body #selfVerifySub {
+      display: inline-block !important;
+      flex: 0 1 auto;
+      min-width: 0;
+      max-width: 48%;
+      font-size: 9.5px;
+      font-weight: 500;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      text-align: right;
+    }
+
     .full-workspace-shell > .window-body #skillsContainer.skills-scroll {
       max-height: 340px;
       padding: 0 !important;

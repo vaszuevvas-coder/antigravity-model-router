@@ -10,6 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import {
+  EXCLUDE,
   getInstallStatus,
   maintainCacheDir,
   parseInstallCliArgs,
@@ -19,7 +20,7 @@ import {
   sanitizeMergedState,
 } from '../install.js';
 import { DEFAULT_PANEL_BLOCK_ORDER, DEFAULT_STATE } from '../sidecars/panel/lib/panel-state-skills.mjs';
-import { buildReleasePackages, buildZipBuffer } from '../scripts/pack-release.mjs';
+import { ROOT_FILES, buildReleasePackages, buildZipBuffer } from '../scripts/pack-release.mjs';
 import { buildPanelUi } from '../core/panel-ui-builder.mjs';
 import { checkInstalledPluginDrift } from '../core/hook-runner.mjs';
 
@@ -152,6 +153,8 @@ test('install.js clean install, status/CLI, dryRun, drift check, state upgrade, 
       'sidecars/panel/ui-src',
       'scripts',
       '.git',
+      'jsconfig.json',
+      '.oxlintrc.json',
     ]) {
       assert.equal(
         fs.existsSync(path.join(tmpTarget, excludedRel)),
@@ -343,6 +346,11 @@ test('buildReleasePackages({ zipOnly: true }) emits verified ZIP, SHA256SUMS.txt
         /(?:^|\/)ui-src\//.test(normalized),
         false,
         `Archive must not contain ui-src/ entry: ${normalized}`
+      );
+      assert.equal(
+        /(?:^|\/)(?:jsconfig\.json|\.oxlintrc\.json)$/.test(normalized),
+        false,
+        `Archive must not contain dev config entry: ${normalized}`
       );
     }
 
@@ -615,5 +623,56 @@ test('AUD-190 & AUD-193: install recovers corrupt/0-byte state from backup and n
     assert.equal(fs.existsSync(destStatePath), true, 'Aborting uninstall must preserve router-state.json');
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('install.js EXCLUDE and pack-release.mjs omit jsconfig.json and .oxlintrc.json dev configs', () => {
+  assert.equal(EXCLUDE.has('jsconfig.json'), true);
+  assert.equal(EXCLUDE.has('.oxlintrc.json'), true);
+  assert.equal(ROOT_FILES.includes('jsconfig.json'), false);
+  assert.equal(ROOT_FILES.includes('.oxlintrc.json'), false);
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'amr-devcfg-excl-'));
+  try {
+    const srcRoot = path.join(tmpRoot, 'src-repo');
+    const destClean = path.join(tmpRoot, 'dest-clean');
+    const destStale = path.join(tmpRoot, 'dest-stale');
+    const packOut = path.join(tmpRoot, 'pack-out');
+
+    fs.mkdirSync(path.join(srcRoot, 'sidecars', 'panel'), { recursive: true });
+    fs.writeFileSync(path.join(srcRoot, 'plugin.json'), JSON.stringify({ name: 'antigravity-model-router', version: '4.14.4' }), 'utf8');
+    fs.writeFileSync(path.join(srcRoot, 'package.json'), JSON.stringify({ name: 'antigravity-model-router', version: '4.14.4' }), 'utf8');
+    fs.writeFileSync(path.join(srcRoot, 'router-state.json'), JSON.stringify({ uiLanguage: 'en' }), 'utf8');
+    fs.writeFileSync(path.join(srcRoot, 'mcp_config.json'), JSON.stringify({ mcpServers: {} }), 'utf8');
+    fs.writeFileSync(path.join(srcRoot, 'sidecars', 'panel', 'ui.html'), '<html></html>', 'utf8');
+    fs.writeFileSync(path.join(srcRoot, 'jsconfig.json'), JSON.stringify({ compilerOptions: { checkJs: true } }), 'utf8');
+    fs.writeFileSync(path.join(srcRoot, '.oxlintrc.json'), JSON.stringify({ rules: {} }), 'utf8');
+
+    // Clean install omits dev configs present in srcRoot
+    const cleanRes = runInstall({ srcRoot, targetDir: destClean, silent: true, lang: 'en' });
+    assert.equal(cleanRes.ok, true);
+    assert.equal(fs.existsSync(path.join(destClean, 'plugin.json')), true);
+    assert.equal(fs.existsSync(path.join(destClean, 'jsconfig.json')), false);
+    assert.equal(fs.existsSync(path.join(destClean, '.oxlintrc.json')), false);
+
+    // Upgrade install prunes pre-existing stale dev configs from target plugin dir
+    fs.mkdirSync(destStale, { recursive: true });
+    fs.writeFileSync(path.join(destStale, 'jsconfig.json'), '{"stale":true}', 'utf8');
+    fs.writeFileSync(path.join(destStale, '.oxlintrc.json'), '{"stale":true}', 'utf8');
+    const upgradeRes = runInstall({ srcRoot, targetDir: destStale, silent: true, lang: 'en' });
+    assert.equal(upgradeRes.ok, true);
+    assert.equal(fs.existsSync(path.join(destStale, 'jsconfig.json')), false);
+    assert.equal(fs.existsSync(path.join(destStale, '.oxlintrc.json')), false);
+
+    // Release bundle ZIP omits dev configs present in repoRoot
+    const packRes = buildReleasePackages({ repoRoot: srcRoot, outDir: packOut, zipOnly: true, silent: true });
+    assert.equal(packRes.ok, true);
+    const zipEntries = parseZipCentralDirectory(fs.readFileSync(packRes.zipPath));
+    const entryNames = zipEntries.map((e) => e.name.replace(/\\/g, '/'));
+    assert.equal(entryNames.includes('antigravity-model-router/plugin.json'), true);
+    assert.equal(entryNames.some((n) => /(?:^|\/)jsconfig\.json$/.test(n)), false);
+    assert.equal(entryNames.some((n) => /(?:^|\/)\.oxlintrc\.json$/.test(n)), false);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   }
 });

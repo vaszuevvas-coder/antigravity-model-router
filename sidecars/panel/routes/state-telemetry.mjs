@@ -54,6 +54,7 @@ import {
   safeGetBayesianSummary,
   safeGetCircuitState,
   safeGetCpuStatus,
+  safeGetDevToolsStatus,
   safeGetGpuStatus,
   safeGetGuardPulse,
   safeGetHardwareProfile,
@@ -299,7 +300,7 @@ export function registerStateTelemetryRoutes(ctx) {
       const sec = resolvePanelFetchSections(data, state, { endpoint: 'state' });
       const needHwProfile = sec.all || sec.hw || state.onboardingCompleted === false;
       const telemetry = collectTelemetry(state.compactionTokenThreshold || 120000, { workspaceRoot: activeWs });
-      const [checkpoints, turnCheckpoints, shadowWorktrees, wiretapFaults, quotaPacer, circuitBreaker, compaction, pitfalls, bayesian, ramStatusForTelemetry, gpu, hardwareProfile, sentinel, knowledgeSnap] = await Promise.all([
+      const [checkpoints, turnCheckpoints, shadowWorktrees, wiretapFaults, quotaPacer, circuitBreaker, compaction, pitfalls, bayesian, ramStatusForTelemetry, gpu, hardwareProfile, sentinel, knowledgeSnap, devTools] = await Promise.all([
         sec.checkpoints ? safeListCheckpoints(isAllScope ? 20 : 10, cpWs) : Promise.resolve(undefined),
         sec.checkpoints ? safeListTurnCheckpoints(isAllScope ? 16 : 10, cpWs) : Promise.resolve(undefined),
         sec.checkpoints && state.shadowWorktreeEnabled !== false ? safeListShadowWorktrees(activeWs) : Promise.resolve(undefined),
@@ -316,6 +317,7 @@ export function registerStateTelemetryRoutes(ctx) {
         needHwProfile ? safeGetHardwareProfile(state, false) : Promise.resolve(undefined),
         fetchSentinelPanelStatus(activeWs, state),
         sec.pitfalls ? safeGetKnowledgeSnapshot(activeWs, state) : Promise.resolve(undefined),
+        safeGetDevToolsStatus(activeWs, state),
       ]);
       const ramCache = sec.hw ? ramStatusForTelemetry : undefined;
       const knownWorkspaces = await collectKnownWorkspacesForPanel({
@@ -368,6 +370,7 @@ export function registerStateTelemetryRoutes(ctx) {
         ...(cpu !== undefined ? { cpu } : {}),
         sentinel,
         guardPulse,
+        devTools,
         ...(hardwareProfile !== undefined ? { hardwareProfile } : {}),
         hardwareCeilings: hardwareProfile?.hardwareCeilings || getRuntimeHardwareCeilings(),
         subscriptionCapabilities: getSubscriptionCapabilities(state?.subscriptionTier),
@@ -441,7 +444,7 @@ export function registerStateTelemetryRoutes(ctx) {
           });
           const activeWs = isPinned ? resolve(parsedReqRoot) : autoWs;
           const telemetry = collectTelemetry(state.compactionTokenThreshold || 120000, { workspaceRoot: activeWs });
-          const [circuitBreaker, compaction, ramStatusForTelemetry, gpu, bayesian, sentinel, wiretapFaults, quotaPacer] = await Promise.all([
+          const [circuitBreaker, compaction, ramStatusForTelemetry, gpu, bayesian, sentinel, wiretapFaults, quotaPacer, devTools] = await Promise.all([
             sec.circuit ? safeGetCircuitState(activeWs) : Promise.resolve(undefined),
             sec.compaction
               ? safeCheckCompaction(telemetry.compactionThresholdTokens || state.compactionTokenThreshold || 120000, telemetry)
@@ -452,6 +455,7 @@ export function registerStateTelemetryRoutes(ctx) {
             fetchSentinelPanelStatus(activeWs, state),
             safeGetWiretapFaults(activeWs, state),
             safeGetQuotaForecast(state),
+            safeGetDevToolsStatus(activeWs, state),
           ]);
           const ramCache = sec.hw ? ramStatusForTelemetry : undefined;
           const knownWorkspaces = await collectKnownWorkspacesForPanel({
@@ -494,6 +498,7 @@ export function registerStateTelemetryRoutes(ctx) {
             ...(cpu !== undefined ? { cpu } : {}),
             sentinel,
             guardPulse,
+            devTools,
             hardwareCeilings: getRuntimeHardwareCeilings(),
             ...(bayesian !== undefined ? { bayesian } : {}),
             floatingHud: hudPack.hud,
@@ -783,15 +788,19 @@ export function registerStateTelemetryRoutes(ctx) {
         await Promise.all(readRamDaemonCandidates().map((c) => querySingleRamDaemon(c))).catch(() => {});
       }
 
+      const hasDevToolsPatch = patchKeys.some(
+        (k) => k === 'lspBridgeEnabled' || k === 'selfVerify' || k === 'testImpactVerify' || k === 'hookProfile'
+      );
+
       if (canUseFastPath) {
         const hasRamOrCpuPatch = patchKeys.some(
           (k) => k.startsWith('ram') || k.startsWith('cpu') || k === 'hookProfile' || k === 'lspBridgeEnabled'
         );
         const hasCompactionPatch = Boolean(data && typeof data === 'object' && Object.hasOwn(data, 'compactionTokenThreshold'));
-        const activeWsFast = (hasSentinelPatch || hasCompactionPatch)
+        const activeWsFast = (hasSentinelPatch || hasCompactionPatch || hasDevToolsPatch)
           ? await resolvePanelWorkspaceFromRequest(data, req)
           : '';
-        const [gpu, sentinel, ramCache, compactionFast] = await Promise.all([
+        const [gpu, sentinel, ramCache, compactionFast, devToolsFast] = await Promise.all([
           hasGpuPatch ? safeGetGpuStatus({ force: true }) : Promise.resolve(undefined),
           hasSentinelPatch
             ? fetchSentinelPanelStatus(activeWsFast, next, { force: true })
@@ -803,6 +812,7 @@ export function registerStateTelemetryRoutes(ctx) {
                 return safeCheckCompaction(fastTel.compactionThresholdTokens || next.compactionTokenThreshold || 120000, fastTel);
               })()
             : Promise.resolve(undefined),
+          hasDevToolsPatch ? safeGetDevToolsStatus(activeWsFast, next) : Promise.resolve(undefined),
         ]);
         const cpu = hasRamOrCpuPatch ? safeGetCpuStatus(next, ramCache) : undefined;
         return {
@@ -815,6 +825,7 @@ export function registerStateTelemetryRoutes(ctx) {
           ...(ramCache !== undefined ? { ramCache } : {}),
           ...(cpu !== undefined ? { cpu } : {}),
           ...(compactionFast !== undefined ? { compaction: compactionFast } : {}),
+          ...(devToolsFast !== undefined ? { devTools: devToolsFast } : {}),
           subscriptionCapabilities: getSubscriptionCapabilities(next?.subscriptionTier),
           pluginVersion: getPluginVersion(),
           uiBuildVersion: getUiBuildVersion(),
@@ -832,7 +843,7 @@ export function registerStateTelemetryRoutes(ctx) {
       const activeWs = isPinned ? resolve(parsedReqRoot) : autoWs;
       const cpWs = resolveCheckpointScopeWs(data, activeWs);
       const telemetry = collectTelemetry(next.compactionTokenThreshold || 120000, { workspaceRoot: activeWs });
-      const [checkpoints, turnCheckpoints, shadowWorktrees, wiretapFaults, quotaPacer, circuitBreaker, compaction, pitfalls, bayesian, ramCache, gpu, hardwareProfile, hudPack, sentinel, knowledgeSnap] = await Promise.all([
+      const [checkpoints, turnCheckpoints, shadowWorktrees, wiretapFaults, quotaPacer, circuitBreaker, compaction, pitfalls, bayesian, ramCache, gpu, hardwareProfile, hudPack, sentinel, knowledgeSnap, devTools] = await Promise.all([
         safeListCheckpoints(isAllScope ? 20 : 10, cpWs),
         safeListTurnCheckpoints(isAllScope ? 16 : 10, cpWs),
         next.shadowWorktreeEnabled !== false ? safeListShadowWorktrees(activeWs) : Promise.resolve([]),
@@ -848,6 +859,7 @@ export function registerStateTelemetryRoutes(ctx) {
         safeGetHudAndProgressStatus(next, activeWs),
         fetchSentinelPanelStatus(activeWs, next, { force: hasSentinelPatch }),
         safeGetKnowledgeSnapshot(activeWs, next),
+        safeGetDevToolsStatus(activeWs, next),
       ]);
       const knownWorkspaces = await collectKnownWorkspacesForPanel({
         activeWs,
@@ -900,6 +912,7 @@ export function registerStateTelemetryRoutes(ctx) {
         cpu: safeGetCpuStatus(next, ramCache),
         sentinel,
         guardPulse,
+        devTools,
         hardwareProfile,
         hardwareCeilings: hardwareProfile?.hardwareCeilings || getRuntimeHardwareCeilings(),
         subscriptionCapabilities: getSubscriptionCapabilities(next?.subscriptionTier),

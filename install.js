@@ -62,6 +62,8 @@ export const EXCLUDE = new Set([
   'scripts',
   'package.json',
   'package-lock.json',
+  'jsconfig.json',
+  '.oxlintrc.json',
   'AGENTS.md',
   'GEMINI.md',
   'constructor',

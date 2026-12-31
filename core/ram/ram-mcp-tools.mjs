@@ -837,12 +837,15 @@ export async function executeMcpToolWithDeps(name, args = {}, opts = {}, deps = 
         : null;
       const ramBuf = entry?.buf;
       const activeLspBridge = await getActiveLspBridge();
+      const explicitTimeoutMs = Number(safeArgs.timeoutMs);
+      const hasExplicitTimeout = safeArgs.timeoutMs !== undefined && safeArgs.timeoutMs !== null && safeArgs.timeoutMs !== '' && Number.isFinite(explicitTimeoutMs) && explicitTimeoutMs > 0;
       const res = await activeLspBridge.checkFileDiagnostics(
         wsRoot,
         fileArg,
         ramBuf ? ramBuf.toString('utf8') : undefined,
         {
-          timeoutMs: safeArgs.timeoutMs || 350,
+          timeoutMs: hasExplicitTimeout ? explicitTimeoutMs : 350,
+          ...(!hasExplicitTimeout ? { coldStartTimeoutMs: 3500 } : {}),
           waitFresh: true,
           serverCmdOverride: safeOpts.lspServerCmdOverride,
         }
@@ -859,6 +862,8 @@ export async function executeMcpToolWithDeps(name, args = {}, opts = {}, deps = 
       const sec = validateLspTargetPathWithCheck(wsRoot, fileArg, 'lsp_references', checkSec);
       if (!sec.allow) return { text: sec.reason, isError: true };
       const activeLspBridge = await getActiveLspBridge();
+      const explicitTimeoutMs = Number(safeArgs.timeoutMs);
+      const hasExplicitTimeout = safeArgs.timeoutMs !== undefined && safeArgs.timeoutMs !== null && safeArgs.timeoutMs !== '' && Number.isFinite(explicitTimeoutMs) && explicitTimeoutMs > 0;
       const res = await activeLspBridge.queryReferencesAndHover(
         wsRoot,
         fileArg,
@@ -867,7 +872,8 @@ export async function executeMcpToolWithDeps(name, args = {}, opts = {}, deps = 
         {
           oneBased: safeArgs.zeroIndexed !== true,
           includeDeclaration: safeArgs.includeDeclaration !== false,
-          timeoutMs: safeArgs.timeoutMs || 550,
+          timeoutMs: hasExplicitTimeout ? explicitTimeoutMs : 550,
+          ...(!hasExplicitTimeout ? { coldStartTimeoutMs: 3500 } : {}),
           serverCmdOverride: safeOpts.lspServerCmdOverride,
         }
       );
@@ -883,9 +889,12 @@ export async function executeMcpToolWithDeps(name, args = {}, opts = {}, deps = 
       const sec = validateLspTargetPathWithCheck(wsRoot, fileArg, 'lsp_code_actions', checkSec);
       if (!sec.allow) return { text: sec.reason, isError: true };
       const activeLspBridge = await getActiveLspBridge();
+      const explicitTimeoutMs = Number(safeArgs.timeoutMs);
+      const hasExplicitTimeout = safeArgs.timeoutMs !== undefined && safeArgs.timeoutMs !== null && safeArgs.timeoutMs !== '' && Number.isFinite(explicitTimeoutMs) && explicitTimeoutMs > 0;
       const res = await activeLspBridge.requestFastCodeActions(wsRoot, fileArg, {
         apply: Boolean(safeArgs.apply),
-        timeoutMs: safeArgs.timeoutMs || 550,
+        timeoutMs: hasExplicitTimeout ? explicitTimeoutMs : 550,
+        ...(!hasExplicitTimeout ? { coldStartTimeoutMs: 3500 } : {}),
         serverCmdOverride: safeOpts.lspServerCmdOverride,
       });
       if (!res.available) {

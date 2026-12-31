@@ -5,7 +5,7 @@
 
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, delimiter, dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { safeReadJsonSync, updateJsonAtomicSync } from '../../../core/safe-json.mjs';
 import { isPidAlive, resolveTunnelCacheDir } from '../../../core/cache-dir.mjs';
@@ -46,6 +46,7 @@ import {
   isUmbrellaDirWithoutMarkers,
   normalizeWorkspaceUriKey,
   panelRuntime,
+  postRamDaemonJson,
   querySingleRamDaemon,
 } from './panel-state-skills.mjs';
 
@@ -4126,4 +4127,218 @@ export async function safeGetGuardPulse(workspaceRoot = '', state = {}, options 
     env: envBucket,
   };
 }
+
+const DEV_TOOLS_PROBE_TTL_MS = 60_000;
+const MAX_DEV_TOOLS_CACHE_ENTRIES = 32;
+const _devToolsProbeCache = new Map();
+let _lspBridgeModPromise = null;
+let _autoVerifierModPromise = null;
+
+function getLspBridgeModLazy() {
+  if (!_lspBridgeModPromise) {
+    _lspBridgeModPromise = import('../../../core/lsp-bridge.mjs').catch(() => {
+      _lspBridgeModPromise = null;
+      return null;
+    });
+  }
+  return _lspBridgeModPromise;
+}
+
+function getAutoVerifierModLazy() {
+  if (!_autoVerifierModPromise) {
+    _autoVerifierModPromise = import('../../../core/auto-verifier.mjs').catch(() => {
+      _autoVerifierModPromise = null;
+      return null;
+    });
+  }
+  return _autoVerifierModPromise;
+}
+
+function isBinaryPresentOnPath(cmdName = '') {
+  if (!cmdName || typeof cmdName !== 'string') return false;
+  const pathEnv = String(process.env.PATH || process.env.Path || '');
+  const dirs = pathEnv.split(delimiter).filter(Boolean);
+  if (dirs.length === 0) return false;
+  const hasExt = Boolean(extname(cmdName));
+  const exts = process.platform === 'win32' && !hasExt
+    ? String(process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)
+    : [''];
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      try {
+        if (existsSync(join(dir, hasExt ? cmdName : `${cmdName}${ext}`))) {
+          return true;
+        }
+      } catch {}
+    }
+  }
+  return false;
+}
+
+async function queryDaemonLspActiveSessions(absWs) {
+  try {
+    const resp = await postRamDaemonJson(
+      '/ipc/lsp-status',
+      { wsPath: absWs },
+      90,
+      { wsPath: absWs, stopOnResponse: true }
+    );
+    if (!resp || typeof resp !== 'object' || resp.ok === false) return 0;
+    if (Array.isArray(resp.activeServers)) {
+      return resp.activeServers.length;
+    }
+    const rawCount = Number(resp.activeSessions);
+    return Number.isFinite(rawCount) && rawCount > 0 ? Math.floor(rawCount) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Probes TS-LSP server and fast workspace linter (oxlint/biome) availability without spawning subprocesses.
+ * Results are cached per normalized workspace for 60s, while live state toggles always overlay immediately.
+ * @param {string} [workspaceRoot='']
+ * @param {object} [state={}]
+ * @param {{ force?: boolean }} [opts={}]
+ */
+export async function safeGetDevToolsStatus(workspaceRoot = '', state = {}, opts = {}) {
+  const safeState = state && typeof state === 'object' ? state : {};
+  const lspEnabled = safeState.lspBridgeEnabled !== false;
+  const selfVerifyEnabled = safeState.selfVerify !== false;
+  const testImpactEnabled = safeState.testImpactVerify !== false;
+
+  const rawWs = typeof workspaceRoot === 'string' && workspaceRoot.trim() ? workspaceRoot.trim() : process.cwd();
+  let absWs = rawWs;
+  try {
+    absWs = resolve(rawWs);
+  } catch {
+    absWs = process.cwd();
+  }
+  const cacheKey = process.platform === 'win32' ? absWs.toLowerCase() : absWs;
+  const force = Boolean(opts && opts.force === true);
+  const now = Date.now();
+
+  let probe = null;
+  if (!force) {
+    const cached = _devToolsProbeCache.get(cacheKey);
+    if (cached && now - cached.ts < DEV_TOOLS_PROBE_TTL_MS) {
+      probe = cached;
+    }
+  }
+
+  if (!probe) {
+    let lspAvailable = false;
+    let serverName = '';
+    try {
+      const lspMod = await getLspBridgeModLazy();
+      if (lspMod && typeof lspMod.resolveLspServerCommand === 'function') {
+        const resolvedCmd = lspMod.resolveLspServerCommand('tsserver', absWs);
+        if (resolvedCmd && resolvedCmd.available !== false) {
+          lspAvailable = true;
+          serverName = String(resolvedCmd.serverName || 'typescript-language-server');
+        }
+      }
+    } catch {}
+
+    let linterAvailable = false;
+    let linterTool = null;
+    let linterHasConfig = false;
+    try {
+      const hasOxConfig =
+        existsSync(join(absWs, '.oxlintrc.json')) ||
+        existsSync(join(absWs, '.oxlintrc.jsonc')) ||
+        existsSync(join(absWs, 'oxlint.config.ts'));
+      const hasBiomeConfig =
+        existsSync(join(absWs, 'biome.json')) ||
+        existsSync(join(absWs, 'biome.jsonc'));
+      const isWin = process.platform === 'win32';
+      const oxBare = isWin ? 'oxlint.cmd' : 'oxlint';
+      const biomeBare = isWin ? 'biome.cmd' : 'biome';
+
+      let detected = null;
+      const verMod = await getAutoVerifierModLazy();
+      if (verMod && typeof verMod.detectWorkspaceFastLinter === 'function') {
+        detected = verMod.detectWorkspaceFastLinter(absWs);
+      }
+
+      if (detected && detected.tool) {
+        linterAvailable = true;
+        linterTool = String(detected.tool);
+        linterHasConfig = linterTool === 'oxlint' ? hasOxConfig : hasBiomeConfig;
+      } else {
+        const localOx = existsSync(join(absWs, 'node_modules', '.bin', oxBare));
+        const pathOx = localOx || isBinaryPresentOnPath(oxBare) || (isWin && isBinaryPresentOnPath('oxlint'));
+        if (pathOx) {
+          linterAvailable = true;
+          linterTool = 'oxlint';
+          linterHasConfig = hasOxConfig;
+        } else {
+          const localBiome = existsSync(join(absWs, 'node_modules', '.bin', biomeBare));
+          const pathBiome = localBiome || isBinaryPresentOnPath(biomeBare) || (isWin && isBinaryPresentOnPath('biome'));
+          if (pathBiome) {
+            linterAvailable = true;
+            linterTool = 'biome';
+            linterHasConfig = hasBiomeConfig;
+          } else {
+            linterAvailable = false;
+            linterTool = null;
+            linterHasConfig = hasOxConfig || hasBiomeConfig;
+          }
+        }
+      }
+    } catch {}
+
+    let activeSessions = 0;
+    let daemonProbed = false;
+    if (lspAvailable && lspEnabled && process.env.TUNNEL_TEST_ISOLATE_INSTALLED !== '1') {
+      activeSessions = await queryDaemonLspActiveSessions(absWs);
+      daemonProbed = true;
+    }
+
+    probe = {
+      ts: now,
+      lspAvailable,
+      serverName,
+      activeSessions,
+      daemonProbed,
+      linterAvailable,
+      linterTool,
+      linterHasConfig,
+    };
+
+    if (_devToolsProbeCache.has(cacheKey)) {
+      _devToolsProbeCache.delete(cacheKey);
+    } else if (_devToolsProbeCache.size >= MAX_DEV_TOOLS_CACHE_ENTRIES) {
+      const oldestKey = _devToolsProbeCache.keys().next().value;
+      if (oldestKey !== undefined) _devToolsProbeCache.delete(oldestKey);
+    }
+    _devToolsProbeCache.set(cacheKey, probe);
+  } else if (
+    probe.lspAvailable &&
+    lspEnabled &&
+    !probe.daemonProbed &&
+    process.env.TUNNEL_TEST_ISOLATE_INSTALLED !== '1'
+  ) {
+    probe.activeSessions = await queryDaemonLspActiveSessions(absWs);
+    probe.daemonProbed = true;
+  }
+
+  return {
+    lsp: {
+      available: probe.lspAvailable,
+      serverName: probe.serverName,
+      enabled: lspEnabled,
+      activeSessions: lspEnabled ? probe.activeSessions : 0,
+    },
+    linter: {
+      available: probe.linterAvailable,
+      tool: probe.linterTool,
+      hasConfig: probe.linterHasConfig,
+      active: Boolean(selfVerifyEnabled && probe.linterAvailable && probe.linterHasConfig),
+      enabled: selfVerifyEnabled,
+      testImpactEnabled,
+    },
+  };
+}
+
 

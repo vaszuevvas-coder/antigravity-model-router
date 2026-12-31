@@ -862,6 +862,9 @@
         btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
       });
       applyHookProfileOverridesToUi(activeHookProfile, s);
+      if (typeof renderDevToolsIndicators === 'function') {
+        renderDevToolsIndicators(payload ? payload.devTools : undefined, s);
+      }
       const hwSnapCtx = typeof _lastHwRenderCtx !== 'undefined' ? _lastHwRenderCtx : null;
       const resolvedGpuForRender = (payload && payload.gpu !== undefined)
         ? payload.gpu
@@ -1097,6 +1100,10 @@
           (data.guardPulse.risks ? data.guardPulse.risks.count : 0) + ':' +
           (data.guardPulse.env ? data.guardPulse.env.count : 0)
         ) : '',
+        data.devTools ? (
+          (data.devTools.lsp ? ((data.devTools.lsp.available ? 1 : 0) + ':' + (data.devTools.lsp.enabled ? 1 : 0) + ':' + (data.devTools.lsp.activeSessions || 0) + ':' + (data.devTools.lsp.serverName || '')) : '') + '/' +
+          (data.devTools.linter ? ((data.devTools.linter.available ? 1 : 0) + ':' + (data.devTools.linter.tool || '') + ':' + (data.devTools.linter.hasConfig ? 1 : 0) + ':' + (data.devTools.linter.enabled ? 1 : 0) + ':' + (data.devTools.linter.testImpactEnabled ? 1 : 0)) : '')
+        ) : '',
         Array.isArray(data.knownWorkspaces) ? data.knownWorkspaces.map(function (w) { return (w.workspaceRoot || '') + ':' + (w.checkpointsCount || 0) + ':' + (w.status || ''); }).join(',') : '',
       ].join('|');
     }
@@ -1187,6 +1194,7 @@
         if (data.cpu !== undefined) lastPayloadCache.cpu = data.cpu;
         if (data.sentinel !== undefined) lastPayloadCache.sentinel = data.sentinel;
         if (data.guardPulse !== undefined) lastPayloadCache.guardPulse = data.guardPulse;
+        if (data.devTools !== undefined) lastPayloadCache.devTools = data.devTools;
         if (data.hardwareCeilings) lastPayloadCache.hardwareCeilings = data.hardwareCeilings;
         if (data.bayesian !== undefined) lastPayloadCache.bayesian = data.bayesian;
         if (data.taskProgress) lastPayloadCache.taskProgress = data.taskProgress;
@@ -1245,6 +1253,9 @@
       }
       if (data.guardPulse !== undefined && typeof renderGuardDock === 'function') {
         renderGuardDock(data.guardPulse);
+      }
+      if (data.devTools !== undefined && typeof renderDevToolsIndicators === 'function') {
+        renderDevToolsIndicators(data.devTools, currentState);
       }
       if (data.bayesian !== undefined) {
         scheduleBlockRender('intelligenceBayesianCard', function () {
@@ -2538,6 +2549,9 @@
       _latestKnowledgeStats = null;
       _latestPitfallsList = [];
       _lastCompactionSnapshot = null;
+      if (typeof _lastDevToolsStatus !== 'undefined') {
+        _lastDevToolsStatus = null;
+      }
       if (typeof document !== 'undefined' && document && typeof document.getElementById === 'function') {
         const topEpochPill = document.getElementById('topEpochAlertPill');
         if (topEpochPill && topEpochPill.style) {
@@ -2697,6 +2711,9 @@
       }
       if (typeof renderSentinelStatus === 'function') {
         try { renderSentinelStatus(p ? p.sentinel : null, s); } catch {}
+      }
+      if (typeof renderDevToolsIndicators === 'function') {
+        try { renderDevToolsIndicators(p ? p.devTools : undefined, s); } catch {}
       }
       const hwCtx = typeof _lastHwRenderCtx !== 'undefined' ? _lastHwRenderCtx : null;
       if ((p && (p.gpu !== undefined || p.ramCache !== undefined || p.cpu !== undefined)) || hwCtx) {

@@ -2,9 +2,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { makeTempDir, registerSuiteLifecycle } from './helpers/router-test-env.mjs';
-import { runNativeCheckers } from '../skills/deep-stress-auditor/scripts/lib/native-runners.mjs';
+import { detectWorkspaceFastLinter, runFastLinterPrecheck } from '../core/auto-verifier.mjs';
+import { resolveNativeToolReadRoots, resolveSandboxedAuditPlan } from '../scripts/run-sandboxed-audit.mjs';
+import { resolveNpmCmdShimNodeEntry, runNativeCheckers } from '../skills/deep-stress-auditor/scripts/lib/native-runners.mjs';
 import { buildAuditReport } from '../skills/deep-stress-auditor/scripts/lib/report-formatter.mjs';
 
 registerSuiteLifecycle(test);
@@ -525,4 +528,339 @@ test('AUD-591: cargo check skips rustc abort summaries, prefers primary span ove
     resFlood.findings.length > 0 && resFlood.findings.length <= 30,
     `expected cargo findings to be capped at <=30, got ${resFlood.findings.length}`
   );
+});
+
+// =============================================================================
+// Phase 1B: npm 11 extensionless oxlint.cmd shim resolution
+// =============================================================================
+test('Phase 1B: resolveNpmCmdShimNodeEntry resolves npm 11 extensionless oxlint.cmd shim without shell', async () => {
+  const tmpDir = makeTempDir('wave06-npm11-oxlint-shim-');
+  const binDir = path.join(tmpDir, 'npm-global');
+  const oxBinDir = path.join(binDir, 'node_modules', 'oxlint', 'bin');
+  fs.mkdirSync(oxBinDir, { recursive: true });
+
+  const extensionlessEntry = path.join(oxBinDir, 'oxlint');
+  fs.writeFileSync(extensionlessEntry, '#!/usr/bin/env node\nimport "../dist/cli.js";\n', 'utf8');
+
+  const oxlintCmd = path.join(binDir, 'oxlint.cmd');
+  fs.writeFileSync(
+    oxlintCmd,
+    [
+      '@ECHO off',
+      'GOTO start',
+      ':find_dp0',
+      'SET dp0=%~dp0',
+      'EXIT /b',
+      ':start',
+      'SETLOCAL',
+      'CALL :find_dp0',
+      'IF EXIST "%dp0%\\node.exe" (',
+      '  SET "_prog=%dp0%\\node.exe"',
+      ') ELSE (',
+      '  SET "_prog=node"',
+      '  SET PATHEXT=%PATHEXT:;.JS;=;%',
+      ')',
+      'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\oxlint\\bin\\oxlint" %*',
+      '',
+    ].join('\r\n'),
+    'utf8'
+  );
+
+  const resolved = resolveNpmCmdShimNodeEntry(oxlintCmd);
+  assert.ok(resolved, 'npm 11 extensionless oxlint.cmd shim must resolve directly to node + bin/oxlint');
+  assert.equal(resolved.bin, process.execPath);
+  assert.deepEqual(resolved.prefixArgs, [path.resolve(extensionlessEntry)]);
+
+  // Also verify UNC escape in crafted .cmd shim is rejected
+  const maliciousCmd = path.join(binDir, 'evil.cmd');
+  fs.writeFileSync(maliciousCmd, '@ECHO off\r\n"%_prog%"  "%dp0%\\\\evil-host\\share\\pwn" %*\r\n', 'utf8');
+  assert.equal(resolveNpmCmdShimNodeEntry(maliciousCmd), null);
+
+  // Verify runNativeCheckers invokes resolved node entry on win32 with shell: false
+  if (process.platform === 'win32') {
+    const prevPath = process.env.PATH;
+    process.env.PATH = `${binDir}${path.delimiter}${prevPath || ''}`;
+    const calls = [];
+    try {
+      const res = await runNativeCheckers({
+        rootDir: tmpDir,
+        stack: { languages: ['javascript'] },
+        manifests: {},
+        files: [],
+        execFileImpl: (bin, args, opts, cb) => {
+          const callback = typeof opts === 'function' ? opts : cb;
+          calls.push({ bin: String(bin), args: Array.isArray(args) ? [...args] : [], shell: opts?.shell });
+          if (String(bin) === 'oxlint') return callback(makeEnoent(), '', '');
+          if (String(bin) === process.execPath && path.resolve(args[0]).toLowerCase() === path.resolve(extensionlessEntry).toLowerCase()) {
+            return callback(null, JSON.stringify({ diagnostics: [] }), '');
+          }
+          return callback(makeEnoent(), '', '');
+        },
+      });
+      assert.ok(res.tools.some((t) => t.tool === 'oxlint' && t.exitCode === 0));
+      assert.equal(calls.every((c) => c.shell === false), true, 'native-runners must never enable shell: true');
+      assert.ok(
+        calls.some((c) => c.bin === process.execPath && path.resolve(c.args[0]).toLowerCase() === path.resolve(extensionlessEntry).toLowerCase()),
+        `expected node invocation of extensionless oxlint entry, got calls=${JSON.stringify(calls)}`
+      );
+    } finally {
+      process.env.PATH = prevPath;
+    }
+  }
+});
+
+// =============================================================================
+// Phase 1B: oxlint 1.100.0 JSON diagnostics, no-files text, and crash reporting
+// =============================================================================
+test('Phase 1B: oxlint 1.100.0 JSON diagnostics parse cleanly, handle no-files banner, and surface startup crashes', async () => {
+  const tmpDir = makeTempDir('wave06-oxlint-1100-');
+
+  // 1) oxlint 1.100.0 JSON payload with eslint(use-isnan), warnings, and labels[0].span.line
+  const payload = JSON.stringify({
+    diagnostics: [
+      {
+        message: 'Unused variable x',
+        code: 'eslint(no-unused-vars)',
+        severity: 'warning',
+        filename: path.join(tmpDir, 'src', 'warn.mjs'),
+        labels: [{ span: { offset: 6, length: 1, line: 2, column: 7 } }],
+      },
+      {
+        message: 'Checking equality with NaN will always return false',
+        code: 'eslint(use-isnan)',
+        severity: 'error',
+        filename: path.join(tmpDir, 'src', 'bad.mjs'),
+        labels: [{ span: { offset: 23, length: 3, line: 7, column: 24 } }],
+      },
+      {
+        message: '`debugger` statement is not allowed',
+        code: 'eslint(no-debugger)',
+        severity: 'deny',
+        filename: 'src/bad.mjs',
+        labels: [{ span: { offset: 40, length: 8, line: 11, column: 3 } }],
+      },
+    ],
+    number_of_files: 2,
+    number_of_rules: 124,
+  });
+
+  const parsedRes = await runNativeCheckers({
+    rootDir: tmpDir,
+    stack: { languages: ['javascript'] },
+    manifests: {},
+    files: [],
+    execFileImpl: (bin, args, opts, cb) => {
+      const callback = typeof opts === 'function' ? opts : cb;
+      if (String(bin).toLowerCase().includes('oxlint')) {
+        const err = new Error('oxlint errors');
+        err.code = 1;
+        err.stdout = payload;
+        err.stderr = '';
+        return callback(err, payload, '');
+      }
+      return callback(makeEnoent(), '', '');
+    },
+  });
+
+  const oxFindings = parsedRes.findings.filter((f) => f.ruleId.startsWith('OXLINT_'));
+  assert.deepEqual(
+    oxFindings.map((f) => ({ ruleId: f.ruleId, file: f.file, line: f.line, severity: f.severity })),
+    [
+      { ruleId: 'OXLINT_eslint_use_isnan', file: 'src/bad.mjs', line: 7, severity: 'HIGH' },
+      { ruleId: 'OXLINT_eslint_no_debugger', file: 'src/bad.mjs', line: 11, severity: 'HIGH' },
+    ]
+  );
+
+  // 2) oxlint 1.100.0 empty-dir banner ("No files found to lint...") must NOT emit NATIVE_RUNNER_INCOMPLETE
+  const noFilesOut = 'No files found to lint. Please check your paths and ignore patterns.\n{ "diagnostics": [], "number_of_files": 0 }\n';
+  const emptyRes = await runNativeCheckers({
+    rootDir: tmpDir,
+    stack: { languages: ['javascript'] },
+    manifests: {},
+    files: [],
+    execFileImpl: (bin, args, opts, cb) => {
+      const callback = typeof opts === 'function' ? opts : cb;
+      if (String(bin).toLowerCase().includes('oxlint')) {
+        const err = new Error('no files');
+        err.code = 1;
+        err.stdout = noFilesOut;
+        err.stderr = '';
+        return callback(err, noFilesOut, '');
+      }
+      return callback(makeEnoent(), '', '');
+    },
+  });
+  assert.deepEqual(emptyRes.findings, []);
+  assert.deepEqual(emptyRes.tools, []);
+
+  // 3) Startup crash (exit 1, empty stdout, non-empty stderr) must emit NATIVE_RUNNER_INCOMPLETE
+  const crashRes = await runNativeCheckers({
+    rootDir: tmpDir,
+    stack: { languages: ['javascript'] },
+    manifests: {},
+    files: [],
+    execFileImpl: (bin, args, opts, cb) => {
+      const callback = typeof opts === 'function' ? opts : cb;
+      if (String(bin).toLowerCase().includes('oxlint')) {
+        const err = new Error('addon disabled');
+        err.code = 1;
+        err.stdout = '';
+        err.stderr = 'Error: Cannot load native addon because loading addons is disabled.';
+        return callback(err, '', err.stderr);
+      }
+      return callback(makeEnoent(), '', '');
+    },
+  });
+  assert.equal(crashRes.findings.length, 1);
+  assert.equal(crashRes.findings[0].ruleId, 'NATIVE_RUNNER_INCOMPLETE');
+});
+
+// =============================================================================
+// Phase 1B: run-sandboxed-audit.mjs readRoots least-privilege for --native/--deep
+// =============================================================================
+test('Phase 1B: resolveSandboxedAuditPlan adds canonical native tool readRoots ONLY on --native/--deep and rejects $HOME/root/wildcards', () => {
+  const tmpBase = makeTempDir('wave06-sandbox-native-roots-');
+  const fakeHome = path.join(tmpBase, 'fake-home');
+  const safeBinDir = path.join(fakeHome, 'AppData', 'Roaming', 'npm');
+  const safeRuffDir = path.join(tmpBase, 'tools', 'ruff-bin');
+  fs.mkdirSync(safeBinDir, { recursive: true });
+  fs.mkdirSync(safeRuffDir, { recursive: true });
+
+  const isWin = process.platform === 'win32';
+  const oxName = isWin ? 'oxlint.cmd' : 'oxlint';
+  const biomeName = isWin ? 'biome.cmd' : 'biome';
+  const ruffName = isWin ? 'ruff.exe' : 'ruff';
+
+  // Put oxlint in fakeHome (MUST be rejected as $HOME!) and in safeBinDir (MUST be accepted),
+  // put biome in safeBinDir (deduplicated with oxlint), and ruff in safeRuffDir.
+  fs.writeFileSync(path.join(fakeHome, oxName), 'fake\n', 'utf8');
+  fs.writeFileSync(path.join(safeBinDir, oxName), 'fake\n', 'utf8');
+  fs.writeFileSync(path.join(safeBinDir, biomeName), 'fake\n', 'utf8');
+  fs.writeFileSync(path.join(safeRuffDir, ruffName), 'fake\n', 'utf8');
+
+  // Construct PATH containing dangerous entries (wildcard, UNC, drive root, ancestor of $HOME, $HOME) + safe dirs
+  const driveRoot = path.parse(tmpBase).root;
+  const fakeEnv = {
+    PATH: [
+      `${safeBinDir}*`,
+      '\\\\evil-host\\share\\bin',
+      driveRoot,
+      path.dirname(fakeHome),
+      fakeHome,
+      `"${safeBinDir}"`,
+      safeRuffDir,
+    ].join(path.delimiter),
+  };
+
+  // 1) Without --native or --deep: readRoots MUST remain 100% unchanged and allowAddons MUST be false
+  const plainPlan = resolveSandboxedAuditPlan(['stress', '--fuzz', '--json'], {
+    cwd: tmpBase,
+    env: fakeEnv,
+    homeDir: fakeHome,
+  });
+  assert.equal(plainPlan.ok, true);
+  assert.deepEqual(plainPlan.launchOpts.readRoots, []);
+  assert.equal(plainPlan.launchOpts.allowAddons, false);
+
+  const ghPlan = resolveSandboxedAuditPlan(['github', '--native', '--json'], {
+    cwd: tmpBase,
+    env: fakeEnv,
+    homeDir: fakeHome,
+  });
+  assert.equal(ghPlan.ok, true);
+  assert.deepEqual(ghPlan.launchOpts.readRoots, []);
+
+  // 2) With --native: adds canonical safe parent dirs (deduplicated), NEVER $HOME, NEVER ancestor of $HOME, NEVER drive root, NEVER wildcards
+  const canonSafeBin = fs.realpathSync(safeBinDir);
+  const canonSafeRuff = fs.realpathSync(safeRuffDir);
+  const canonHome = fs.realpathSync(fakeHome);
+
+  const nativePlan = resolveSandboxedAuditPlan(['stress', '--native', '--json'], {
+    cwd: tmpBase,
+    env: fakeEnv,
+    homeDir: fakeHome,
+  });
+  assert.equal(nativePlan.ok, true);
+  assert.equal(nativePlan.launchOpts.allowAddons, true);
+  // Note: fakeHome had oxName FIRST on PATH, so safeBinDir is still picked via biomeName;
+  // check exact rejection of fakeHome / ancestor / drive root / wildcards:
+  assert.equal(
+    nativePlan.launchOpts.readRoots.some((r) => r.toLowerCase() === canonHome.toLowerCase()),
+    false,
+    'must never add $HOME to readRoots'
+  );
+  assert.equal(
+    nativePlan.launchOpts.readRoots.some((r) => r.toLowerCase() === driveRoot.toLowerCase()),
+    false,
+    'must never add filesystem/drive root to readRoots'
+  );
+  assert.equal(
+    nativePlan.launchOpts.readRoots.some((r) => r.includes('*')),
+    false,
+    'must never add wildcard to readRoots'
+  );
+  assert.ok(
+    nativePlan.launchOpts.readRoots.some((r) => r.toLowerCase() === canonSafeBin.toLowerCase()),
+    `expected canonical safeBinDir in readRoots, got: ${JSON.stringify(nativePlan.launchOpts.readRoots)}`
+  );
+  assert.ok(
+    nativePlan.launchOpts.readRoots.some((r) => r.toLowerCase() === canonSafeRuff.toLowerCase()),
+    `expected canonical safeRuffDir in readRoots, got: ${JSON.stringify(nativePlan.launchOpts.readRoots)}`
+  );
+  assert.equal(nativePlan.launchOpts.readRoots.length, 2, 'duplicate tool dirs must be deduplicated');
+
+  // 3) With --deep: also enables native tool readRoots & allowAddons
+  const deepPlan = resolveSandboxedAuditPlan(['stress', '--deep', '--json'], {
+    cwd: tmpBase,
+    env: fakeEnv,
+    homeDir: fakeHome,
+  });
+  assert.equal(deepPlan.ok, true);
+  assert.equal(deepPlan.launchOpts.allowAddons, true);
+  assert.deepEqual(deepPlan.launchOpts.readRoots, nativePlan.launchOpts.readRoots);
+
+  // 4) Direct helper sanity: if oxlint ONLY exists in $HOME, resolveNativeToolReadRoots returns []
+  const homeOnlyRoots = resolveNativeToolReadRoots({
+    env: { PATH: fakeHome },
+    homeDir: fakeHome,
+  });
+  assert.deepEqual(homeOnlyRoots, []);
+});
+
+// =============================================================================
+// Phase 1B: Live runFastLinterPrecheck with root .oxlintrc.json
+// =============================================================================
+test('Phase 1B: live detectWorkspaceFastLinter + runFastLinterPrecheck with .oxlintrc.json (<1200ms)', async (t) => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const detected = detectWorkspaceFastLinter(repoRoot);
+  if (!detected || detected.tool !== 'oxlint') {
+    t.skip('oxlint binary not installed on PATH');
+    return;
+  }
+
+  // Clean repo file must pass fast (<1200ms)
+  const cleanRes = await runFastLinterPrecheck({
+    rootDir: repoRoot,
+    filePath: 'core/cache-dir.mjs',
+    timeoutMs: 1200,
+  });
+  assert.equal(cleanRes.ran, true);
+  assert.equal(cleanRes.valid, true);
+  assert.equal(cleanRes.tool, 'oxlint');
+  assert.ok(cleanRes.durationMs < 1200, `expected clean precheck <1200ms, took ${cleanRes.durationMs}ms`);
+
+  // Temp file with correctness error must fail fast (<1200ms)
+  const tmpDir = makeTempDir('wave06-live-oxlint-precheck-');
+  const badFile = path.join(tmpDir, 'bad.mjs');
+  fs.writeFileSync(badFile, 'export function f(x) { if (x === NaN) { debugger; } return x; }\n', 'utf8');
+  const badRes = await runFastLinterPrecheck({
+    rootDir: repoRoot,
+    filePath: badFile,
+    timeoutMs: 1200,
+  });
+  assert.equal(badRes.ran, true);
+  assert.equal(badRes.valid, false);
+  assert.equal(badRes.tool, 'oxlint');
+  assert.ok(badRes.durationMs < 1200, `expected error precheck <1200ms, took ${badRes.durationMs}ms`);
+  assert.ok(badRes.error && /use-isnan|no-debugger/i.test(badRes.error), `expected oxlint diagnostic error, got: ${badRes.error}`);
 });

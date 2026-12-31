@@ -575,6 +575,17 @@
       'в длинной паузе': 'on long idle',
       'Живой LSP-мост': 'Live LSP Bridge',
       'типы <50 мс': 'types <50 ms',
+      'выкл.': 'off',
+      'TS-LSP · активен': 'TS-LSP · active',
+      'TS-LSP · готов': 'TS-LSP · ready',
+      'нет сервера': 'no server',
+      'AST · нет конфига': 'AST · no config',
+      'только node': 'node only',
+      'KV-кэш Ollama (': 'Ollama KV-cache (',
+      'Авто (q8_0 / q4_0 ≥32K)': 'Auto (q8_0 / q4_0 ≥32K)',
+      'q8_0 (точность, ≤32K)': 'q8_0 (precision, ≤32K)',
+      'q4_0 (4× экономия VRAM, до 64K)': 'q4_0 (4× VRAM savings, up to 64K)',
+      'эксперты в RAM (LLAMA_ARG_FIT)': 'RAM expert offload (LLAMA_ARG_FIT)',
       'Wiretap рантайма': 'Runtime Wiretap',
       'сбои ag watch': 'ag watch faults',
       'Разведка и токены:': 'Intel & Tokens:',
@@ -1032,6 +1043,7 @@
       'KV-кэш Ollama (': 'Ollama KV-cache (',
       'Квантование KV-кэша Ollama (gpuKvCacheType)': 'Ollama KV-cache quantization (gpuKvCacheType)',
       'Квантование KV-кэша Ollama: Авто использует q8_0 до 32K и переключается на q4_0 от 32K (до 64K при >=12 ГБ VRAM)': 'Ollama KV-cache quantization: Auto uses q8_0 below 32K and switches to q4_0 at >=32K (up to 64K on >=12 GB VRAM)',
+      'Квантование KV-кэша Ollama: Авто использует q8_0 до 32K и переключается на q4_0 от 32K (до 64K при ≥12 ГБ VRAM)': 'Ollama KV-cache quantization: Auto uses q8_0 below 32K and switches to q4_0 at >=32K (up to 64K on >=12 GB VRAM)',
       'Авто (q8_0 / q4_0 ≥32K)': 'Auto (q8_0 / q4_0 ≥32K)',
       'q8_0 (точность, ≤32K)': 'q8_0 (precision, ≤32K)',
       'q4_0 (4× экономия VRAM, до 64K)': 'q4_0 (4× VRAM savings, up to 64K)',
@@ -1767,7 +1779,9 @@
       'u3TopReserveInline',
       'metricSavedRamOps',
       'metricSavedCpuOps',
-      'metricSavedGpuOps'
+      'metricSavedGpuOps',
+      'lspBridgeSub',
+      'selfVerifySub'
     ]);
 
     function translateDynamicNodeTextSafe(container, lang) {
@@ -1982,6 +1996,9 @@
         flushAllRendersForLanguageChange();
       }
       applyUiLanguageDom(valid, true, { skipChangelogInvalidate: true });
+      if (typeof renderDevToolsIndicators === 'function') {
+        renderDevToolsIndicators(undefined, typeof currentState !== 'undefined' ? currentState : null);
+      }
       if (typeof applyPanelUiScaleDom === 'function') {
         applyPanelUiScaleDom((typeof currentState !== 'undefined' && currentState && currentState.panelUiScale) || 'auto', false);
       }

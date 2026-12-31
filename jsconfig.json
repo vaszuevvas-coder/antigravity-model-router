@@ -1,0 +1,20 @@
+{
+  "compilerOptions": {
+    "target": "ES2024",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "allowJs": true,
+    "checkJs": false,
+    "noEmit": true
+  },
+  "exclude": [
+    "node_modules",
+    "dist",
+    ".cache",
+    "scratch",
+    "NVIDIA Corporation",
+    "backups",
+    "checkpoints",
+    ".shadow"
+  ]
+}

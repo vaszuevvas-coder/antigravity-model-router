@@ -1619,10 +1619,13 @@ function hasDeclaredPackageDep(absRoot, depNames = []) {
   return false;
 }
 
-function isCommandOnPath(cmdName = '') {
-  if (!cmdName || typeof cmdName !== 'string') return false;
-  const pathEntries = String(process.env.PATH || '').split(delimiter).filter(Boolean);
-  if (pathEntries.length === 0) return false;
+function findCommandOnPath(cmdName = '') {
+  if (!cmdName || typeof cmdName !== 'string') return '';
+  const pathEntries = String(process.env.PATH || process.env.Path || '')
+    .split(delimiter)
+    .map((dir) => dir.trim().replace(/^"+|"+$/g, '').trim())
+    .filter(Boolean);
+  if (pathEntries.length === 0) return '';
   const hasExt = Boolean(extname(cmdName));
   const exts = process.platform === 'win32' && !hasExt
     ? String(process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)
@@ -1631,11 +1634,45 @@ function isCommandOnPath(cmdName = '') {
     for (const ext of exts) {
       const candidate = join(dir, hasExt ? cmdName : `${cmdName}${ext}`);
       try {
-        if (existsSync(candidate)) return true;
+        if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
       } catch {}
     }
   }
-  return false;
+  return '';
+}
+
+function isCommandOnPath(cmdName = '') {
+  return Boolean(findCommandOnPath(cmdName));
+}
+
+function resolveNpmCmdShimNodeEntry(cmdPath = '') {
+  try {
+    if (!cmdPath || !existsSync(cmdPath)) return null;
+    const st = statSync(cmdPath);
+    if (!st.isFile() || st.size > 16384) return null;
+    const txt = readFileSync(cmdPath, 'utf8');
+    let relEntry = null;
+    let nodeFlags = [];
+    for (const line of txt.split(/\r?\n/)) {
+      const m =
+        line.match(/"(?:%_prog%|node(?:\.exe)?)"([ \t]+[^"\r\n]*?)"(?:%dp0%|%~dp0)[\\/]*([^"\r\n]+)"/i) ||
+        line.match(/\bnode(?:\.exe)?([ \t]+[^"\r\n]*?)"(?:%dp0%|%~dp0)[\\/]*([^"\r\n]+)"/i);
+      if (!m || !m[2] || !/[ \t]$/.test(m[1])) continue;
+      if (/^(?:[\\/]{2}|[A-Za-z]:)/.test(m[2])) continue;
+      const flags = m[1].trim();
+      const flagTokens = flags ? flags.split(/\s+/) : [];
+      if (flagTokens.length > 0 && !flagTokens.every((tok) => tok.startsWith('--') && tok.length > 2)) continue;
+      relEntry = m[2];
+      nodeFlags = flagTokens;
+      break;
+    }
+    if (!relEntry) return null;
+    const entry = resolve(dirname(cmdPath), relEntry.replace(/[\\/]+/g, process.platform === 'win32' ? '\\' : '/'));
+    if (existsSync(entry) && statSync(entry).isFile()) {
+      return { bin: process.execPath, prefixArgs: [...nodeFlags, entry] };
+    }
+  } catch {}
+  return null;
 }
 
 /**
@@ -1723,17 +1760,31 @@ export async function runFastLinterPrecheck({
     : ['check', '--diagnostic-level=error', targetAbs];
   const t0 = Date.now();
   try {
+    let resolvedWinNodeShim = null;
+    if (isWinCmd) {
+      const cmdPath = isAbsolute(spec.bin)
+        ? spec.bin
+        : (existsSync(join(rootDir, spec.bin)) ? join(rootDir, spec.bin) : findCommandOnPath(spec.bin));
+      if (cmdPath) {
+        resolvedWinNodeShim = resolveNpmCmdShimNodeEntry(cmdPath);
+      }
+    }
     const quoteCmdArg = (s) => `"${String(s).replace(/"/g, '""')}"`;
-    const runBin = isWinCmd ? (process.env.ComSpec || 'cmd.exe') : spec.bin;
-    const runArgs = isWinCmd
-      ? ['/d', '/s', '/c', `"${[quoteCmdArg(spec.bin), ...args.map(quoteCmdArg)].join(' ')}"`]
-      : args;
+    const useCmdWrapper = isWinCmd && !resolvedWinNodeShim;
+    const runBin = resolvedWinNodeShim
+      ? resolvedWinNodeShim.bin
+      : (useCmdWrapper ? (process.env.ComSpec || 'cmd.exe') : spec.bin);
+    const runArgs = resolvedWinNodeShim
+      ? [...resolvedWinNodeShim.prefixArgs, ...args]
+      : (useCmdWrapper
+        ? ['/d', '/s', '/c', `"${[quoteCmdArg(spec.bin), ...args.map(quoteCmdArg)].join(' ')}"`]
+        : args);
     await execFileAsync(runBin, runArgs, {
       cwd: rootDir,
       timeout: budget,
       signal,
       windowsHide: true,
-      windowsVerbatimArguments: isWinCmd,
+      windowsVerbatimArguments: useCmdWrapper,
     });
     return { ran: true, valid: true, tool: spec.tool, durationMs: Date.now() - t0, error: null };
   } catch (err) {

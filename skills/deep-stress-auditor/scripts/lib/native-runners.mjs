@@ -10,27 +10,31 @@ import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'no
 
 const SAFE_CMD_ARG_RE = /[\r\n\0&|<>^%!"]/;
 
-function resolveNpmCmdShimNodeEntry(cmdPath) {
+export function resolveNpmCmdShimNodeEntry(cmdPath) {
   try {
     if (!cmdPath || !existsSync(cmdPath)) return null;
     const st = statSync(cmdPath);
     if (!st.isFile() || st.size > 16384) return null;
     const txt = readFileSync(cmdPath, 'utf8');
     let relEntry = null;
+    let nodeFlags = [];
     for (const line of txt.split(/\r?\n/)) {
       const m =
         line.match(/"(?:%_prog%|node(?:\.exe)?)"([ \t]+[^"\r\n]*?)"(?:%dp0%|%~dp0)[\\/]*([^"\r\n]+)"/i) ||
         line.match(/\bnode(?:\.exe)?([ \t]+[^"\r\n]*?)"(?:%dp0%|%~dp0)[\\/]*([^"\r\n]+)"/i);
       if (!m || !m[2] || !/[ \t]$/.test(m[1])) continue;
+      if (/^(?:[\\/]{2}|[A-Za-z]:)/.test(m[2])) continue;
       const flags = m[1].trim();
-      if (flags && !flags.split(/\s+/).every((tok) => tok.startsWith('--') && tok.length > 2)) continue;
+      const flagTokens = flags ? flags.split(/\s+/) : [];
+      if (flagTokens.length > 0 && !flagTokens.every((tok) => tok.startsWith('--') && tok.length > 2)) continue;
       relEntry = m[2];
+      nodeFlags = flagTokens;
       break;
     }
     if (!relEntry) return null;
     const entry = resolve(dirname(cmdPath), relEntry.replace(/[\\/]+/g, sep));
     if (existsSync(entry) && statSync(entry).isFile()) {
-      return { bin: process.execPath, prefixArgs: [entry] };
+      return { bin: process.execPath, prefixArgs: [...nodeFlags, entry] };
     }
   } catch {}
   return null;
@@ -123,10 +127,11 @@ async function runToolSafe(cmd, args, cwd, timeoutMs = 6000, opts = {}) {
   try {
     return await runDirectOrShim(cmd);
   } catch (err) {
+    let finalErr = err;
     if (
       process.platform === 'win32' &&
       allowNpmCmdShim &&
-      err?.code === 'ENOENT' &&
+      finalErr?.code === 'ENOENT' &&
       !/[\\/]/.test(String(cmd || '')) &&
       !/\.[a-z0-9]+$/i.test(String(cmd || ''))
     ) {
@@ -135,30 +140,30 @@ async function runToolSafe(cmd, args, cwd, timeoutMs = 6000, opts = {}) {
         try {
           return await runDirectOrShim(pathCmd);
         } catch (retryErr) {
-          err = retryErr;
+          finalErr = retryErr;
         }
       }
     }
-    const timedOut = Boolean(err?.killed || err?.signal === 'SIGTERM' || err?.code === 'ETIMEDOUT');
-    const truncated = err?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
-    if (!timedOut && !truncated && (err?.code === 'ENOENT' || err?.code === 'EINVAL' || err?.code === 'EACCES')) {
+    const timedOut = Boolean(finalErr?.killed || finalErr?.signal === 'SIGTERM' || finalErr?.code === 'ETIMEDOUT');
+    const truncated = finalErr?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+    if (!timedOut && !truncated && (finalErr?.code === 'ENOENT' || finalErr?.code === 'EINVAL' || finalErr?.code === 'EACCES')) {
       return { available: false, code: -1, stdout: '', stderr: '', timedOut: false, truncated: false };
     }
-    const exitCode = typeof err?.code === 'number' ? err.code : 1;
+    const exitCode = typeof finalErr?.code === 'number' ? finalErr.code : 1;
     if (
       !timedOut &&
       !truncated &&
       process.platform === 'win32' &&
       (exitCode === 9009 || exitCode === 49) &&
-      !String(err?.stdout || '').trim()
+      !String(finalErr?.stdout || '').trim()
     ) {
       return { available: false, code: -1, stdout: '', stderr: '', timedOut: false, truncated: false };
     }
     return {
       available: true,
       code: exitCode,
-      stdout: String(err?.stdout || ''),
-      stderr: String(err?.stderr || err?.message || ''),
+      stdout: String(finalErr?.stdout || ''),
+      stderr: String(finalErr?.stderr || finalErr?.message || ''),
       timedOut,
       truncated,
     };
@@ -464,21 +469,41 @@ export async function runNativeCheckers(opts = {}) {
     tasks.push((async () => {
       const localOxlint = join(absRoot, 'node_modules', '.bin', process.platform === 'win32' ? 'oxlint.cmd' : 'oxlint');
       const bin = existsSync(localOxlint) ? localOxlint : 'oxlint';
-      const r = await runToolSafe(bin, ['--format', 'json', '.'], absRoot, 5000, { allowNpmCmdShim: true, execFileImpl });
+      const r = await runToolSafe(bin, ['--quiet', '--format', 'json', '.'], absRoot, 5000, { allowNpmCmdShim: true, execFileImpl });
       if (!r.available) return;
+      const rawOxlintOut = String(r.stdout || '').trim();
+      if (/^No files found to lint\b/i.test(rawOxlintOut)) return;
       recordToolMeta('oxlint', r);
+      if (r.code !== 0 && !rawOxlintOut && !r.timedOut && !r.truncated && String(r.stderr || '').trim()) {
+        findings.push({
+          tier: 'NATIVE',
+          ruleId: 'NATIVE_RUNNER_INCOMPLETE',
+          severity: 'MEDIUM',
+          cwe: 'CWE-1006',
+          confidence: 0.85,
+          file: '.',
+          line: 1,
+          message: `oxlint exited ${r.code} with no JSON output: ${String(r.stderr).trim().slice(0, 100)}`,
+          evidence: 'oxlint',
+        });
+        return;
+      }
       try {
-        const parsed = JSON.parse(r.stdout || '{}');
-        const errDiags = (parsed.diagnostics || []).filter((d) => d?.severity === 'error' || d?.severity === 'deny');
+        const parsed = JSON.parse(rawOxlintOut || '{}');
+        const rawDiags = Array.isArray(parsed?.diagnostics) ? parsed.diagnostics : [];
+        const errDiags = rawDiags.filter((d) => d && typeof d === 'object' && (d.severity === 'error' || d.severity === 'deny'));
         for (const d of errDiags.slice(0, 30)) {
+          const normCode = String(d.code || 'ERROR')
+            .replace(/[^A-Za-z0-9_]+/g, '_')
+            .replace(/^_+|_+$/g, '');
           findings.push({
             tier: 'NATIVE',
-            ruleId: `OXLINT_${String(d.code || 'ERROR').replace(/[^A-Za-z0-9_]/g, '_')}`,
+            ruleId: `OXLINT_${normCode || 'ERROR'}`,
             severity: 'HIGH',
             cwe: 'CWE-1006',
             confidence: 0.95,
             file: normRel(absRoot, d.filename || ''),
-            line: Number(d.labels?.[0]?.span?.line || 1),
+            line: Number(d.labels?.[0]?.span?.line || d.line || 1),
             message: String(d.message || 'oxlint error').slice(0, 140),
             evidence: 'oxlint',
           });

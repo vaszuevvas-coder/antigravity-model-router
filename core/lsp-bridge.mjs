@@ -19,6 +19,26 @@ const MAX_OPEN_DOCS = 128;
 const MAX_HEADER_BUFFER_BYTES = 256 * 1024;
 const HEADER_DELIM_CRLF = Buffer.from('\r\n\r\n', 'ascii');
 const HEADER_DELIM_LF = Buffer.from('\n\n', 'ascii');
+const ACTIVE_LSP_PROCS = new Set();
+let _lspExitHookRegistered = false;
+
+function registerLspProcessForExitCleanup(proc) {
+  if (!proc) return;
+  ACTIVE_LSP_PROCS.add(proc);
+  if (!_lspExitHookRegistered) {
+    _lspExitHookRegistered = true;
+    process.once('exit', () => {
+      for (const p of ACTIVE_LSP_PROCS) {
+        try {
+          if (p && !p.killed && p.exitCode === null && p.signalCode === null) {
+            p.kill();
+          }
+        } catch {}
+      }
+      ACTIVE_LSP_PROCS.clear();
+    });
+  }
+}
 
 function asObj(val) {
   return val && typeof val === 'object' && !Array.isArray(val) ? val : {};
@@ -36,6 +56,23 @@ function clampNum(val, min, max, fallback) {
   const n = Number(val);
   if (!Number.isFinite(n)) return fallback;
   return Math.max(min, Math.min(max, Math.floor(n)));
+}
+
+function parseOptionalColdStartBudget(val) {
+  if (val === null || val === undefined || typeof val === 'boolean') return 0;
+  if (typeof val === 'string' && val.trim() === '') return 0;
+  const n = Number(val);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return clampNum(n, 15, 30_000, 0);
+}
+
+function isExistingFile(filePath = '') {
+  if (!filePath) return false;
+  try {
+    return existsSync(filePath) && statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
 }
 
 function sha1Short(text = '') {
@@ -271,24 +308,140 @@ function resolveNodeModuleBinScript(startDir, pkgName, binName = '') {
 }
 
 function resolveCmdWrapperToNodeScript(cmdPath) {
-  const clean = asStr(cmdPath);
+  const clean = asStr(cmdPath).trim().replace(/^"+|"+$/g, '');
   if (!clean || !/\.(?:cmd|bat)$/i.test(clean)) return '';
   try {
     const raw = readFileSync(clean, 'utf8');
-    // Match npm's standard .cmd wrapper target relative to %~dp0 or %dp0%
-    const relMatch = /"(?:%~dp0|%dp0%)[\\/]*([^"\r\n]+\.(?:mjs|cjs|js))"/i.exec(raw);
-    if (relMatch && relMatch[1]) {
-      const relPart = relMatch[1].replace(/^[\\/]+/, '').replace(/\\/g, '/');
-      const candidate = resolve(dirname(clean), relPart);
-      if (existsSync(candidate)) return candidate;
+    const baseDir = dirname(clean);
+    // Match npm/pnpm .cmd wrapper targets relative to %~dp0 or %dp0% (quoted, semi-quoted, or unquoted)
+    const relPatterns = [
+      /"(?:%~dp0|%dp0%)[\\/]*([^"\r\n]+\.(?:mjs|cjs|js))"/gi,
+      /(?:^|[\s&|])"?(?:%~dp0|%dp0%)"?[\\/]*([^\s"&|\r\n]+\.(?:mjs|cjs|js))(?=$|[\s&|])/gim,
+    ];
+    for (const re of relPatterns) {
+      for (const match of raw.matchAll(re)) {
+        if (!match[1]) continue;
+        const relPart = match[1].replace(/^[\\/]+/, '').replace(/\\/g, '/');
+        const candidate = resolve(baseDir, relPart);
+        if (isExistingFile(candidate)) return candidate;
+      }
     }
-    const absMatch = /"((?:[A-Za-z]:\\|\\\\)[^"\r\n]+\.(?:mjs|cjs|js))"/i.exec(raw);
-    if (absMatch && absMatch[1]) {
-      const candidate = resolve(absMatch[1]);
-      if (existsSync(candidate)) return candidate;
+    for (const match of raw.matchAll(/"((?:[A-Za-z]:[\\/]|\\\\)[^"\r\n]+\.(?:mjs|cjs|js))"/gi)) {
+      if (!match[1]) continue;
+      const candidate = resolve(match[1]);
+      if (isExistingFile(candidate)) return candidate;
     }
   } catch {}
   return '';
+}
+
+function findTs7ExeInPackageDir(tsPkgDir) {
+  if (!tsPkgDir || !isExistingFile(join(tsPkgDir, 'package.json'))) return '';
+  if (!isExistingFile(join(tsPkgDir, 'lib', 'getExePath.js'))) return '';
+  if (isExistingFile(join(tsPkgDir, 'lib', 'tsserver.js'))) return '';
+  const platPkg = `typescript-${process.platform}-${process.arch}`;
+  const exeName = process.platform === 'win32' ? 'tsc.exe' : 'tsc';
+  const searchDirs = [tsPkgDir];
+  try {
+    const realDir = realpathSync(tsPkgDir);
+    if (realDir && realDir !== tsPkgDir) searchDirs.unshift(realDir);
+  } catch {}
+  for (const startDir of searchDirs) {
+    let cur = resolve(startDir);
+    for (let depth = 0; depth < 6; depth++) {
+      if (process.platform === 'win32' && dirname(cur) === cur) {
+        const relRoot = relative(join(cur, 'node_modules'), resolve(startDir));
+        if (relRoot.startsWith('..') || isAbsolute(relRoot)) break;
+      }
+      const candidate = join(cur, 'node_modules', '@typescript', platPkg, 'lib', exeName);
+      if (isExistingFile(candidate)) return candidate;
+      const parent = dirname(cur);
+      if (!parent || parent === cur) break;
+      cur = parent;
+    }
+  }
+  return '';
+}
+
+function resolveTsPkgDirFromTscBin(tscBin = '') {
+  const clean = asStr(tscBin).trim().replace(/^"+|"+$/g, '');
+  if (!clean) return '';
+  if (/\.(?:cmd|bat)$/i.test(clean)) {
+    try {
+      const raw = readFileSync(clean, 'utf8');
+      const m = /"(?:%~dp0|%dp0%)[\\/]*([^"\r\n]+?[\\/]typescript[\\/]bin[\\/]tsc(?:\.js|\.mjs)?)"/i.exec(raw);
+      if (m && m[1]) {
+        const binFull = resolve(dirname(clean), m[1].replace(/^[\\/]+/, '').replace(/\\/g, '/'));
+        const pkgDir = dirname(dirname(binFull));
+        if (isExistingFile(join(pkgDir, 'package.json'))) return pkgDir;
+      }
+    } catch {}
+    const siblingPkg = join(dirname(clean), 'node_modules', 'typescript');
+    if (isExistingFile(join(siblingPkg, 'package.json'))) return siblingPkg;
+    return '';
+  }
+  try {
+    const realBin = realpathSync(clean);
+    const pkgDir = dirname(dirname(realBin));
+    if (isExistingFile(join(pkgDir, 'package.json'))) return pkgDir;
+  } catch {}
+  return '';
+}
+
+function hasLegacyTsserverJs(absRoot, hintPath = '') {
+  let cur = resolve(asStr(absRoot || process.cwd()));
+  for (let depth = 0; depth < 6; depth++) {
+    if (isExistingFile(join(cur, 'node_modules', 'typescript', 'lib', 'tsserver.js'))) return true;
+    const parent = dirname(cur);
+    if (!parent || parent === cur) break;
+    cur = parent;
+  }
+  if (hintPath) {
+    let hintDir = dirname(resolve(asStr(hintPath)));
+    for (let depth = 0; depth < 4; depth++) {
+      if (isExistingFile(join(hintDir, 'node_modules', 'typescript', 'lib', 'tsserver.js'))) return true;
+      const parent = dirname(hintDir);
+      if (!parent || parent === hintDir) break;
+      hintDir = parent;
+    }
+  }
+  return false;
+}
+
+function resolveNativeTs7LspCommand(absRoot, { includePath = true } = {}) {
+  let cur = resolve(asStr(absRoot || process.cwd()));
+  for (let depth = 0; depth < 6; depth++) {
+    const exe = findTs7ExeInPackageDir(join(cur, 'node_modules', 'typescript'));
+    if (exe) {
+      return {
+        available: true,
+        serverName: 'typescript-native-lsp',
+        command: exe,
+        args: ['--lsp', '--stdio'],
+        shell: false,
+      };
+    }
+    const parent = dirname(cur);
+    if (!parent || parent === cur) break;
+    cur = parent;
+  }
+  if (includePath) {
+    const tscBin = findExecutableInPath(['tsc']);
+    if (tscBin) {
+      const pkgDir = resolveTsPkgDirFromTscBin(tscBin);
+      const exe = findTs7ExeInPackageDir(pkgDir);
+      if (exe) {
+        return {
+          available: true,
+          serverName: 'typescript-native-lsp',
+          command: exe,
+          args: ['--lsp', '--stdio'],
+          shell: false,
+        };
+      }
+    }
+  }
+  return null;
 }
 
 /**
@@ -337,7 +490,8 @@ export function resolveLspServerCommand(langGroup = '', wsRoot = '', opts = {}) 
 
   if (group === 'tsserver') {
     const jsEntry = resolveNodeModuleBinScript(absRoot, 'typescript-language-server', 'typescript-language-server');
-    if (jsEntry) {
+    const localTs7 = resolveNativeTs7LspCommand(absRoot, { includePath: false });
+    if (jsEntry && (hasLegacyTsserverJs(absRoot, jsEntry) || !localTs7)) {
       return {
         available: true,
         serverName: 'typescript-language-server',
@@ -346,9 +500,14 @@ export function resolveLspServerCommand(langGroup = '', wsRoot = '', opts = {}) 
         shell: false,
       };
     }
+    if (localTs7) return localTs7;
     const binPath = findExecutableInPath(['typescript-language-server']);
     if (binPath) {
       const nodeScript = resolveCmdWrapperToNodeScript(binPath);
+      if (!hasLegacyTsserverJs(absRoot, nodeScript || binPath)) {
+        const globalTs7 = resolveNativeTs7LspCommand(absRoot, { includePath: true });
+        if (globalTs7) return globalTs7;
+      }
       if (nodeScript) {
         return {
           available: true,
@@ -366,6 +525,8 @@ export function resolveLspServerCommand(langGroup = '', wsRoot = '', opts = {}) 
         shell: process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(binPath),
       };
     }
+    const pathTs7 = resolveNativeTs7LspCommand(absRoot, { includePath: true });
+    if (pathTs7) return pathTs7;
     return null;
   }
 
@@ -567,6 +728,7 @@ class LspSession {
     this.initPromise = null;
     this.shutdownPromise = null;
     this.initialized = false;
+    this.serverCapabilities = {};
     this.disposed = false;
     this.shuttingDown = false;
     this.lastActivityAt = Date.now();
@@ -628,6 +790,7 @@ class LspSession {
 
   _terminateProc(proc) {
     if (!proc) return;
+    ACTIVE_LSP_PROCS.delete(proc);
     const noop = () => {};
     try { proc.stdin?.removeAllListeners?.(); } catch {}
     try { proc.stdout?.removeAllListeners?.(); } catch {}
@@ -659,20 +822,32 @@ class LspSession {
     this.openDocs.set(key, doc);
   }
 
+  isWarm() {
+    return Boolean(this.initialized && this.proc && !this.proc.killed && !this.disposed);
+  }
+
+  supportsPullDiagnostics() {
+    return Boolean(this.serverCapabilities?.diagnosticProvider);
+  }
+
   async ensureStarted(timeoutMs = 1500, opts = {}) {
     if (this.disposed) return false;
     if (this.initialized && this.proc && !this.proc.killed) return true;
+    const safeOpts = asObj(opts);
+    const coldStartBudgetMs = parseOptionalColdStartBudget(safeOpts.coldStartTimeoutMs);
+    const effectiveWaitMs = coldStartBudgetMs > 0
+      ? Math.max(Number(timeoutMs) || 0, coldStartBudgetMs)
+      : timeoutMs;
     if (this.initPromise) {
-      return await this._raceTimeout(this.initPromise, timeoutMs, false);
+      return await this._raceTimeout(this.initPromise, effectiveWaitMs, false);
     }
 
-    const safeOpts = asObj(opts);
     const hasExplicitInitTimeout = safeOpts.initTimeoutMs !== undefined && safeOpts.initTimeoutMs !== null;
     const initBudgetMs = hasExplicitInitTimeout
       ? clampNum(safeOpts.initTimeoutMs, 200, 60_000, this.initTimeoutMs)
       : (this.hasCustomInitTimeout
           ? this.initTimeoutMs
-          : Math.max(this.initTimeoutMs, (Number(timeoutMs) || 0) + 1000));
+          : Math.max(this.initTimeoutMs, (Number(effectiveWaitMs) || 0) + 1000));
 
     let initFailedSync = false;
     let spawnedProc = null;
@@ -713,7 +888,11 @@ class LspSession {
         }
         spawnedProc = proc;
         this.proc = proc;
+        registerLspProcessForExitCleanup(proc);
         if (typeof proc.unref === 'function') proc.unref();
+        if (typeof proc.stdin?.unref === 'function') proc.stdin.unref();
+        if (typeof proc.stdout?.unref === 'function') proc.stdout.unref();
+        if (typeof proc.stderr?.unref === 'function') proc.stderr.unref();
 
         proc.stdout.on('data', (chunk) => {
           if (this.proc !== proc) return;
@@ -721,6 +900,7 @@ class LspSession {
         });
         proc.stderr?.on('data', () => {});
         proc.on('exit', () => {
+          ACTIVE_LSP_PROCS.delete(proc);
           this._exitedProcs.add(proc);
           if (this.shuttingDown) {
             if (this.proc === proc) {
@@ -750,6 +930,7 @@ class LspSession {
               textDocument: {
                 synchronization: { dynamicRegistration: false, didSave: true },
                 publishDiagnostics: { relatedInformation: false },
+                diagnostic: { dynamicRegistration: false },
                 hover: { contentFormat: ['plaintext', 'markdown'] },
                 definition: { linkSupport: true },
                 references: {},
@@ -777,6 +958,7 @@ class LspSession {
           }
           return false;
         }
+        this.serverCapabilities = asObj(initRes.capabilities);
         this.sendNotification('initialized', {});
         this.initialized = true;
         this._touchIdle();
@@ -801,7 +983,7 @@ class LspSession {
       this.initPromise = initTask;
     }
 
-    return await this._raceTimeout(initTask, timeoutMs, false);
+    return await this._raceTimeout(initTask, effectiveWaitMs, false);
   }
 
   _raceTimeout(promise, ms, fallbackVal) {
@@ -882,6 +1064,7 @@ class LspSession {
       return;
     }
     this.initialized = false;
+    this.serverCapabilities = {};
     const prevProc = this.proc;
     this.proc = null;
     this.initPromise = null;
@@ -918,7 +1101,7 @@ class LspSession {
     return this._writeFrame({ jsonrpc: '2.0', method, params });
   }
 
-  sendRequest(method, params = {}, timeoutMs = 450, opts = {}) {
+  sendRequest(method, params = undefined, timeoutMs = 450, opts = {}) {
     const allowDuringShutdown = Boolean(opts?.allowDuringShutdown);
     if (!allowDuringShutdown) this._touchIdle();
     const id = this.nextId++;
@@ -929,7 +1112,10 @@ class LspSession {
       }, Math.max(15, Number(timeoutMs) || 450));
 
       this.pending.set(id, { resolve: resolveReq, reject: rejectReq, timer });
-      if (!this._writeFrame({ jsonrpc: '2.0', id, method, params }, { allowDuringShutdown })) {
+      const payload = params === undefined
+        ? { jsonrpc: '2.0', id, method }
+        : { jsonrpc: '2.0', id, method, params };
+      if (!this._writeFrame(payload, { allowDuringShutdown })) {
         clearTimeout(timer);
         this.pending.delete(id);
         rejectReq(new Error('LSP stdin closed'));
@@ -1016,6 +1202,32 @@ class LspSession {
     });
   }
 
+  async pullDocumentDiagnostics(uri, uriKey, timeoutMs = 450) {
+    const res = await this.sendRequest(
+      'textDocument/diagnostic',
+      { textDocument: { uri } },
+      timeoutMs
+    );
+    const openDoc = this.openDocs.get(uriKey);
+    if (res?.kind === 'unchanged' && !Array.isArray(res?.items)) {
+      const cached = openDoc?.diagnostics || [];
+      if (openDoc) {
+        openDoc.diagnosticsReceived = true;
+        openDoc.stale = false;
+        openDoc.updatedAt = Date.now();
+      }
+      return { fresh: true, diagnostics: cached };
+    }
+    const items = Array.isArray(res?.items) ? res.items : [];
+    if (openDoc) {
+      openDoc.diagnostics = items;
+      openDoc.diagnosticsReceived = true;
+      openDoc.stale = false;
+      openDoc.updatedAt = Date.now();
+    }
+    return { fresh: true, diagnostics: items };
+  }
+
   async shutdown() {
     if (this.shutdownPromise) {
       return await this.shutdownPromise;
@@ -1048,8 +1260,8 @@ class LspSession {
           });
         };
         try {
-          await this._raceTimeout(this.sendRequest('shutdown', null, 150, { allowDuringShutdown: true }).catch(() => {}), 150, null);
-          this._writeFrame({ jsonrpc: '2.0', method: 'exit', params: null }, { allowDuringShutdown: true });
+          await this._raceTimeout(this.sendRequest('shutdown', undefined, 150, { allowDuringShutdown: true }).catch(() => {}), 150, null);
+          this._writeFrame({ jsonrpc: '2.0', method: 'exit' }, { allowDuringShutdown: true });
           await waitForExit(150);
         } catch {}
         if (!this._exitedProcs.has(proc) && proc.exitCode == null && proc.signalCode == null && !proc.killed) {
@@ -1198,6 +1410,7 @@ export class LspBridgeManager {
     }
 
     const timeoutMs = clampNum(safeOpts.timeoutMs, 15, 10_000, 65);
+    const coldStartBudgetMs = parseOptionalColdStartBudget(safeOpts.coldStartTimeoutMs);
     const t0 = Date.now();
     const session = await this._getOrStartSession(absRoot, langInfo.langGroup, safeOpts);
     if (!session) {
@@ -1213,7 +1426,11 @@ export class LspBridgeManager {
       };
     }
 
-    const ready = await session.ensureStarted(Math.max(25, timeoutMs - 10), {
+    const wasColdStart = !session.isWarm();
+    const effectiveBudgetMs = wasColdStart && coldStartBudgetMs > 0
+      ? Math.max(timeoutMs, coldStartBudgetMs)
+      : timeoutMs;
+    const ready = await session.ensureStarted(Math.max(25, effectiveBudgetMs - 10), {
       initTimeoutMs: safeOpts.initTimeoutMs,
     });
     if (!ready) {
@@ -1234,12 +1451,24 @@ export class LspBridgeManager {
 
     const docText = this._readTargetText(absFile, contentText);
     const synced = session.syncDocument(absFile, langInfo.languageId, docText);
-    const remainingMs = Math.max(12, timeoutMs - (Date.now() - t0));
+    const elapsedMs = Date.now() - t0;
+    const remainingMs = wasColdStart && coldStartBudgetMs > 0
+      ? Math.max(safeOpts.waitFresh === true ? timeoutMs : 12, effectiveBudgetMs - elapsedMs)
+      : Math.max(12, timeoutMs - elapsedMs);
 
     let rawDiags;
     let stale = false;
     if (synced.changed || (safeOpts.waitFresh === true && !synced.diagnosticsReceived)) {
-      const waitRes = await session.waitForDiagnostics(synced.key, remainingMs);
+      let waitRes;
+      if (session.supportsPullDiagnostics()) {
+        try {
+          waitRes = await session.pullDocumentDiagnostics(synced.uri, synced.key, remainingMs);
+        } catch {
+          waitRes = { fresh: false, diagnostics: [] };
+        }
+      } else {
+        waitRes = await session.waitForDiagnostics(synced.key, remainingMs);
+      }
       if ((synced.didChange || synced.stale) && !waitRes.fresh) {
         rawDiags = [];
         stale = true;
@@ -1304,18 +1533,28 @@ export class LspBridgeManager {
     if (!langInfo) return { ok: false, available: false, filePath: relPath, hover: '', definitions: [], references: [] };
 
     const timeoutMs = clampNum(safeOpts.timeoutMs, 30, 10_000, 450);
+    const coldStartBudgetMs = parseOptionalColdStartBudget(safeOpts.coldStartTimeoutMs);
+    const t0 = Date.now();
     const session = await this._getOrStartSession(absRoot, langInfo.langGroup, safeOpts);
     if (!session) return { ok: false, available: false, filePath: relPath, hover: '', definitions: [], references: [] };
 
-    const ready = await session.ensureStarted(Math.max(80, Math.floor(timeoutMs * 0.6)), {
+    const wasColdStart = !session.isWarm();
+    const effectiveBudgetMs = wasColdStart && coldStartBudgetMs > 0
+      ? Math.max(timeoutMs, coldStartBudgetMs)
+      : timeoutMs;
+    const initWaitMs = wasColdStart && coldStartBudgetMs > 0
+      ? Math.max(80, effectiveBudgetMs - 10)
+      : Math.max(80, Math.floor(timeoutMs * 0.6));
+    const ready = await session.ensureStarted(initWaitMs, {
       initTimeoutMs: safeOpts.initTimeoutMs,
     });
     if (!ready) {
       const isWarming = Boolean(session.initPromise) && !session.disposed;
       return {
-        ok: false,
+        ok: isWarming,
         available: isWarming,
         ...(isWarming ? { warming: true } : { startFailed: true }),
+        serverName: session.serverName,
         filePath: relPath,
         hover: '',
         definitions: [],
@@ -1330,15 +1569,18 @@ export class LspBridgeManager {
       : clampNum(line, 0, 1_000_000, 0);
     const lspChar = clampNum(character, 0, 100_000, 0);
     const posParams = { textDocument: { uri: synced.uri }, position: { line: lspLine, character: lspChar } };
+    const reqTimeoutMs = wasColdStart && coldStartBudgetMs > 0
+      ? Math.max(timeoutMs, effectiveBudgetMs - (Date.now() - t0))
+      : timeoutMs;
 
     const [refsSettled, defSettled, hoverSettled] = await Promise.allSettled([
       session.sendRequest(
         'textDocument/references',
         { ...posParams, context: { includeDeclaration: safeOpts.includeDeclaration !== false } },
-        timeoutMs
+        reqTimeoutMs
       ),
-      session.sendRequest('textDocument/definition', posParams, timeoutMs),
-      session.sendRequest('textDocument/hover', posParams, timeoutMs),
+      session.sendRequest('textDocument/definition', posParams, reqTimeoutMs),
+      session.sendRequest('textDocument/hover', posParams, reqTimeoutMs),
     ]);
 
     const allRejected =
@@ -1385,18 +1627,28 @@ export class LspBridgeManager {
     if (!langInfo) return { ok: false, available: false, filePath: relPath, actions: [], appliedText: '' };
 
     const timeoutMs = clampNum(safeOpts.timeoutMs, 30, 10_000, 450);
+    const coldStartBudgetMs = parseOptionalColdStartBudget(safeOpts.coldStartTimeoutMs);
+    const t0 = Date.now();
     const session = await this._getOrStartSession(absRoot, langInfo.langGroup, safeOpts);
     if (!session) return { ok: false, available: false, filePath: relPath, actions: [], appliedText: '' };
 
-    const ready = await session.ensureStarted(Math.max(80, Math.floor(timeoutMs * 0.6)), {
+    const wasColdStart = !session.isWarm();
+    const effectiveBudgetMs = wasColdStart && coldStartBudgetMs > 0
+      ? Math.max(timeoutMs, coldStartBudgetMs)
+      : timeoutMs;
+    const initWaitMs = wasColdStart && coldStartBudgetMs > 0
+      ? Math.max(80, effectiveBudgetMs - 10)
+      : Math.max(80, Math.floor(timeoutMs * 0.6));
+    const ready = await session.ensureStarted(initWaitMs, {
       initTimeoutMs: safeOpts.initTimeoutMs,
     });
     if (!ready) {
       const isWarming = Boolean(session.initPromise) && !session.disposed;
       return {
-        ok: false,
+        ok: isWarming,
         available: isWarming,
         ...(isWarming ? { warming: true } : { startFailed: true }),
+        serverName: session.serverName,
         filePath: relPath,
         actions: [],
         appliedText: '',
@@ -1413,6 +1665,9 @@ export class LspBridgeManager {
     const range = safeOpts.range && safeOpts.range.start && safeOpts.range.end
       ? safeOpts.range
       : { start: { line: 0, character: 0 }, end: { line: lineCount, character: 0 } };
+    const reqTimeoutMs = wasColdStart && coldStartBudgetMs > 0
+      ? Math.max(timeoutMs, effectiveBudgetMs - (Date.now() - t0))
+      : timeoutMs;
 
     let rawActions = [];
     try {
@@ -1426,7 +1681,7 @@ export class LspBridgeManager {
             only: Array.isArray(safeOpts.only) ? safeOpts.only : ['source.organizeImports', 'quickfix'],
           },
         },
-        timeoutMs
+        reqTimeoutMs
       );
       if (Array.isArray(res)) rawActions = res;
     } catch {

@@ -2,7 +2,7 @@
 <html lang="ru" translate="no">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-v528s5aNTt0XVjC7J9+U11wwfJbRsIkLOW6MVPTXqlM='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-+VkJrJlmMTCbTEi5hw4uK8xRWqqyPeOYx1JSmhK3PQQ='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'" />
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='4.5' y='5.5' width='14.5' height='5' rx='1.5' fill='%23f4f4f5'/%3E%3Crect x='21.5' y='5.5' width='6' height='5' rx='1.5' fill='%232dd4bf'/%3E%3Crect x='13.25' y='13' width='5.5' height='13.5' rx='1.5' fill='%23f4f4f5'/%3E%3C/svg%3E" />
@@ -2644,6 +2644,11 @@
     }
 
     .toggle-chip-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      max-width: 100%;
       font-size: 11px;
       font-weight: 600;
       color: var(--text-main);
@@ -2653,13 +2658,50 @@
       white-space: nowrap;
     }
 
+    .toggle-chip-title-text {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
     .toggle-chip-sub {
+      min-width: 0;
       font-size: 9.5px;
       color: var(--text-sub);
       line-height: 1.25;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+    }
+
+    .chip-status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      flex: 0 0 auto;
+      display: inline-block;
+      background: var(--text-muted);
+      transition: background-color 180ms ease, opacity 180ms ease;
+    }
+
+    .chip-status-dot.is-ok {
+      background: var(--status-ok);
+    }
+
+    .chip-status-dot.is-warn {
+      background: var(--status-warn);
+    }
+
+    .chip-status-dot.is-off {
+      background: var(--text-muted);
+      opacity: 0.65;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .chip-status-dot {
+        transition: none;
+      }
     }
 
     .toggle-chip input[type="checkbox"] {
@@ -11909,6 +11951,32 @@
       display: none !important;
     }
 
+    .full-workspace-shell > .window-body #lspBridgeChip .toggle-chip-text,
+    .full-workspace-shell > .window-body #selfVerifyChip .toggle-chip-text {
+      display: flex;
+      flex-direction: row;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+
+    .full-workspace-shell > .window-body #lspBridgeSub,
+    .full-workspace-shell > .window-body #selfVerifySub {
+      display: inline-block !important;
+      flex: 0 1 auto;
+      min-width: 0;
+      max-width: 48%;
+      font-size: 9.5px;
+      font-weight: 500;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      text-align: right;
+    }
+
     .full-workspace-shell > .window-body #skillsContainer.skills-scroll {
       max-height: 340px;
       padding: 0 !important;
@@ -19033,7 +19101,7 @@
               <input type="number" id="inp-gpuContextTokens" class="lg-input" min="2048" max="65536" step="1024" placeholder="4096" aria-label="Окно контекста Ollama (gpuContextTokens)" title="Окно контекста Ollama (gpuContextTokens)" style="width:46%;" />
             </div>
           </div>
-          <label style="display:flex; flex-direction:column; gap:3px;" title="Квантование KV-кэша Ollama: Авто использует q8_0 до 32K и переключается на q4_0 от 32K (до 64K при >=12 ГБ VRAM)">
+          <label style="display:flex; flex-direction:column; gap:3px;" title="Квантование KV-кэша Ollama: Авто использует q8_0 до 32K и переключается на q4_0 от 32K (до 64K при ≥12 ГБ VRAM)">
             <span>KV-кэш Ollama (<code>gpuKvCacheType</code>):</span>
             <select id="sel-gpuKvCacheType" class="lg-input" data-change-action="setGpuKvCacheType" aria-label="Квантование KV-кэша Ollama (gpuKvCacheType)">
               <option value="auto">Авто (q8_0 / q4_0 ≥32K)</option>
@@ -19260,12 +19328,12 @@
                     <span class="toggle-chip-sub">в длинной паузе</span>
                   </span>
                 </label>
-                <label class="toggle-chip" title="Что делает: подключает языковые серверы (TypeScript/Python/Go/Rust) для проверки типов и поиска всех мест использования символа.
+                <label class="toggle-chip" id="lspBridgeChip" title="Что делает: подключает языковые серверы (TypeScript/Python/Go/Rust) для проверки типов и поиска всех мест использования символа.
 Зачем: агент сразу видит ошибки компиляции и все точки вызова до окончания хода.">
                   <input type="checkbox" id="chk-lspBridgeEnabled" data-action="toggleOption" data-key="lspBridgeEnabled" />
                   <span class="toggle-chip-text">
-                    <span class="toggle-chip-title">Живой LSP-мост</span>
-                    <span class="toggle-chip-sub">типы &lt;50 мс</span>
+                    <span class="toggle-chip-title"><span class="chip-status-dot is-off" id="lspBridgeDot" aria-hidden="true"></span><span class="toggle-chip-title-text">Живой LSP-мост</span></span>
+                    <span class="toggle-chip-sub" id="lspBridgeSub">типы &lt;50 мс</span>
                   </span>
                 </label>
                 <label class="toggle-chip" title="Что делает: при запуске программ через ag watch перехватывает падения и стектрейсы и выводит плашку с кнопкой «В Композер».
@@ -19803,12 +19871,12 @@
                   <span class="toggle-chip-sub">Blast Radius</span>
                 </span>
               </label>
-              <label class="toggle-chip" title="Что делает: сразу после правки запускает быструю проверку синтаксиса/типов и обновляет RAM-индекс.
+              <label class="toggle-chip" id="selfVerifyChip" title="Что делает: сразу после правки запускает быструю проверку синтаксиса/типов и обновляет RAM-индекс.
 Зачем: ловит ошибки компиляции в тот же момент, когда они появились.">
                 <input type="checkbox" id="chk-selfVerify" data-action="toggleOption" data-key="selfVerify" />
                 <span class="toggle-chip-text">
-                  <span class="toggle-chip-title">Self-Verify AST/TS</span>
-                  <span class="toggle-chip-sub">авто-проверка</span>
+                  <span class="toggle-chip-title"><span class="chip-status-dot is-off" id="selfVerifyLinterDot" aria-hidden="true"></span><span class="toggle-chip-title-text">Self-Verify AST/TS</span></span>
+                  <span class="toggle-chip-sub" id="selfVerifySub">авто-проверка</span>
                 </span>
               </label>
               <label class="toggle-chip" title="Что делает: следит за сериями последовательных правок и предупреждает, если фиксы вызывают новые ошибки.
@@ -21142,6 +21210,17 @@
       'в длинной паузе': 'on long idle',
       'Живой LSP-мост': 'Live LSP Bridge',
       'типы <50 мс': 'types <50 ms',
+      'выкл.': 'off',
+      'TS-LSP · активен': 'TS-LSP · active',
+      'TS-LSP · готов': 'TS-LSP · ready',
+      'нет сервера': 'no server',
+      'AST · нет конфига': 'AST · no config',
+      'только node': 'node only',
+      'KV-кэш Ollama (': 'Ollama KV-cache (',
+      'Авто (q8_0 / q4_0 ≥32K)': 'Auto (q8_0 / q4_0 ≥32K)',
+      'q8_0 (точность, ≤32K)': 'q8_0 (precision, ≤32K)',
+      'q4_0 (4× экономия VRAM, до 64K)': 'q4_0 (4× VRAM savings, up to 64K)',
+      'эксперты в RAM (LLAMA_ARG_FIT)': 'RAM expert offload (LLAMA_ARG_FIT)',
       'Wiretap рантайма': 'Runtime Wiretap',
       'сбои ag watch': 'ag watch faults',
       'Разведка и токены:': 'Intel & Tokens:',
@@ -21599,6 +21678,7 @@
       'KV-кэш Ollama (': 'Ollama KV-cache (',
       'Квантование KV-кэша Ollama (gpuKvCacheType)': 'Ollama KV-cache quantization (gpuKvCacheType)',
       'Квантование KV-кэша Ollama: Авто использует q8_0 до 32K и переключается на q4_0 от 32K (до 64K при >=12 ГБ VRAM)': 'Ollama KV-cache quantization: Auto uses q8_0 below 32K and switches to q4_0 at >=32K (up to 64K on >=12 GB VRAM)',
+      'Квантование KV-кэша Ollama: Авто использует q8_0 до 32K и переключается на q4_0 от 32K (до 64K при ≥12 ГБ VRAM)': 'Ollama KV-cache quantization: Auto uses q8_0 below 32K and switches to q4_0 at >=32K (up to 64K on >=12 GB VRAM)',
       'Авто (q8_0 / q4_0 ≥32K)': 'Auto (q8_0 / q4_0 ≥32K)',
       'q8_0 (точность, ≤32K)': 'q8_0 (precision, ≤32K)',
       'q4_0 (4× экономия VRAM, до 64K)': 'q4_0 (4× VRAM savings, up to 64K)',
@@ -22334,7 +22414,9 @@
       'u3TopReserveInline',
       'metricSavedRamOps',
       'metricSavedCpuOps',
-      'metricSavedGpuOps'
+      'metricSavedGpuOps',
+      'lspBridgeSub',
+      'selfVerifySub'
     ]);
 
     function translateDynamicNodeTextSafe(container, lang) {
@@ -22549,6 +22631,9 @@
         flushAllRendersForLanguageChange();
       }
       applyUiLanguageDom(valid, true, { skipChangelogInvalidate: true });
+      if (typeof renderDevToolsIndicators === 'function') {
+        renderDevToolsIndicators(undefined, typeof currentState !== 'undefined' ? currentState : null);
+      }
       if (typeof applyPanelUiScaleDom === 'function') {
         applyPanelUiScaleDom((typeof currentState !== 'undefined' && currentState && currentState.panelUiScale) || 'auto', false);
       }
@@ -24291,6 +24376,9 @@
         btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
       });
       applyHookProfileOverridesToUi(activeHookProfile, s);
+      if (typeof renderDevToolsIndicators === 'function') {
+        renderDevToolsIndicators(payload ? payload.devTools : undefined, s);
+      }
       const hwSnapCtx = typeof _lastHwRenderCtx !== 'undefined' ? _lastHwRenderCtx : null;
       const resolvedGpuForRender = (payload && payload.gpu !== undefined)
         ? payload.gpu
@@ -24526,6 +24614,10 @@
           (data.guardPulse.risks ? data.guardPulse.risks.count : 0) + ':' +
           (data.guardPulse.env ? data.guardPulse.env.count : 0)
         ) : '',
+        data.devTools ? (
+          (data.devTools.lsp ? ((data.devTools.lsp.available ? 1 : 0) + ':' + (data.devTools.lsp.enabled ? 1 : 0) + ':' + (data.devTools.lsp.activeSessions || 0) + ':' + (data.devTools.lsp.serverName || '')) : '') + '/' +
+          (data.devTools.linter ? ((data.devTools.linter.available ? 1 : 0) + ':' + (data.devTools.linter.tool || '') + ':' + (data.devTools.linter.hasConfig ? 1 : 0) + ':' + (data.devTools.linter.enabled ? 1 : 0) + ':' + (data.devTools.linter.testImpactEnabled ? 1 : 0)) : '')
+        ) : '',
         Array.isArray(data.knownWorkspaces) ? data.knownWorkspaces.map(function (w) { return (w.workspaceRoot || '') + ':' + (w.checkpointsCount || 0) + ':' + (w.status || ''); }).join(',') : '',
       ].join('|');
     }
@@ -24616,6 +24708,7 @@
         if (data.cpu !== undefined) lastPayloadCache.cpu = data.cpu;
         if (data.sentinel !== undefined) lastPayloadCache.sentinel = data.sentinel;
         if (data.guardPulse !== undefined) lastPayloadCache.guardPulse = data.guardPulse;
+        if (data.devTools !== undefined) lastPayloadCache.devTools = data.devTools;
         if (data.hardwareCeilings) lastPayloadCache.hardwareCeilings = data.hardwareCeilings;
         if (data.bayesian !== undefined) lastPayloadCache.bayesian = data.bayesian;
         if (data.taskProgress) lastPayloadCache.taskProgress = data.taskProgress;
@@ -24674,6 +24767,9 @@
       }
       if (data.guardPulse !== undefined && typeof renderGuardDock === 'function') {
         renderGuardDock(data.guardPulse);
+      }
+      if (data.devTools !== undefined && typeof renderDevToolsIndicators === 'function') {
+        renderDevToolsIndicators(data.devTools, currentState);
       }
       if (data.bayesian !== undefined) {
         scheduleBlockRender('intelligenceBayesianCard', function () {
@@ -25967,6 +26063,9 @@
       _latestKnowledgeStats = null;
       _latestPitfallsList = [];
       _lastCompactionSnapshot = null;
+      if (typeof _lastDevToolsStatus !== 'undefined') {
+        _lastDevToolsStatus = null;
+      }
       if (typeof document !== 'undefined' && document && typeof document.getElementById === 'function') {
         const topEpochPill = document.getElementById('topEpochAlertPill');
         if (topEpochPill && topEpochPill.style) {
@@ -26126,6 +26225,9 @@
       }
       if (typeof renderSentinelStatus === 'function') {
         try { renderSentinelStatus(p ? p.sentinel : null, s); } catch {}
+      }
+      if (typeof renderDevToolsIndicators === 'function') {
+        try { renderDevToolsIndicators(p ? p.devTools : undefined, s); } catch {}
       }
       const hwCtx = typeof _lastHwRenderCtx !== 'undefined' ? _lastHwRenderCtx : null;
       if ((p && (p.gpu !== undefined || p.ramCache !== undefined || p.cpu !== undefined)) || hwCtx) {
@@ -34097,6 +34199,7 @@
     let _wiretapOpSeq = 0;
     let _lastNormalizedSentinelFindings = [];
     let _lastSentinelAlertCounts = { errs: 0, warns: 0, bugbot: 0 };
+    let _lastDevToolsStatus = null;
 
     function getSentinelWsEpoch() {
       if (typeof getWsEpochSafe === 'function') return getWsEpochSafe();
@@ -34671,6 +34774,7 @@
       _sentinelActionBusy = false;
       _lastNormalizedSentinelFindings = [];
       _lastSentinelAlertCounts = { errs: 0, warns: 0, bugbot: 0 };
+      _lastDevToolsStatus = null;
       if (typeof _latestWiretapFault !== 'undefined') {
         _latestWiretapFault = null;
       }
@@ -34877,6 +34981,140 @@
       }
       if (typeof syncGuardDockFromSentinel === 'function') {
         syncGuardDockFromSentinel(normalizedFindings, _lastSentinelAlertCounts);
+      }
+      renderDevToolsIndicators(undefined, s);
+    }
+
+    function renderDevToolsIndicators(devTools, state) {
+      if (devTools && typeof devTools === 'object') {
+        _lastDevToolsStatus = devTools;
+      }
+      const dt = (devTools && typeof devTools === 'object')
+        ? devTools
+        : (_lastDevToolsStatus || (typeof lastPayloadCache !== 'undefined' && lastPayloadCache && lastPayloadCache.devTools) || null);
+      if (!dt || typeof dt !== 'object') return;
+
+      const s = (state && typeof state === 'object')
+        ? state
+        : (typeof currentState !== 'undefined' && currentState && typeof currentState === 'object' ? currentState : {});
+      const lsp = (dt.lsp && typeof dt.lsp === 'object') ? dt.lsp : {};
+      const linter = (dt.linter && typeof dt.linter === 'object') ? dt.linter : {};
+
+      const resolveFlag = function (key, fallbackBool) {
+        if (state && typeof state === 'object' && Object.prototype.hasOwnProperty.call(state, key)) {
+          return typeof getEffectiveToggleFlag === 'function' ? getEffectiveToggleFlag(key, state) : (state[key] !== false);
+        }
+        if (typeof getEffectiveToggleFlag === 'function' && (s.hookProfile === 'strict' || s.hookProfile === 'minimal')) {
+          return getEffectiveToggleFlag(key, s);
+        }
+        if (typeof fallbackBool === 'boolean') return fallbackBool;
+        return s[key] !== false;
+      };
+
+      const lspEnabled = resolveFlag('lspBridgeEnabled', lsp.enabled);
+      const lspAvailable = Boolean(lsp.available);
+      const lspServerName = String(lsp.serverName || 'typescript-language-server');
+      const lspSessions = lspEnabled ? Math.max(0, Math.floor(Number(lsp.activeSessions || 0))) : 0;
+
+      const lspChipEl = document.getElementById('lspBridgeChip');
+      const lspDotEl = document.getElementById('lspBridgeDot');
+      const lspSubEl = document.getElementById('lspBridgeSub');
+      if (lspDotEl || lspSubEl || lspChipEl) {
+        let dotClass = 'chip-status-dot is-off';
+        let subText = L('выкл.', 'off');
+        let tipText = '';
+        if (!lspEnabled) {
+          dotClass = 'chip-status-dot is-off';
+          subText = L('выкл.', 'off');
+          tipText = L(
+            'Живой LSP-мост отключён.\nСервер: ' + (lspAvailable ? lspServerName : 'не найден') + ' · Активных сессий: 0.',
+            'Live LSP Bridge is disabled.\nServer: ' + (lspAvailable ? lspServerName : 'not found') + ' · Active sessions: 0.'
+          );
+        } else if (lspAvailable && lspSessions > 0) {
+          dotClass = 'chip-status-dot is-ok';
+          subText = L('TS-LSP · активен', 'TS-LSP · active');
+          tipText = L(
+            'Живой LSP-мост активен (проверка типов и ссылок <50 мс).\nСервер: ' + lspServerName + ' · Активных сессий: ' + lspSessions + '.',
+            'Live LSP Bridge is active (<50 ms type diagnostics & references).\nServer: ' + lspServerName + ' · Active sessions: ' + lspSessions + '.'
+          );
+        } else if (lspAvailable) {
+          dotClass = 'chip-status-dot is-ok';
+          subText = L('TS-LSP · готов', 'TS-LSP · ready');
+          tipText = L(
+            'Живой LSP-мост готов к запуску по требованию (<50 мс).\nСервер: ' + lspServerName + ' · Активных сессий: 0.',
+            'Live LSP Bridge is ready to start on demand (<50 ms).\nServer: ' + lspServerName + ' · Active sessions: 0.'
+          );
+        } else {
+          dotClass = 'chip-status-dot is-warn';
+          subText = L('нет сервера', 'no server');
+          tipText = L(
+            'Языковой сервер TypeScript не найден в проекте или PATH.\nОжидается: ' + lspServerName + ' · Активных сессий: 0.',
+            'TypeScript language server not found in workspace or PATH.\nExpected: ' + lspServerName + ' · Active sessions: 0.'
+          );
+        }
+        if (lspDotEl) lspDotEl.className = dotClass;
+        if (lspSubEl) lspSubEl.textContent = subText;
+        if (lspChipEl) {
+          if (typeof setTooltipTitle === 'function') setTooltipTitle(lspChipEl, tipText);
+          else lspChipEl.setAttribute('title', tipText);
+        }
+      }
+
+      const selfVerifyEnabled = resolveFlag('selfVerify', linter.enabled);
+      const testImpactEnabled = resolveFlag('testImpactVerify', linter.testImpactEnabled);
+      const linterAvailable = Boolean(linter.available);
+      const linterTool = String(linter.tool || 'oxlint');
+      const linterHasConfig = Boolean(linter.hasConfig);
+
+      const svChipEl = document.getElementById('selfVerifyChip');
+      const svDotEl = document.getElementById('selfVerifyLinterDot');
+      const svSubEl = document.getElementById('selfVerifySub');
+      if (svDotEl || svSubEl || svChipEl) {
+        let dotClass = 'chip-status-dot is-off';
+        let subText = L('выкл.', 'off');
+        let tipText = '';
+        const tiLabel = testImpactEnabled
+          ? L('Test-Impact Verify: вкл.', 'Test-Impact Verify: on')
+          : L('Test-Impact Verify: выкл.', 'Test-Impact Verify: off');
+        const relationNote = L(
+          'Связка: ' + tiLabel + ' · Полный нативный прогон: npm run audit:native.',
+          'Pipeline: ' + tiLabel + ' · Full native pass: npm run audit:native.'
+        );
+        if (!selfVerifyEnabled) {
+          dotClass = 'chip-status-dot is-off';
+          subText = L('выкл.', 'off');
+          tipText = L(
+            'Self-Verify AST/TS отключён.\nБыстрый линтер: ' + (linterAvailable ? (linterTool + (linterHasConfig ? ' (конфиг найден)' : ' (без конфига)')) : 'не найден') + '.\n' + relationNote,
+            'Self-Verify AST/TS is disabled.\nFast linter: ' + (linterAvailable ? (linterTool + (linterHasConfig ? ' (config found)' : ' (no config)')) : 'not found') + '.\n' + relationNote
+          );
+        } else if (linterAvailable && linterHasConfig) {
+          dotClass = 'chip-status-dot is-ok';
+          subText = L('AST · ' + linterTool + ' ✓', 'AST · ' + linterTool + ' ✓');
+          tipText = L(
+            'Self-Verify AST/TS активен вместе с быстрым линтером ' + linterTool + ' (бинарник и конфиг найдены).\n' + relationNote,
+            'Self-Verify AST/TS is active with fast linter ' + linterTool + ' (binary & config found).\n' + relationNote
+          );
+        } else if (linterAvailable) {
+          dotClass = 'chip-status-dot is-warn';
+          subText = L('AST · нет конфига', 'AST · no config');
+          tipText = L(
+            'Self-Verify AST/TS работает в режиме AST; бинарник ' + linterTool + ' найден, но в корне проекта нет конфига (.oxlintrc.json / biome.json).\n' + relationNote,
+            'Self-Verify AST/TS is running AST checks; ' + linterTool + ' binary found, but workspace config (.oxlintrc.json / biome.json) is missing.\n' + relationNote
+          );
+        } else {
+          dotClass = 'chip-status-dot is-off';
+          subText = L('только node', 'node only');
+          tipText = L(
+            'Self-Verify AST/TS проверяет синтаксис через встроенный Node/AST (бинарники oxlint/biome не найдены).\n' + relationNote,
+            'Self-Verify AST/TS checks syntax via built-in Node/AST only (no oxlint/biome binary found).\n' + relationNote
+          );
+        }
+        if (svDotEl) svDotEl.className = dotClass;
+        if (svSubEl) svSubEl.textContent = subText;
+        if (svChipEl) {
+          if (typeof setTooltipTitle === 'function') setTooltipTitle(svChipEl, tipText);
+          else svChipEl.setAttribute('title', tipText);
+        }
       }
     }
 

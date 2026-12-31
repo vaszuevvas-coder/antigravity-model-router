@@ -2134,6 +2134,11 @@
     }
 
     .toggle-chip-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      max-width: 100%;
       font-size: 11px;
       font-weight: 600;
       color: var(--text-main);
@@ -2143,13 +2148,50 @@
       white-space: nowrap;
     }
 
+    .toggle-chip-title-text {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
     .toggle-chip-sub {
+      min-width: 0;
       font-size: 9.5px;
       color: var(--text-sub);
       line-height: 1.25;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+    }
+
+    .chip-status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      flex: 0 0 auto;
+      display: inline-block;
+      background: var(--text-muted);
+      transition: background-color 180ms ease, opacity 180ms ease;
+    }
+
+    .chip-status-dot.is-ok {
+      background: var(--status-ok);
+    }
+
+    .chip-status-dot.is-warn {
+      background: var(--status-warn);
+    }
+
+    .chip-status-dot.is-off {
+      background: var(--text-muted);
+      opacity: 0.65;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .chip-status-dot {
+        transition: none;
+      }
     }
 
     .toggle-chip input[type="checkbox"] {

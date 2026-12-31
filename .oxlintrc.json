@@ -1,0 +1,46 @@
+{
+  "categories": {
+    "correctness": "error",
+    "suspicious": "warn"
+  },
+  "rules": {
+    "no-control-regex": "off",
+    "no-unused-vars": "warn",
+    "no-useless-escape": "warn",
+    "unicorn/no-new-array": "off",
+    "unicorn/no-useless-fallback-in-spread": "off",
+    "unicorn/no-useless-length-check": "off",
+    "unicorn/no-useless-spread": "warn",
+    "unicorn/prefer-string-starts-ends-with": "warn"
+  },
+  "overrides": [
+    {
+      "files": ["sidecars/panel/ui-src/js/**"],
+      "rules": {
+        "no-extra-boolean-cast": "warn"
+      }
+    },
+    {
+      "files": ["core/gpu/gpu-vram-runtime.mjs"],
+      "rules": {
+        "no-unsafe-finally": "warn"
+      }
+    },
+    {
+      "files": ["tests/skills-wave2f-p1-regressions.test.mjs"],
+      "rules": {
+        "no-constant-binary-expression": "warn"
+      }
+    }
+  ],
+  "ignorePatterns": [
+    "dist/**",
+    ".cache/**",
+    "scratch/**",
+    "NVIDIA Corporation/**",
+    "backups/**",
+    "checkpoints/**",
+    ".shadow/**",
+    "sidecars/panel/ui.html"
+  ]
+}

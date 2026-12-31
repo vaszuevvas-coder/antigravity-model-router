@@ -4,6 +4,7 @@
     let _wiretapOpSeq = 0;
     let _lastNormalizedSentinelFindings = [];
     let _lastSentinelAlertCounts = { errs: 0, warns: 0, bugbot: 0 };
+    let _lastDevToolsStatus = null;
 
     function getSentinelWsEpoch() {
       if (typeof getWsEpochSafe === 'function') return getWsEpochSafe();
@@ -578,6 +579,7 @@
       _sentinelActionBusy = false;
       _lastNormalizedSentinelFindings = [];
       _lastSentinelAlertCounts = { errs: 0, warns: 0, bugbot: 0 };
+      _lastDevToolsStatus = null;
       if (typeof _latestWiretapFault !== 'undefined') {
         _latestWiretapFault = null;
       }
@@ -784,6 +786,140 @@
       }
       if (typeof syncGuardDockFromSentinel === 'function') {
         syncGuardDockFromSentinel(normalizedFindings, _lastSentinelAlertCounts);
+      }
+      renderDevToolsIndicators(undefined, s);
+    }
+
+    function renderDevToolsIndicators(devTools, state) {
+      if (devTools && typeof devTools === 'object') {
+        _lastDevToolsStatus = devTools;
+      }
+      const dt = (devTools && typeof devTools === 'object')
+        ? devTools
+        : (_lastDevToolsStatus || (typeof lastPayloadCache !== 'undefined' && lastPayloadCache && lastPayloadCache.devTools) || null);
+      if (!dt || typeof dt !== 'object') return;
+
+      const s = (state && typeof state === 'object')
+        ? state
+        : (typeof currentState !== 'undefined' && currentState && typeof currentState === 'object' ? currentState : {});
+      const lsp = (dt.lsp && typeof dt.lsp === 'object') ? dt.lsp : {};
+      const linter = (dt.linter && typeof dt.linter === 'object') ? dt.linter : {};
+
+      const resolveFlag = function (key, fallbackBool) {
+        if (state && typeof state === 'object' && Object.prototype.hasOwnProperty.call(state, key)) {
+          return typeof getEffectiveToggleFlag === 'function' ? getEffectiveToggleFlag(key, state) : (state[key] !== false);
+        }
+        if (typeof getEffectiveToggleFlag === 'function' && (s.hookProfile === 'strict' || s.hookProfile === 'minimal')) {
+          return getEffectiveToggleFlag(key, s);
+        }
+        if (typeof fallbackBool === 'boolean') return fallbackBool;
+        return s[key] !== false;
+      };
+
+      const lspEnabled = resolveFlag('lspBridgeEnabled', lsp.enabled);
+      const lspAvailable = Boolean(lsp.available);
+      const lspServerName = String(lsp.serverName || 'typescript-language-server');
+      const lspSessions = lspEnabled ? Math.max(0, Math.floor(Number(lsp.activeSessions || 0))) : 0;
+
+      const lspChipEl = document.getElementById('lspBridgeChip');
+      const lspDotEl = document.getElementById('lspBridgeDot');
+      const lspSubEl = document.getElementById('lspBridgeSub');
+      if (lspDotEl || lspSubEl || lspChipEl) {
+        let dotClass = 'chip-status-dot is-off';
+        let subText = L('выкл.', 'off');
+        let tipText = '';
+        if (!lspEnabled) {
+          dotClass = 'chip-status-dot is-off';
+          subText = L('выкл.', 'off');
+          tipText = L(
+            'Живой LSP-мост отключён.\nСервер: ' + (lspAvailable ? lspServerName : 'не найден') + ' · Активных сессий: 0.',
+            'Live LSP Bridge is disabled.\nServer: ' + (lspAvailable ? lspServerName : 'not found') + ' · Active sessions: 0.'
+          );
+        } else if (lspAvailable && lspSessions > 0) {
+          dotClass = 'chip-status-dot is-ok';
+          subText = L('TS-LSP · активен', 'TS-LSP · active');
+          tipText = L(
+            'Живой LSP-мост активен (проверка типов и ссылок <50 мс).\nСервер: ' + lspServerName + ' · Активных сессий: ' + lspSessions + '.',
+            'Live LSP Bridge is active (<50 ms type diagnostics & references).\nServer: ' + lspServerName + ' · Active sessions: ' + lspSessions + '.'
+          );
+        } else if (lspAvailable) {
+          dotClass = 'chip-status-dot is-ok';
+          subText = L('TS-LSP · готов', 'TS-LSP · ready');
+          tipText = L(
+            'Живой LSP-мост готов к запуску по требованию (<50 мс).\nСервер: ' + lspServerName + ' · Активных сессий: 0.',
+            'Live LSP Bridge is ready to start on demand (<50 ms).\nServer: ' + lspServerName + ' · Active sessions: 0.'
+          );
+        } else {
+          dotClass = 'chip-status-dot is-warn';
+          subText = L('нет сервера', 'no server');
+          tipText = L(
+            'Языковой сервер TypeScript не найден в проекте или PATH.\nОжидается: ' + lspServerName + ' · Активных сессий: 0.',
+            'TypeScript language server not found in workspace or PATH.\nExpected: ' + lspServerName + ' · Active sessions: 0.'
+          );
+        }
+        if (lspDotEl) lspDotEl.className = dotClass;
+        if (lspSubEl) lspSubEl.textContent = subText;
+        if (lspChipEl) {
+          if (typeof setTooltipTitle === 'function') setTooltipTitle(lspChipEl, tipText);
+          else lspChipEl.setAttribute('title', tipText);
+        }
+      }
+
+      const selfVerifyEnabled = resolveFlag('selfVerify', linter.enabled);
+      const testImpactEnabled = resolveFlag('testImpactVerify', linter.testImpactEnabled);
+      const linterAvailable = Boolean(linter.available);
+      const linterTool = String(linter.tool || 'oxlint');
+      const linterHasConfig = Boolean(linter.hasConfig);
+
+      const svChipEl = document.getElementById('selfVerifyChip');
+      const svDotEl = document.getElementById('selfVerifyLinterDot');
+      const svSubEl = document.getElementById('selfVerifySub');
+      if (svDotEl || svSubEl || svChipEl) {
+        let dotClass = 'chip-status-dot is-off';
+        let subText = L('выкл.', 'off');
+        let tipText = '';
+        const tiLabel = testImpactEnabled
+          ? L('Test-Impact Verify: вкл.', 'Test-Impact Verify: on')
+          : L('Test-Impact Verify: выкл.', 'Test-Impact Verify: off');
+        const relationNote = L(
+          'Связка: ' + tiLabel + ' · Полный нативный прогон: npm run audit:native.',
+          'Pipeline: ' + tiLabel + ' · Full native pass: npm run audit:native.'
+        );
+        if (!selfVerifyEnabled) {
+          dotClass = 'chip-status-dot is-off';
+          subText = L('выкл.', 'off');
+          tipText = L(
+            'Self-Verify AST/TS отключён.\nБыстрый линтер: ' + (linterAvailable ? (linterTool + (linterHasConfig ? ' (конфиг найден)' : ' (без конфига)')) : 'не найден') + '.\n' + relationNote,
+            'Self-Verify AST/TS is disabled.\nFast linter: ' + (linterAvailable ? (linterTool + (linterHasConfig ? ' (config found)' : ' (no config)')) : 'not found') + '.\n' + relationNote
+          );
+        } else if (linterAvailable && linterHasConfig) {
+          dotClass = 'chip-status-dot is-ok';
+          subText = L('AST · ' + linterTool + ' ✓', 'AST · ' + linterTool + ' ✓');
+          tipText = L(
+            'Self-Verify AST/TS активен вместе с быстрым линтером ' + linterTool + ' (бинарник и конфиг найдены).\n' + relationNote,
+            'Self-Verify AST/TS is active with fast linter ' + linterTool + ' (binary & config found).\n' + relationNote
+          );
+        } else if (linterAvailable) {
+          dotClass = 'chip-status-dot is-warn';
+          subText = L('AST · нет конфига', 'AST · no config');
+          tipText = L(
+            'Self-Verify AST/TS работает в режиме AST; бинарник ' + linterTool + ' найден, но в корне проекта нет конфига (.oxlintrc.json / biome.json).\n' + relationNote,
+            'Self-Verify AST/TS is running AST checks; ' + linterTool + ' binary found, but workspace config (.oxlintrc.json / biome.json) is missing.\n' + relationNote
+          );
+        } else {
+          dotClass = 'chip-status-dot is-off';
+          subText = L('только node', 'node only');
+          tipText = L(
+            'Self-Verify AST/TS проверяет синтаксис через встроенный Node/AST (бинарники oxlint/biome не найдены).\n' + relationNote,
+            'Self-Verify AST/TS checks syntax via built-in Node/AST only (no oxlint/biome binary found).\n' + relationNote
+          );
+        }
+        if (svDotEl) svDotEl.className = dotClass;
+        if (svSubEl) svSubEl.textContent = subText;
+        if (svChipEl) {
+          if (typeof setTooltipTitle === 'function') setTooltipTitle(svChipEl, tipText);
+          else svChipEl.setAttribute('title', tipText);
+        }
       }
     }
 

@@ -1667,3 +1667,243 @@ test('56. GET /api/hw-live endpoint auth (403/200), compact schema, cleanup & ze
   }
 });
 
+test('57. Phase 1D: devTools in /api/telemetry, POST /api/state fast-path toggles, and TS-LSP / oxlint UI indicators', async () => {
+  const { startSidecarPanel } = await import('../sidecars/panel/server.mjs');
+  const { safeGetDevToolsStatus } = await import('../sidecars/panel/lib/panel-telemetry-collectors.mjs');
+  const httpMod = await import('node:http');
+
+  class MiniSidecarAppWithBody {
+    constructor() {
+      this._pages = new Map();
+      this._apis = new Map();
+      this._server = null;
+    }
+    page(p, h) { this._pages.set(p, h); }
+    api(p, h, m = 'POST') {
+      if (!this._apis.has(p)) this._apis.set(p, new Map());
+      this._apis.get(p).set(m.toUpperCase(), h);
+    }
+    get server() { return this._server; }
+    get port() { return this._server?.address()?.port || 0; }
+    async run() {
+      this._server = httpMod.createServer(async (req, res) => {
+        const parsed = new URL(req.url || '/', 'http://127.0.0.1');
+        const method = String(req.method || 'GET').toUpperCase();
+        const handler = this._apis.get(parsed.pathname)?.get(method);
+        if (!handler) {
+          res.writeHead(404, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false }));
+          return;
+        }
+        let bodyData = Object.fromEntries(parsed.searchParams.entries());
+        if (method === 'POST') {
+          let raw = '';
+          for await (const chunk of req) raw += chunk;
+          if (raw.trim()) {
+            try {
+              bodyData = Object.assign({}, bodyData, JSON.parse(raw));
+            } catch {}
+          }
+        }
+        const out = await handler(bodyData, req);
+        const status = Number(out?.status) || 200;
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(out));
+      });
+      await new Promise((r) => this._server.listen(0, '127.0.0.1', r));
+      return { port: this.port, close: () => this.close() };
+    }
+    async close() {
+      if (this._server) {
+        await new Promise((r) => this._server.close(() => r()));
+        this._server = null;
+      }
+    }
+  }
+
+  const tmpDir = makeTempDir('amr-devtools-ind-');
+  const wsDir = path.join(tmpDir, 'sample-ws');
+  fs.mkdirSync(wsDir, { recursive: true });
+  fs.writeFileSync(path.join(wsDir, 'package.json'), '{"name":"sample-ws"}\n', 'utf8');
+  fs.writeFileSync(path.join(wsDir, '.oxlintrc.json'), '{}\n', 'utf8');
+  const statePath = path.join(tmpDir, 'router-state.json');
+  fs.writeFileSync(
+    statePath,
+    JSON.stringify({
+      uiLanguage: 'ru',
+      gpuEnabled: false,
+      ramCacheEnabled: false,
+      lspBridgeEnabled: true,
+      selfVerify: true,
+      testImpactVerify: true,
+    }),
+    'utf8'
+  );
+  const prevStatePathEnv = process.env.TUNNEL_TEST_STATE_PATH;
+  const prevIsolateEnv = process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
+  process.env.TUNNEL_TEST_STATE_PATH = statePath;
+  process.env.TUNNEL_TEST_ISOLATE_INSTALLED = '1';
+  let panel = null;
+  try {
+    // Direct unit check on safeGetDevToolsStatus live toggle overlay + TTL cache
+    const directOn = await safeGetDevToolsStatus(wsDir, { lspBridgeEnabled: true, selfVerify: true, testImpactVerify: true }, { force: true });
+    assert.equal(typeof directOn.lsp.available, 'boolean');
+    assert.equal(typeof directOn.lsp.serverName, 'string');
+    assert.equal(directOn.lsp.enabled, true);
+    assert.equal(typeof directOn.lsp.activeSessions, 'number');
+    assert.equal(typeof directOn.linter.available, 'boolean');
+    assert.equal(directOn.linter.hasConfig, true);
+    assert.equal(directOn.linter.enabled, true);
+    assert.equal(directOn.linter.testImpactEnabled, true);
+
+    const directOff = await safeGetDevToolsStatus(wsDir, { lspBridgeEnabled: false, selfVerify: false, testImpactVerify: false });
+    assert.equal(directOff.lsp.enabled, false, 'Cached probe must immediately overlay lspBridgeEnabled:false');
+    assert.equal(directOff.lsp.activeSessions, 0, 'Disabled LSP must report activeSessions:0');
+    assert.equal(directOff.linter.enabled, false, 'Cached probe must immediately overlay selfVerify:false');
+    assert.equal(directOff.linter.active, false, 'Disabled selfVerify must report linter.active:false');
+    assert.equal(directOff.linter.testImpactEnabled, false, 'Cached probe must immediately overlay testImpactVerify:false');
+
+    panel = await startSidecarPanel({
+      SidecarAppClass: MiniSidecarAppWithBody,
+      pluginRoot: tmpDir,
+      stateFile: statePath,
+      expectedToken: '',
+    });
+    const baseUrl = `http://127.0.0.1:${panel.port}`;
+    const headers = {
+      Origin: baseUrl,
+      'Content-Type': 'application/json',
+      'X-Router-Panel': 'antigravity-v37',
+    };
+
+    // 1) GET /api/telemetry includes devTools
+    const telRes = await fetch(`${baseUrl}/api/telemetry?rootDir=${encodeURIComponent(wsDir)}`, {
+      method: 'GET',
+      headers,
+    });
+    assert.equal(telRes.status, 200);
+    const telJson = await telRes.json();
+    assert.equal(telJson.ok, true);
+    assert.ok(telJson.devTools && telJson.devTools.lsp && telJson.devTools.linter, '/api/telemetry must return devTools.lsp and devTools.linter');
+    assert.equal(telJson.devTools.lsp.enabled, true);
+    assert.equal(telJson.devTools.linter.enabled, true);
+    assert.equal(telJson.devTools.linter.hasConfig, true);
+
+    // 2) POST /api/state fast-path returns devTools immediately when toggling lspBridgeEnabled / selfVerify / testImpactVerify
+    const postRes = await fetch(`${baseUrl}/api/state`, {
+      method: 'POST',
+      headers: Object.assign({}, headers, { 'x-panel-fast-update': '1' }),
+      body: JSON.stringify({ lspBridgeEnabled: false, selfVerify: false, testImpactVerify: false }),
+    });
+    assert.equal(postRes.status, 200);
+    const postJson = await postRes.json();
+    assert.equal(postJson.ok, true);
+    assert.equal(postJson.fast, true, 'Toggle patch should use fast-path');
+    assert.ok(postJson.devTools && postJson.devTools.lsp && postJson.devTools.linter, 'POST /api/state fast-path must return devTools');
+    assert.equal(postJson.devTools.lsp.enabled, false);
+    assert.equal(postJson.devTools.linter.enabled, false);
+    assert.equal(postJson.devTools.linter.testImpactEnabled, false);
+
+    // 3) Rendered ui.html contains required indicator DOM IDs, semantic dot styles, and renderDevToolsIndicators
+    const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui.html'), 'utf8');
+    for (const id of ['lspBridgeChip', 'lspBridgeDot', 'lspBridgeSub', 'selfVerifyChip', 'selfVerifyLinterDot', 'selfVerifySub']) {
+      assert.ok(uiHtml.includes(`id="${id}"`), `ui.html must contain #${id}`);
+    }
+    assert.ok(uiHtml.includes('.chip-status-dot'), 'ui.html must include .chip-status-dot styles');
+    assert.ok(uiHtml.includes('renderDevToolsIndicators'), 'ui.html must include renderDevToolsIndicators');
+
+    // 4) Execute renderDevToolsIndicators in VM to verify all states + RU/EN switching + graceful no-op
+    const sentinelJs = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'panel', 'ui-src', 'js', '04-sentinel-layout.js'), 'utf8');
+    const fnStart = sentinelJs.indexOf('function renderDevToolsIndicators(');
+    const fnEnd = sentinelJs.indexOf('\n    async function runSentinelNow()', fnStart);
+    assert.ok(fnStart >= 0 && fnEnd > fnStart, 'renderDevToolsIndicators block must be locatable');
+    const renderFnSrc = sentinelJs.slice(fnStart, fnEnd);
+
+    const makeEl = () => {
+      const attrs = {};
+      return {
+        className: '',
+        textContent: '',
+        attrs,
+        setAttribute(k, v) { attrs[k] = String(v); },
+        getAttribute(k) { return attrs[k] || ''; },
+      };
+    };
+    const domMap = {
+      lspBridgeChip: makeEl(),
+      lspBridgeDot: makeEl(),
+      lspBridgeSub: makeEl(),
+      selfVerifyChip: makeEl(),
+      selfVerifyLinterDot: makeEl(),
+      selfVerifySub: makeEl(),
+    };
+    let activeLang = 'ru';
+    const sandbox = {
+      _lastDevToolsStatus: null,
+      currentState: { lspBridgeEnabled: true, selfVerify: true, testImpactVerify: true },
+      lastPayloadCache: null,
+      L: (ru, en) => (activeLang === 'en' ? en : ru),
+      document: { getElementById: (id) => domMap[id] || null },
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(renderFnSrc, sandbox);
+
+    // Graceful no-op when omitted and cache empty
+    sandbox.renderDevToolsIndicators(undefined, sandbox.currentState);
+    assert.equal(domMap.lspBridgeSub.textContent, '');
+
+    // Active TS-LSP + oxlint with config (RU -> EN)
+    sandbox.renderDevToolsIndicators({
+      lsp: { available: true, serverName: 'typescript-language-server', enabled: true, activeSessions: 2 },
+      linter: { available: true, tool: 'oxlint', hasConfig: true, active: true, enabled: true, testImpactEnabled: true },
+    }, { lspBridgeEnabled: true, selfVerify: true, testImpactVerify: true });
+    assert.equal(domMap.lspBridgeDot.className, 'chip-status-dot is-ok');
+    assert.equal(domMap.lspBridgeSub.textContent, 'TS-LSP · активен');
+    assert.match(domMap.lspBridgeChip.getAttribute('title'), /2/);
+    assert.equal(domMap.selfVerifyLinterDot.className, 'chip-status-dot is-ok');
+    assert.equal(domMap.selfVerifySub.textContent, 'AST · oxlint ✓');
+    assert.match(domMap.selfVerifyChip.getAttribute('title'), /audit:native/);
+
+    // Switch to EN using cached _lastDevToolsStatus
+    activeLang = 'en';
+    sandbox.renderDevToolsIndicators(undefined, { lspBridgeEnabled: true, selfVerify: true, testImpactVerify: true });
+    assert.equal(domMap.lspBridgeSub.textContent, 'TS-LSP · active');
+    assert.equal(domMap.selfVerifySub.textContent, 'AST · oxlint ✓');
+
+    // Ready LSP + missing linter config -> ok & warn
+    sandbox.renderDevToolsIndicators({
+      lsp: { available: true, serverName: 'typescript-language-server', enabled: true, activeSessions: 0 },
+      linter: { available: true, tool: 'oxlint', hasConfig: false, active: false, enabled: true, testImpactEnabled: false },
+    }, { lspBridgeEnabled: true, selfVerify: true, testImpactVerify: false });
+    assert.equal(domMap.lspBridgeDot.className, 'chip-status-dot is-ok');
+    assert.equal(domMap.lspBridgeSub.textContent, 'TS-LSP · ready');
+    assert.equal(domMap.selfVerifyLinterDot.className, 'chip-status-dot is-warn');
+    assert.equal(domMap.selfVerifySub.textContent, 'AST · no config');
+
+    // Missing LSP server + no linter binary -> warn & off
+    activeLang = 'ru';
+    sandbox.renderDevToolsIndicators({
+      lsp: { available: false, serverName: '', enabled: true, activeSessions: 0 },
+      linter: { available: false, tool: null, hasConfig: false, active: false, enabled: true, testImpactEnabled: true },
+    }, { lspBridgeEnabled: true, selfVerify: true, testImpactVerify: true });
+    assert.equal(domMap.lspBridgeDot.className, 'chip-status-dot is-warn');
+    assert.equal(domMap.lspBridgeSub.textContent, 'нет сервера');
+    assert.equal(domMap.selfVerifyLinterDot.className, 'chip-status-dot is-off');
+    assert.equal(domMap.selfVerifySub.textContent, 'только node');
+
+    // Disabled toggles -> both off
+    sandbox.renderDevToolsIndicators(undefined, { lspBridgeEnabled: false, selfVerify: false, testImpactVerify: false });
+    assert.equal(domMap.lspBridgeDot.className, 'chip-status-dot is-off');
+    assert.equal(domMap.lspBridgeSub.textContent, 'выкл.');
+    assert.equal(domMap.selfVerifyLinterDot.className, 'chip-status-dot is-off');
+    assert.equal(domMap.selfVerifySub.textContent, 'выкл.');
+  } finally {
+    if (panel) await panel.close();
+    if (prevStatePathEnv === undefined) delete process.env.TUNNEL_TEST_STATE_PATH;
+    else process.env.TUNNEL_TEST_STATE_PATH = prevStatePathEnv;
+    if (prevIsolateEnv === undefined) delete process.env.TUNNEL_TEST_ISOLATE_INSTALLED;
+    else process.env.TUNNEL_TEST_ISOLATE_INSTALLED = prevIsolateEnv;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

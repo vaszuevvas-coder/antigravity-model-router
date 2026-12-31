@@ -15,6 +15,8 @@ import {
   detectLanguageForFile,
   encodeLspMessage,
   lspBridge,
+  resolveCmdWrapperToNodeScript,
+  resolveLspServerCommand,
 } from '../core/lsp-bridge.mjs';
 import { MCP_TOOLS, dispatchIpcRoute, executeMcpTool } from '../core/ram-memory-mcp.mjs';
 import { RamMemoryEngine } from '../core/ram-memory-engine.mjs';
@@ -631,5 +633,337 @@ test('AUD-166, AUD-167, SEAM-006, AUD-168, AUD-169: .cmd relative resolution, wo
     assert.equal(exitEmitted, true, 'Concurrent shutdown() must wait until process exit completes');
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('7. Phase 1A: npm 11 .cmd shim resolves to node + cli.mjs with shell:false and detects TS 7 native LSP', () => {
+  const tmpRoot = makeTempDir('amr-lsp-p1a-cmd-');
+  const wsDir = path.join(tmpRoot, 'ws');
+  const binDir = path.join(tmpRoot, 'npm-global');
+  const cliPath = path.join(binDir, 'node_modules', 'typescript-language-server', 'lib', 'cli.mjs');
+  fs.mkdirSync(wsDir, { recursive: true });
+  fs.mkdirSync(path.dirname(cliPath), { recursive: true });
+  fs.writeFileSync(cliPath, 'console.log("ts-ls");\n', 'utf8');
+
+  const npm11Shim = [
+    '@ECHO off',
+    'GOTO start',
+    ':find_dp0',
+    'SET dp0=%~dp0',
+    'EXIT /b',
+    ':start',
+    'SETLOCAL',
+    'CALL :find_dp0',
+    'IF EXIST "%dp0%\\missing-first.js" echo ignore',
+    'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\typescript-language-server\\lib\\cli.mjs" %*',
+  ].join('\r\n');
+  const shimPath = path.join(binDir, 'typescript-language-server.cmd');
+  fs.writeFileSync(shimPath, npm11Shim, 'utf8');
+
+  const prevPath = process.env.PATH;
+  const prevWinPath = process.env.Path;
+  try {
+    // Direct .cmd wrapper extraction skips missing first candidate and resolves real cli.mjs
+    assert.equal(
+      path.resolve(resolveCmdWrapperToNodeScript(shimPath)).toLowerCase(),
+      path.resolve(cliPath).toLowerCase()
+    );
+
+    if (process.platform === 'win32') {
+      process.env.PATH = binDir;
+      process.env.Path = binDir;
+      const resolvedTls = resolveLspServerCommand('tsserver', wsDir);
+      assert.ok(resolvedTls, 'npm 11 typescript-language-server.cmd must resolve');
+      assert.equal(resolvedTls.available, true);
+      assert.equal(resolvedTls.serverName, 'typescript-language-server');
+      assert.equal(resolvedTls.command, process.execPath);
+      assert.equal(path.resolve(resolvedTls.args[0]).toLowerCase(), path.resolve(cliPath).toLowerCase());
+      assert.equal(resolvedTls.args[1], '--stdio');
+      assert.equal(resolvedTls.shell, false, 'npm 11 .cmd shim must resolve without shell:true');
+
+      // Adding TS 7 native package (getExePath.js + platform tsc.exe, no tsserver.js) switches to native LSP with shell:false
+      const tsPkg = path.join(binDir, 'node_modules', 'typescript');
+      const platDir = path.join(tsPkg, 'node_modules', '@typescript', `typescript-${process.platform}-${process.arch}`, 'lib');
+      fs.mkdirSync(path.join(tsPkg, 'lib'), { recursive: true });
+      fs.mkdirSync(path.join(tsPkg, 'bin'), { recursive: true });
+      fs.mkdirSync(platDir, { recursive: true });
+      fs.writeFileSync(path.join(tsPkg, 'package.json'), '{"name":"typescript","version":"7.1.2"}\n', 'utf8');
+      fs.writeFileSync(path.join(tsPkg, 'lib', 'getExePath.js'), 'export default () => "";\n', 'utf8');
+      const nativeExe = path.join(platDir, 'tsc.exe');
+      fs.writeFileSync(nativeExe, 'MZ', 'utf8');
+      fs.writeFileSync(
+        path.join(binDir, 'tsc.cmd'),
+        '@ECHO off\r\n"%_prog%"  "%dp0%\\node_modules\\typescript\\bin\\tsc" %*\r\n',
+        'utf8'
+      );
+
+      const resolvedTs7 = resolveLspServerCommand('tsserver', wsDir);
+      assert.ok(resolvedTs7);
+      assert.equal(resolvedTs7.serverName, 'typescript-native-lsp');
+      assert.equal(path.resolve(resolvedTs7.command).toLowerCase(), path.resolve(nativeExe).toLowerCase());
+      assert.deepEqual(resolvedTs7.args, ['--lsp', '--stdio']);
+      assert.equal(resolvedTs7.shell, false);
+
+      // When workspace has legacy node_modules/typescript/lib/tsserver.js, typescript-language-server stays preferred
+      const legacyTsLib = path.join(wsDir, 'node_modules', 'typescript', 'lib');
+      fs.mkdirSync(legacyTsLib, { recursive: true });
+      fs.writeFileSync(path.join(legacyTsLib, 'tsserver.js'), '// legacy tsserver\n', 'utf8');
+      const resolvedLegacy = resolveLspServerCommand('tsserver', wsDir);
+      assert.equal(resolvedLegacy.serverName, 'typescript-language-server');
+      assert.equal(resolvedLegacy.command, process.execPath);
+      assert.equal(resolvedLegacy.shell, false);
+    }
+  } finally {
+    if (prevPath === undefined) delete process.env.PATH;
+    else process.env.PATH = prevPath;
+    if (process.platform === 'win32') {
+      if (prevWinPath === undefined) delete process.env.Path;
+      else process.env.Path = prevWinPath;
+    }
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('8. Phase 1A: adaptive coldStartTimeoutMs and warming:true across diagnostics, references, codeActions & MCP', async () => {
+  const wsDir = makeTempDir('amr-lsp-p1a-cold-');
+  const timers = [];
+  const makeDelayedSpawn = ({ initDelayMs = 130, opDelayMs = 90, didChangeDelayMs = 220 } = {}) => () => {
+    const proc = new EventEmitter();
+    proc.killed = false;
+    proc.stdout = new EventEmitter();
+    proc.stderr = new EventEmitter();
+    proc.stdin = new EventEmitter();
+    proc.stdin.destroyed = false;
+    proc.stdin.destroy = () => { proc.stdin.destroyed = true; };
+    proc.stdout.destroy = () => {};
+    proc.stderr.destroy = () => {};
+    proc.kill = () => { proc.killed = true; proc.emit('exit', 0); };
+    proc.unref = () => {};
+    proc.stdin.write = (chunk) => {
+      const dec = new LspFrameDecoder();
+      for (const msg of dec.push(chunk)) {
+        if (msg.method === 'initialize') {
+          timers.push(setTimeout(() => {
+            if (!proc.killed) proc.stdout.emit('data', encodeLspMessage({ jsonrpc: '2.0', id: msg.id, result: { capabilities: {} } }));
+          }, initDelayMs));
+        } else if (msg.method === 'textDocument/didOpen') {
+          const uri = msg.params.textDocument.uri;
+          timers.push(setTimeout(() => {
+            if (!proc.killed) {
+              proc.stdout.emit('data', encodeLspMessage({
+                jsonrpc: '2.0',
+                method: 'textDocument/publishDiagnostics',
+                params: { uri, diagnostics: [{ severity: 1, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 4 } }, source: 'ts', message: 'Cold diag err' }] },
+              }));
+            }
+          }, opDelayMs));
+        } else if (msg.method === 'textDocument/didChange') {
+          const uri = msg.params.textDocument.uri;
+          const ver = msg.params.textDocument.version;
+          timers.push(setTimeout(() => {
+            if (!proc.killed) {
+              proc.stdout.emit('data', encodeLspMessage({
+                jsonrpc: '2.0',
+                method: 'textDocument/publishDiagnostics',
+                params: { uri, version: ver, diagnostics: [] },
+              }));
+            }
+          }, didChangeDelayMs));
+        } else if (msg.method === 'textDocument/references' || msg.method === 'textDocument/definition') {
+          const uri = msg.params.textDocument.uri;
+          timers.push(setTimeout(() => {
+            if (!proc.killed) proc.stdout.emit('data', encodeLspMessage({ jsonrpc: '2.0', id: msg.id, result: [{ uri, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 3 } } }] }));
+          }, opDelayMs));
+        } else if (msg.method === 'textDocument/hover') {
+          timers.push(setTimeout(() => {
+            if (!proc.killed) proc.stdout.emit('data', encodeLspMessage({ jsonrpc: '2.0', id: msg.id, result: { contents: 'const coldOk: number' } }));
+          }, opDelayMs));
+        } else if (msg.method === 'textDocument/codeAction') {
+          timers.push(setTimeout(() => {
+            if (!proc.killed) proc.stdout.emit('data', encodeLspMessage({ jsonrpc: '2.0', id: msg.id, result: [{ title: 'Fix cold', kind: 'quickfix' }] }));
+          }, opDelayMs));
+        } else if (msg.method === 'shutdown') {
+          proc.stdout.emit('data', encodeLspMessage({ jsonrpc: '2.0', id: msg.id, result: null }));
+        } else if (msg.method === 'exit') {
+          proc.killed = true;
+          proc.emit('exit', 0);
+        }
+      }
+      return true;
+    };
+    return proc;
+  };
+
+  fs.writeFileSync(path.join(wsDir, 'app.ts'), 'export const coldOk = 1;\n', 'utf8');
+  const override = { tsserver: { serverName: 'slow-mock-ts', command: 'slow-mock-ts', args: [] } };
+  const warmMgr = new LspBridgeManager({ serverCmdOverride: override, spawnFn: makeDelayedSpawn({ initDelayMs: 260 }) });
+  const coldDiagMgr = new LspBridgeManager({ serverCmdOverride: override, spawnFn: makeDelayedSpawn({ initDelayMs: 130, opDelayMs: 90, didChangeDelayMs: 260 }) });
+  const coldRefMgr = new LspBridgeManager({ serverCmdOverride: override, spawnFn: makeDelayedSpawn({ initDelayMs: 130, opDelayMs: 90 }) });
+  const coldActMgr = new LspBridgeManager({ serverCmdOverride: override, spawnFn: makeDelayedSpawn({ initDelayMs: 130, opDelayMs: 90 }) });
+
+  try {
+    // 1. Strict short timeoutMs without coldStartTimeoutMs returns ok:true, available:true, warming:true on ALL 3 methods
+    const wDiag = await warmMgr.checkFileDiagnostics(wsDir, 'app.ts', 'export const coldOk = 1;\n', { timeoutMs: 45 });
+    assert.equal(wDiag.ok, true);
+    assert.equal(wDiag.available, true);
+    assert.equal(wDiag.warming, true);
+
+    const wRef = await warmMgr.queryReferencesAndHover(wsDir, 'app.ts', 0, 13, { timeoutMs: 45 });
+    assert.equal(wRef.ok, true);
+    assert.equal(wRef.available, true);
+    assert.equal(wRef.warming, true);
+
+    const wAct = await warmMgr.requestFastCodeActions(wsDir, 'app.ts', { timeoutMs: 45 });
+    assert.equal(wAct.ok, true);
+    assert.equal(wAct.available, true);
+    assert.equal(wAct.warming, true);
+
+    // 2. Adaptive coldStartTimeoutMs succeeds on cold start despite tight warm timeoutMs:60, then enforces warm timeoutMs once initialized
+    const dCold = await coldDiagMgr.checkFileDiagnostics(wsDir, 'app.ts', 'export const coldOk = 1;\n', {
+      timeoutMs: 60,
+      coldStartTimeoutMs: 900,
+      waitFresh: true,
+    });
+    assert.equal(dCold.ok, true);
+    assert.equal(dCold.warming, undefined);
+    assert.equal(dCold.errorCount, 1);
+
+    const tWarmStart = Date.now();
+    const dWarmTight = await coldDiagMgr.checkFileDiagnostics(wsDir, 'app.ts', 'export const coldOk = 2;\n', {
+      timeoutMs: 60,
+      coldStartTimeoutMs: 900,
+      waitFresh: true,
+    });
+    const warmElapsed = Date.now() - tWarmStart;
+    assert.equal(dWarmTight.stale, true, 'Once warm, coldStartTimeoutMs must NOT extend wait beyond warm timeoutMs');
+    assert.ok(warmElapsed < 220, `Warm diagnostics must respect 60ms budget (took ${warmElapsed}ms)`);
+
+    const rCold = await coldRefMgr.queryReferencesAndHover(wsDir, 'app.ts', 0, 13, {
+      timeoutMs: 60,
+      coldStartTimeoutMs: 900,
+    });
+    assert.equal(rCold.ok, true);
+    assert.equal(rCold.warming, undefined);
+    assert.match(rCold.hover, /coldOk: number/);
+
+    const aCold = await coldActMgr.requestFastCodeActions(wsDir, 'app.ts', {
+      timeoutMs: 60,
+      coldStartTimeoutMs: 900,
+    });
+    assert.equal(aCold.ok, true);
+    assert.equal(aCold.warming, undefined);
+    assert.equal(aCold.actions.length, 1);
+
+    // 3. MCP lsp_* tools pass adaptive coldStartTimeoutMs:3500 when timeoutMs omitted & preserve warming:true JSON
+    const seenOpts = [];
+    const stubBridge = {
+      checkFileDiagnostics: async (_ws, _f, _txt, opts) => {
+        seenOpts.push(['diag', opts]);
+        return { ok: true, available: true, warming: true, diagnostics: [], errorCount: 0, warningCount: 0, formattedAlert: '' };
+      },
+      queryReferencesAndHover: async (_ws, _f, _l, _c, opts) => {
+        seenOpts.push(['ref', opts]);
+        return { ok: true, available: true, warming: true, hover: '', definitions: [], references: [] };
+      },
+      requestFastCodeActions: async (_ws, _f, opts) => {
+        seenOpts.push(['act', opts]);
+        return { ok: true, available: true, warming: true, actions: [], appliedText: '' };
+      },
+    };
+    const isoSettings = { enabled: false, lspBridgeEnabled: true };
+    const mDiag = await executeMcpTool('lsp_diagnostics', { workspaceRoot: wsDir, filePath: 'app.ts' }, { lspBridge: stubBridge, settings: isoSettings });
+    const mRef = await executeMcpTool('lsp_references', { workspaceRoot: wsDir, filePath: 'app.ts', line: 1 }, { lspBridge: stubBridge, settings: isoSettings });
+    const mAct = await executeMcpTool('lsp_code_actions', { workspaceRoot: wsDir, filePath: 'app.ts' }, { lspBridge: stubBridge, settings: isoSettings });
+    for (const out of [mDiag, mRef, mAct]) {
+      assert.equal(out.isError, false);
+      const parsed = JSON.parse(out.text);
+      assert.equal(parsed.available, true);
+      assert.equal(parsed.warming, true);
+    }
+    assert.equal(seenOpts[0][1].timeoutMs, 350);
+    assert.equal(seenOpts[0][1].coldStartTimeoutMs, 3500);
+    assert.equal(seenOpts[1][1].timeoutMs, 550);
+    assert.equal(seenOpts[1][1].coldStartTimeoutMs, 3500);
+    assert.equal(seenOpts[2][1].timeoutMs, 550);
+    assert.equal(seenOpts[2][1].coldStartTimeoutMs, 3500);
+
+    // Explicit timeoutMs omits coldStartTimeoutMs
+    await executeMcpTool('lsp_diagnostics', { workspaceRoot: wsDir, filePath: 'app.ts', timeoutMs: 80 }, { lspBridge: stubBridge, settings: isoSettings });
+    assert.equal(seenOpts[3][1].timeoutMs, 80);
+    assert.equal(seenOpts[3][1].coldStartTimeoutMs, undefined);
+  } finally {
+    for (const t of timers) clearTimeout(t);
+    await Promise.allSettled([warmMgr.shutdownAll(), coldDiagMgr.shutdownAll(), coldRefMgr.shutdownAll(), coldActMgr.shutdownAll()]);
+    fs.rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test('9. Phase 1A live integration: real global TypeScript LSP diagnoses @ts-check .mjs and resolves cross-file references/hover', async (t) => {
+  const tmpWs = makeTempDir('amr-lsp-live-mjs-');
+  const cmd = resolveLspServerCommand('tsserver', tmpWs);
+  if (!cmd || !cmd.available) {
+    fs.rmSync(tmpWs, { recursive: true, force: true });
+    t.skip('No global TypeScript LSP server available in PATH');
+    return;
+  }
+
+  const manager = new LspBridgeManager({ idleUnloadMs: 30_000 });
+  try {
+    assert.equal(cmd.shell, false, 'Live TypeScript LSP must launch without shell:true');
+    fs.writeFileSync(
+      path.join(tmpWs, 'jsconfig.json'),
+      JSON.stringify({
+        compilerOptions: {
+          target: 'ES2024',
+          module: 'NodeNext',
+          moduleResolution: 'NodeNext',
+          allowJs: true,
+          checkJs: false,
+          noEmit: true,
+        },
+      }, null, 2),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpWs, 'lib.mjs'),
+      '/** @param {number} a @param {number} b */\nexport function addNums(a, b) { return a + b; }\n',
+      'utf8'
+    );
+    const badSrc = [
+      '// @ts-check',
+      "import { addNums } from './lib.mjs';",
+      '/** @type {number} */',
+      "export const badVal = 'oops';",
+      'export const total = addNums(2, 3);',
+      '',
+    ].join('\n');
+    fs.writeFileSync(path.join(tmpWs, 'app.mjs'), badSrc, 'utf8');
+
+    const diagRes = await manager.checkFileDiagnostics(tmpWs, 'app.mjs', badSrc, {
+      timeoutMs: 350,
+      coldStartTimeoutMs: 5000,
+      waitFresh: true,
+    });
+    assert.equal(diagRes.ok, true);
+    assert.equal(diagRes.available, true);
+    assert.ok(diagRes.errorCount >= 1, `Expected >=1 type error on // @ts-check .mjs, got: ${JSON.stringify(diagRes)}`);
+    assert.ok(
+      diagRes.diagnostics.some((d) => /2322/.test(String(d.code)) || /not assignable to type 'number'/i.test(d.message)),
+      `Expected TS2322 mismatch diagnostic, got: ${JSON.stringify(diagRes.diagnostics)}`
+    );
+
+    const refRes = await manager.queryReferencesAndHover(tmpWs, 'app.mjs', 5, 23, {
+      oneBased: true,
+      timeoutMs: 550,
+      coldStartTimeoutMs: 5000,
+    });
+    assert.equal(refRes.ok, true);
+    assert.equal(refRes.available, true);
+    assert.ok(refRes.references.length >= 2, `Expected >=2 references for addNums across .mjs files, got: ${JSON.stringify(refRes.references)}`);
+    assert.ok(refRes.references.some((r) => r.file === 'lib.mjs'), `Expected reference in lib.mjs, got: ${JSON.stringify(refRes.references)}`);
+    assert.match(refRes.hover, /addNums/, `Expected hover signature for addNums, got: ${JSON.stringify(refRes.hover)}`);
+  } finally {
+    await manager.shutdownAll();
+    try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); } catch {}
   }
 });

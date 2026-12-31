@@ -5,10 +5,18 @@
  *              inside Node.js native `--permission` sandbox with least-privilege FS/process flags.
  */
 
-import { existsSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { existsSync, realpathSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_PLUGIN_ROOT, runSandboxedNodeScript } from '../core/sandbox-launcher.mjs';
+import {
+  DEFAULT_PLUGIN_ROOT,
+  buildSandboxedNodeArgs,
+  filterPermissionWarningNoise,
+  normalizeSandboxPath,
+  runSandboxedNodeScript,
+} from '../core/sandbox-launcher.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const PLUGIN_ROOT = DEFAULT_PLUGIN_ROOT;
@@ -56,12 +64,123 @@ function pushWriteTarget(writeRoots, filePath) {
   }
 }
 
+const NATIVE_LINTER_WIN_CANDIDATES = Object.freeze([
+  ['oxlint.cmd', 'oxlint.exe'],
+  ['biome.cmd', 'biome.exe'],
+  ['ruff.exe', 'ruff.cmd'],
+]);
+const NATIVE_LINTER_POSIX_CANDIDATES = Object.freeze([['oxlint'], ['biome'], ['ruff']]);
+
+function isSafeNativeBinReadDir(rawDir, { platform = process.platform, canonHome = '' } = {}) {
+  if (typeof rawDir !== 'string' || !rawDir.trim() || isRawUnsafePath(rawDir)) return '';
+  let canonDir = '';
+  try {
+    const real = typeof realpathSync.native === 'function' ? realpathSync.native(rawDir) : realpathSync(rawDir);
+    canonDir = normalizeSandboxPath(real, platform);
+  } catch {
+    return '';
+  }
+  // Reject filesystem / drive roots (`/`, `C:\`, etc.) and non-directories
+  if (!canonDir || dirname(canonDir) === canonDir) return '';
+  try {
+    if (!statSync(canonDir).isDirectory()) return '';
+  } catch {
+    return '';
+  }
+  // Reject $HOME / os.homedir() and any ancestor of $HOME (e.g. `C:\Users`, `/home`, `/Users`)
+  if (canonHome) {
+    const normDir = platform === 'win32' ? canonDir.toLowerCase() : canonDir;
+    const normHome = platform === 'win32' ? canonHome.toLowerCase() : canonHome;
+    if (normDir === normHome) return '';
+    const relToHome = relative(normDir, normHome);
+    if (relToHome && relToHome !== '..' && !relToHome.startsWith('..\\') && !relToHome.startsWith('../') && !isAbsolute(relToHome)) {
+      return '';
+    }
+  }
+  return canonDir;
+}
+
+/**
+ * Discovers canonicalized, least-privilege read-only parent directories of global native linters
+ * (`oxlint`, `biome`, `ruff`) found on PATH. Strictly rejects wildcards, UNC/unsafe paths,
+ * filesystem/drive roots, and `$HOME` (or its ancestors).
+ * @param {{ env?: NodeJS.ProcessEnv, platform?: string, homeDir?: string }} [opts={}]
+ * @returns {string[]}
+ */
+export function resolveNativeToolReadRoots(opts = {}) {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const env = safeOpts.env !== undefined ? safeOpts.env : process.env;
+  const platform = typeof safeOpts.platform === 'string' && safeOpts.platform ? safeOpts.platform : process.platform;
+  const homeDir = safeOpts.homeDir !== undefined ? safeOpts.homeDir : homedir();
+  const safeEnv = env && typeof env === 'object' ? env : {};
+  const rawPath = String(safeEnv.PATH || safeEnv.Path || '');
+  if (!rawPath) return [];
+  const pathDelim = platform === 'win32' ? ';' : ':';
+  const pathDirs = rawPath
+    .split(pathDelim)
+    .map((entry) => entry.trim().replace(/^"+|"+$/g, '').trim())
+    .filter((entry) => Boolean(entry) && !isRawUnsafePath(entry) && isAbsolute(entry));
+  if (pathDirs.length === 0) return [];
+
+  let canonHome = '';
+  if (typeof homeDir === 'string' && homeDir.trim()) {
+    try {
+      const realHome = typeof realpathSync.native === 'function' ? realpathSync.native(homeDir) : realpathSync(homeDir);
+      canonHome = normalizeSandboxPath(realHome, platform);
+    } catch {
+      try {
+        canonHome = normalizeSandboxPath(homeDir, platform);
+      } catch {
+        canonHome = '';
+      }
+    }
+  }
+
+  const toolGroups = platform === 'win32' ? NATIVE_LINTER_WIN_CANDIDATES : NATIVE_LINTER_POSIX_CANDIDATES;
+  const roots = [];
+  const seen = new Set();
+  const pushSafeDir = (dirCandidate) => {
+    const safeDir = isSafeNativeBinReadDir(dirCandidate, { platform, canonHome });
+    if (!safeDir) return;
+    const key = platform === 'win32' ? safeDir.toLowerCase() : safeDir;
+    if (seen.has(key)) return;
+    seen.add(key);
+    roots.push(safeDir);
+  };
+
+  for (const binNames of toolGroups) {
+    let foundTool = false;
+    for (const dir of pathDirs) {
+      for (const binName of binNames) {
+        const candidate = join(dir, binName);
+        try {
+          if (!existsSync(candidate) || !statSync(candidate).isFile()) continue;
+          const realBin = typeof realpathSync.native === 'function' ? realpathSync.native(candidate) : realpathSync(candidate);
+          normalizeSandboxPath(realBin, platform);
+          pushSafeDir(dirname(candidate));
+          pushSafeDir(dirname(realBin));
+          foundTool = true;
+          break;
+        } catch {
+          continue;
+        }
+      }
+      if (foundTool) break;
+    }
+  }
+
+  return roots;
+}
+
 /**
  * Parses wrapper CLI arguments and computes least-privilege sandbox options for `stress` or `github`.
  * @param {string[]} [argv=[]]
- * @param {{ cwd?: string, pluginRoot?: string }} [opts={}]
+ * @param {{ cwd?: string, pluginRoot?: string, env?: NodeJS.ProcessEnv, platform?: string, homeDir?: string }} [opts={}]
  */
-export function resolveSandboxedAuditPlan(argv = [], { cwd = process.cwd(), pluginRoot = PLUGIN_ROOT } = {}) {
+export function resolveSandboxedAuditPlan(
+  argv = [],
+  { cwd = process.cwd(), pluginRoot = PLUGIN_ROOT, env = process.env, platform = process.platform, homeDir = homedir() } = {}
+) {
   const rawArgs = Array.isArray(argv) ? argv.map((a) => String(a)) : [];
   let auditor = '';
   let noSandbox = false;
@@ -181,9 +300,19 @@ export function resolveSandboxedAuditPlan(argv = [], { cwd = process.cwd(), plug
     }
   }
 
+  const hasNativeTools = forwarded.includes('--native') || forwarded.includes('--deep');
   const readRoots = [];
   if (allowPath) readRoots.push(isRawUnsafePath(allowPath) ? allowPath : dirname(allowPath));
   if (ratchetPath) readRoots.push(isRawUnsafePath(ratchetPath) ? ratchetPath : dirname(ratchetPath));
+  if (hasNativeTools) {
+    const seenReadRoots = new Set(readRoots.map((r) => (platform === 'win32' ? r.toLowerCase() : r)));
+    for (const toolRoot of resolveNativeToolReadRoots({ env, platform, homeDir })) {
+      const key = platform === 'win32' ? toolRoot.toLowerCase() : toolRoot;
+      if (seenReadRoots.has(key)) continue;
+      seenReadRoots.add(key);
+      readRoots.push(toolRoot);
+    }
+  }
 
   const writeRoots = [];
   if (outputPath) pushWriteTarget(writeRoots, outputPath);
@@ -213,6 +342,7 @@ export function resolveSandboxedAuditPlan(argv = [], { cwd = process.cwd(), plug
       allowChildProcess: true,
       allowWorker: true,
       allowNet: false,
+      allowAddons: hasNativeTools,
       noSandbox,
     },
   };
@@ -233,8 +363,15 @@ function printUsage() {
 
 const isMain = (() => {
   if (!process.argv[1]) return false;
-  const self = resolve(__filename);
-  const arg = resolve(process.argv[1]);
+  const canonical = (p) => {
+    try {
+      return typeof realpathSync.native === 'function' ? realpathSync.native(p) : realpathSync(p);
+    } catch {
+      return resolve(p);
+    }
+  };
+  const self = canonical(__filename);
+  const arg = canonical(process.argv[1]);
   return process.platform === 'win32' ? self.toLowerCase() === arg.toLowerCase() : self === arg;
 })();
 
@@ -245,8 +382,75 @@ function buildSandboxedStressEnv(baseEnv = process.env) {
   return env;
 }
 
+function filterNativeAddonPermNoise(stderrText = '') {
+  const base = filterPermissionWarningNoise(stderrText);
+  if (!base) return '';
+  const hasTrailingNewline = /\r?\n$/.test(base);
+  const body = hasTrailingNewline ? base.replace(/\r?\n$/, '') : base;
+  const lines = body.split(/\r?\n/);
+  const kept = [];
+  let prevFilteredAddonWarn = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const isAddonWarn =
+      !trimmed.includes('ERR_ACCESS_DENIED') &&
+      (/^\(node:\d+\)\s+\[PERM0001\]\s+SecurityWarning:/.test(trimmed) ||
+        /^(?:\(node:\d+\)\s+)?SecurityWarning:\s+The flag --allow-addons\b/.test(trimmed));
+    if (isAddonWarn) {
+      prevFilteredAddonWarn = true;
+      continue;
+    }
+    if (prevFilteredAddonWarn && /^\(Use `node --trace-warnings \.\.\.` to show where the warning was created\)\s*$/.test(trimmed)) {
+      prevFilteredAddonWarn = false;
+      continue;
+    }
+    prevFilteredAddonWarn = false;
+    kept.push(line);
+  }
+  if (kept.length === 0 || kept.every((l) => l === '')) return '';
+  return kept.join('\n') + (hasTrailingNewline ? '\n' : '');
+}
+
+function canonicalizeCwd(cwd = process.cwd()) {
+  try {
+    return typeof realpathSync.native === 'function' ? realpathSync.native(cwd) : realpathSync(cwd);
+  } catch {
+    return resolve(cwd);
+  }
+}
+
+function runSandboxedWithOptionalAddons(opts) {
+  if (!opts.allowAddons || opts.noSandbox) {
+    return runSandboxedNodeScript(opts);
+  }
+  const built = buildSandboxedNodeArgs(opts);
+  if (!built.ok) {
+    return { ok: false, status: 1, error: built.error };
+  }
+  const args = built.sandboxed ? [built.args[0], '--allow-addons', ...built.args.slice(1)] : built.args;
+  const res = spawnSync(process.execPath, args, {
+    cwd: opts.cwd || process.cwd(),
+    env: opts.env || process.env,
+    encoding: 'utf8',
+    windowsHide: true,
+    maxBuffer: 64 * 1024 * 1024,
+    stdio: ['inherit', 'pipe', 'pipe'],
+  });
+  const rawStdout = typeof res.stdout === 'string' ? res.stdout : '';
+  const rawStderr = typeof res.stderr === 'string' ? res.stderr : '';
+  const stderr = filterNativeAddonPermNoise(rawStderr);
+  if (rawStdout) process.stdout.write(rawStdout);
+  if (stderr) process.stderr.write(stderr);
+  if (res.error) {
+    return { ok: false, status: 1, error: res.error.message || String(res.error) };
+  }
+  const status = typeof res.status === 'number' ? res.status : (res.signal ? 1 : 0);
+  return { ok: status === 0 && !res.signal, status };
+}
+
 if (isMain) {
-  const plan = resolveSandboxedAuditPlan(process.argv.slice(2));
+  const effectiveCwd = canonicalizeCwd(process.cwd());
+  const plan = resolveSandboxedAuditPlan(process.argv.slice(2), { cwd: effectiveCwd });
   if (plan.help) {
     printUsage();
     process.exitCode = 0;
@@ -263,9 +467,9 @@ if (isMain) {
     const env = plan.auditor === 'stress' && !plan.noSandbox
       ? buildSandboxedStressEnv(process.env)
       : process.env;
-    const res = runSandboxedNodeScript({
+    const res = runSandboxedWithOptionalAddons({
       ...plan.launchOpts,
-      cwd: process.cwd(),
+      cwd: effectiveCwd,
       env,
       inheritOutput: true,
       filterStderr: true,

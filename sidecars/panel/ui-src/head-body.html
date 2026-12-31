@@ -1175,7 +1175,7 @@
               <input type="number" id="inp-gpuContextTokens" class="lg-input" min="2048" max="65536" step="1024" placeholder="4096" aria-label="Окно контекста Ollama (gpuContextTokens)" title="Окно контекста Ollama (gpuContextTokens)" style="width:46%;" />
             </div>
           </div>
-          <label style="display:flex; flex-direction:column; gap:3px;" title="Квантование KV-кэша Ollama: Авто использует q8_0 до 32K и переключается на q4_0 от 32K (до 64K при >=12 ГБ VRAM)">
+          <label style="display:flex; flex-direction:column; gap:3px;" title="Квантование KV-кэша Ollama: Авто использует q8_0 до 32K и переключается на q4_0 от 32K (до 64K при ≥12 ГБ VRAM)">
             <span>KV-кэш Ollama (<code>gpuKvCacheType</code>):</span>
             <select id="sel-gpuKvCacheType" class="lg-input" data-change-action="setGpuKvCacheType" aria-label="Квантование KV-кэша Ollama (gpuKvCacheType)">
               <option value="auto">Авто (q8_0 / q4_0 ≥32K)</option>
@@ -1402,12 +1402,12 @@
                     <span class="toggle-chip-sub">в длинной паузе</span>
                   </span>
                 </label>
-                <label class="toggle-chip" title="Что делает: подключает языковые серверы (TypeScript/Python/Go/Rust) для проверки типов и поиска всех мест использования символа.
+                <label class="toggle-chip" id="lspBridgeChip" title="Что делает: подключает языковые серверы (TypeScript/Python/Go/Rust) для проверки типов и поиска всех мест использования символа.
 Зачем: агент сразу видит ошибки компиляции и все точки вызова до окончания хода.">
                   <input type="checkbox" id="chk-lspBridgeEnabled" data-action="toggleOption" data-key="lspBridgeEnabled" />
                   <span class="toggle-chip-text">
-                    <span class="toggle-chip-title">Живой LSP-мост</span>
-                    <span class="toggle-chip-sub">типы &lt;50 мс</span>
+                    <span class="toggle-chip-title"><span class="chip-status-dot is-off" id="lspBridgeDot" aria-hidden="true"></span><span class="toggle-chip-title-text">Живой LSP-мост</span></span>
+                    <span class="toggle-chip-sub" id="lspBridgeSub">типы &lt;50 мс</span>
                   </span>
                 </label>
                 <label class="toggle-chip" title="Что делает: при запуске программ через ag watch перехватывает падения и стектрейсы и выводит плашку с кнопкой «В Композер».
@@ -1945,12 +1945,12 @@
                   <span class="toggle-chip-sub">Blast Radius</span>
                 </span>
               </label>
-              <label class="toggle-chip" title="Что делает: сразу после правки запускает быструю проверку синтаксиса/типов и обновляет RAM-индекс.
+              <label class="toggle-chip" id="selfVerifyChip" title="Что делает: сразу после правки запускает быструю проверку синтаксиса/типов и обновляет RAM-индекс.
 Зачем: ловит ошибки компиляции в тот же момент, когда они появились.">
                 <input type="checkbox" id="chk-selfVerify" data-action="toggleOption" data-key="selfVerify" />
                 <span class="toggle-chip-text">
-                  <span class="toggle-chip-title">Self-Verify AST/TS</span>
-                  <span class="toggle-chip-sub">авто-проверка</span>
+                  <span class="toggle-chip-title"><span class="chip-status-dot is-off" id="selfVerifyLinterDot" aria-hidden="true"></span><span class="toggle-chip-title-text">Self-Verify AST/TS</span></span>
+                  <span class="toggle-chip-sub" id="selfVerifySub">авто-проверка</span>
                 </span>
               </label>
               <label class="toggle-chip" title="Что делает: следит за сериями последовательных правок и предупреждает, если фиксы вызывают новые ошибки.
