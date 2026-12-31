@@ -1113,12 +1113,16 @@ export async function enrichCompactionDigestWithGpu(digestRes, { timeoutMs = 450
   try {
     const workPromise = (async () => {
       try {
-        const { distillText, loadGpuConfig } = _loadGpuEngine
+        const gpuMod = _loadGpuEngine
           ? await _loadGpuEngine()
           : await import('./local-gpu-engine.mjs');
+        const { distillText, loadGpuConfig, isGpuChatEnabled } = gpuMod;
         if (timedOut) return digestRes;
         const cfg = loadGpuConfig();
-        if (!cfg.gpuEnabled || !cfg.gpuAutoDistillLogs) {
+        const chatEnabled = typeof isGpuChatEnabled === 'function'
+          ? isGpuChatEnabled(cfg)
+          : Boolean(cfg?.gpuEnabled && !/^(?:disabled|off|none)$/i.test(String(cfg?.gpuChatModel || '').trim()));
+        if (!chatEnabled || !cfg.gpuAutoDistillLogs) {
           return digestRes;
         }
         const remainingMs = budgetMs - (Date.now() - startedAt);

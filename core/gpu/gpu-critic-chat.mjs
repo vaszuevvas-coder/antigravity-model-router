@@ -12,6 +12,8 @@ import {
   clampInt,
   computeOllamaSpeedMetrics,
   gpuRuntime,
+  isGpuChatEnabled,
+  isGpuModelDisabled,
   isLocalChatActive,
   loadGpuConfig,
   ollamaHttpJson,
@@ -508,7 +510,7 @@ export async function critiqueEditedDiffLocally(opts = {}) {
   }
 
   const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
-  if (!cfg.gpuEnabled || cfg.gpuPostEditCritic === false || !newText) {
+  if (!isGpuChatEnabled(cfg) || cfg.gpuPostEditCritic === false || !newText) {
     return { ok: true, hasBug: false, source: 'cpu_ref_guard', issues: [], alert: '' };
   }
 
@@ -1143,7 +1145,19 @@ export async function verifyChatClaimsLocally(rawOpts = {}) {
     return { ok: false, aborted: true, verified: true, unsupportedClaims: [], error: 'Ollama request aborted' };
   }
   const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
-  if ((cfgOverride && cfgOverride.gpuEnabled === false) || (!httpJsonFn && !cfg.gpuEnabled)) {
+  const requestedModel = model || cfg.gpuChatModel;
+  if (isGpuModelDisabled(requestedModel)) {
+    return {
+      ok: false,
+      disabled: true,
+      skipped: true,
+      reason: 'chat_model_disabled',
+      verified: true,
+      unsupportedClaims: [],
+      error: 'Local GPU chat model is disabled',
+    };
+  }
+  if ((cfgOverride && cfgOverride.gpuEnabled === false) || (!httpJsonFn && !isGpuChatEnabled(cfg))) {
     return { ok: false, verified: true, skippedGpuDisabled: true, unsupportedClaims: [], error: 'GPU disabled' };
   }
   if (!httpJsonFn && gpuRuntime.ollamaOfflineUntilTs > Date.now()) {
@@ -1288,6 +1302,16 @@ export async function runLocalProjectChat(rawOpts = {}) {
       skippedGpuDisabled: true,
       answer: '',
       error: isEnReply ? 'Local GPU engine is disabled in settings' : 'Локальный GPU-движок выключен в настройках',
+    };
+  }
+  if (!isGpuChatEnabled(cfg)) {
+    return {
+      ok: false,
+      disabled: true,
+      skipped: true,
+      reason: 'chat_model_disabled',
+      answer: '',
+      error: isEnReply ? 'Local GPU chat model is disabled in settings' : 'Локальная чат-модель GPU отключена в настройках',
     };
   }
 
@@ -1999,11 +2023,21 @@ export async function generateIdleModuleSymbolCard(rawOpts = {}) {
   }
 
   const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
+  if (isGpuModelDisabled(cfg.gpuChatModel)) {
+    return {
+      ok: false,
+      aborted: false,
+      disabled: true,
+      skipped: true,
+      reason: 'chat_model_disabled',
+      error: 'Local GPU chat model is disabled',
+    };
+  }
   if (cfgOverride && cfgOverride.gpuEnabled === false) {
     return { ok: false, aborted: false, skippedGpuDisabled: true, error: 'GPU disabled' };
   }
   if (!httpJsonFn) {
-    if (!cfg.gpuEnabled) {
+    if (!isGpuChatEnabled(cfg)) {
       return { ok: false, aborted: false, skippedGpuDisabled: true, error: 'GPU disabled' };
     }
     if (isLocalChatActive()) {
@@ -2212,11 +2246,22 @@ export async function reviewGitDiffHunkLocally(rawOpts = {}) {
   }
 
   const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
+  if (isGpuModelDisabled(cfg.gpuChatModel)) {
+    return {
+      ok: false,
+      aborted: false,
+      disabled: true,
+      skipped: true,
+      reason: 'chat_model_disabled',
+      findings: [],
+      error: 'Local GPU chat model is disabled',
+    };
+  }
   if (cfgOverride && cfgOverride.gpuEnabled === false) {
     return { ok: false, aborted: false, skippedGpuDisabled: true, findings: [], error: 'GPU disabled' };
   }
   if (!httpJsonFn) {
-    if (!cfg.gpuEnabled) {
+    if (!isGpuChatEnabled(cfg)) {
       return { ok: false, aborted: false, skippedGpuDisabled: true, findings: [], error: 'GPU disabled' };
     }
     if (isLocalChatActive()) {
@@ -2444,7 +2489,19 @@ export async function consolidateMemoryEpisodesLocally(rawOpts = {}) {
   }
 
   const cfg = loadGpuConfig(cfgOverride || {});
-  if (!cfg.gpuEnabled && !httpJsonFn) {
+  if (isGpuModelDisabled(cfg.gpuChatModel)) {
+    return {
+      ok: false,
+      aborted: false,
+      disabled: true,
+      skipped: true,
+      reason: 'chat_model_disabled',
+      candidates: [],
+      rejected: [],
+      error: 'Local GPU chat model is disabled',
+    };
+  }
+  if (!isGpuChatEnabled(cfg) && !httpJsonFn) {
     return { ok: false, aborted: false, skippedGpuDisabled: true, candidates: [], rejected: [], error: 'GPU disabled' };
   }
 

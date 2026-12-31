@@ -255,6 +255,7 @@ test('AUD-1014: pollHwLiveTick guards abort/restart with poll sequence token and
 
 test('AUD-1015: afterglow decay timer preserves fresh 4 Hz _hwLiveData and gpuUnitTempPill without triggering drawAllHwB4Static', () => {
   const src = readRepo('sidecars/panel/ui-src/js/03-hardware-gpu.js');
+  const disabledHelper = extractBlock(src, /function isGpuModelDisabledValue\(/, /\n\s*function ensureDepModelOrigTitleSaved\(/);
   const formatHelpers = extractBlock(src, /function formatGpuLiveOpRu\(/, /\n\s*const _hwB4Units = \{/);
   const varsBlock = extractBlock(src, /const _hwB4Units = \{/, /\n\s*function hwB4PrefersReducedMotion\(/);
   const applyBlock = extractBlock(src, /function applyHwLiveFastPayload\(/, /\n\s*async function pollHwLiveTick\(/);
@@ -354,7 +355,7 @@ test('AUD-1015: afterglow decay timer preserves fresh 4 Hz _hwLiveData and gpuUn
   });
 
   vm.runInContext(
-    `${formatHelpers}\n${varsBlock}\n${applyBlock}\n${syncAndDecayBlock}\n` +
+    `${disabledHelper}\n${formatHelpers}\n${varsBlock}\n${applyBlock}\n${syncAndDecayBlock}\n` +
     `this.__liveData = _hwLiveData;\n` +
     `this.__units = _hwB4Units;\n` +
     `this.applyHwLiveFastPayload = applyHwLiveFastPayload;\n` +
@@ -445,6 +446,7 @@ test('AUD-1015: afterglow decay timer preserves fresh 4 Hz _hwLiveData and gpuUn
 
 test('AUD-1016: dismissRealityCheckAlert & applyRealityCheckDowngrade update lastPayloadCache.gpu and suppress stale poll resurrection via checkedAt watermark', async () => {
   const src = readRepo('sidecars/panel/ui-src/js/03-hardware-gpu.js');
+  const disabledHelper = extractBlock(src, /function isGpuModelDisabledValue\(/, /\n\s*function ensureDepModelOrigTitleSaved\(/);
   const rcBlock = extractBlock(
     src,
     /(?:let _dismissedRealityCheck|function renderGpuRealityCheckAlert\()/,
@@ -550,7 +552,7 @@ test('AUD-1016: dismissRealityCheckAlert & applyRealityCheckDowngrade update las
   });
 
   vm.runInContext(
-    `${rcBlock}\n${actionsBlock}\n` +
+    `${disabledHelper}\n${rcBlock}\n${actionsBlock}\n` +
     `this.renderGpuRealityCheckAlert = renderGpuRealityCheckAlert;\n` +
     `this.dismissRealityCheckAlert = dismissRealityCheckAlert;\n` +
     `this.applyRealityCheckDowngrade = applyRealityCheckDowngrade;\n` +

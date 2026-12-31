@@ -777,9 +777,9 @@ export async function maskTerminalOutputSmart(rawOutput = '', exitCode = 0, opti
   }
 
   try {
-    const { distillText, loadGpuConfig } = await import('./local-gpu-engine.mjs');
+    const { distillText, isGpuChatEnabled, loadGpuConfig } = await import('./local-gpu-engine.mjs');
     const cfg = loadGpuConfig();
-    if (!cfg.gpuEnabled || !cfg.gpuAutoDistillLogs) {
+    if (!isGpuChatEnabled(cfg) || !cfg.gpuAutoDistillLogs) {
       return { ...base, gpuDistilled: false };
     }
     const cleanForGpu = cleanTerminalRawText(rawOutput);

@@ -43,6 +43,9 @@ import {
   ensureEmbedModelWarm,
   getGpuStatusSnapshot,
   indexWorkspaceVectors,
+  isGpuChatEnabled,
+  isGpuEmbedEnabled,
+  isGpuModelDisabled,
   loadGpuConfig,
   runLocalProjectChat,
   unloadAllModels,
@@ -398,7 +401,7 @@ async function main() {
     }
 
     const loadedState = loadCliRouterState();
-    const localGpuAvailable = Boolean(loadedState?.gpuEnabled);
+    const localGpuAvailable = Boolean(loadedState?.gpuEnabled && !isGpuModelDisabled(loadedState?.gpuChatModel));
     const subscriptionTier = loadedState?.subscriptionTier === 'ultra' ? 'ultra' : 'pro';
     const triageState = { heavyThreshold: 'L', ...loadedState, subscriptionTier };
 
@@ -938,6 +941,13 @@ async function main() {
           process.exitCode = 1;
           return;
         }
+        const gpuCfg = loadGpuConfig();
+        if (!isGpuEmbedEnabled(gpuCfg)) {
+          const disabled = isGpuModelDisabled(gpuCfg.gpuEmbedModel);
+          console.log(JSON.stringify({ ok: false, disabled, error: disabled ? 'GPU embedding model is disabled in settings' : 'GPU semantic search is disabled in settings' }, null, 2));
+          process.exitCode = 1;
+          return;
+        }
         const res = await indexWorkspaceVectors(ws.absRoot, new Map(ws.files), { maxNewFiles: 500 });
         if (res?.ok && res.cached) {
           await ensureEmbedModelWarm();
@@ -967,7 +977,7 @@ async function main() {
           return;
         }
         const gpuCfg = loadGpuConfig();
-        if (gpuCfg.gpuEnabled && gpuCfg.gpuSemanticSearch) {
+        if (isGpuEmbedEnabled(gpuCfg)) {
           await indexWorkspaceVectors(ws.absRoot, new Map(ws.files), { maxNewFiles: 20 }).catch(() => null);
         }
         const res = await ram.searchSemantic(dir, query, {
@@ -983,6 +993,15 @@ async function main() {
       return;
     }
     if (sub === 'distill') {
+      const gpuCfg = loadGpuConfig();
+      if (!isGpuChatEnabled(gpuCfg)) {
+        console.log(
+          isGpuModelDisabled(gpuCfg.gpuChatModel)
+            ? 'ERROR: Local GPU chat/distill model is disabled in settings.'
+            : 'ERROR: Local GPU engine is disabled in settings.'
+        );
+        process.exit(1);
+      }
       const query = args[2] || '';
       const src = args[3] || '-';
       let res;
@@ -1026,8 +1045,17 @@ async function main() {
           process.exitCode = 1;
           return;
         }
-        const gpuCfg = loadGpuConfig();
-        if (gpuCfg.gpuEnabled && gpuCfg.gpuSemanticSearch) {
+        const chatGpuCfg = loadGpuConfig();
+        if (!isGpuChatEnabled(chatGpuCfg)) {
+          console.error(
+            isGpuModelDisabled(chatGpuCfg.gpuChatModel)
+              ? 'ERROR: Local GPU chat model is disabled in settings.'
+              : 'ERROR: Local GPU engine is disabled in settings.'
+          );
+          process.exitCode = 1;
+          return;
+        }
+        if (isGpuEmbedEnabled(chatGpuCfg)) {
           await indexWorkspaceVectors(ws.absRoot, new Map(ws.files), { maxNewFiles: 20 }).catch(() => null);
         }
         const sem = await ram.searchSemantic(dir, query, {

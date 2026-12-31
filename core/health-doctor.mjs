@@ -9,6 +9,7 @@ import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync } f
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isPidAlive, resolveTunnelCacheDir } from './cache-dir.mjs';
+import { isGpuModelDisabled } from './gpu/gpu-shared-state.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = join(__dirname, '..');
@@ -220,9 +221,12 @@ export function diagnoseRuntimeHealth(opts = {}) {
   }
 
   const gpuEnabled = state?.gpuEnabled === true;
+  const chatModelDisabled = isGpuModelDisabled(state?.gpuChatModel);
+  const embedModelDisabled = isGpuModelDisabled(state?.gpuEmbedModel);
+  const bothGpuModelsDisabled = chatModelDisabled && embedModelDisabled;
   const ollamaInstalled = Boolean(gpuStatus?.ollama?.installed);
   const ollamaRunning = Boolean(gpuStatus?.ollama?.running);
-  if (gpuEnabled && ollamaInstalled && !ollamaRunning) {
+  if (gpuEnabled && !bothGpuModelsDisabled && ollamaInstalled && !ollamaRunning) {
     issues.push({
       id: 'ollama_offline',
       severity: 'high',
@@ -236,7 +240,7 @@ export function diagnoseRuntimeHealth(opts = {}) {
   }
 
   const vramFit = gpuStatus?.vramFit || null;
-  if (gpuEnabled && vramFit && vramFit.selectedChatFits === false) {
+  if (gpuEnabled && !chatModelDisabled && vramFit && vramFit.selectedChatFits === false) {
     const fallbackModel = typeof vramFit.bestFallbackChatModel === 'string'
       ? vramFit.bestFallbackChatModel.trim()
       : '';
@@ -325,8 +329,8 @@ export function diagnoseRuntimeHealth(opts = {}) {
       staleLocksCount: staleLocks.length,
       staleTmpCount: staleTmps.length,
       orphanWorktreesCount: orphanWorktrees.length,
-      ollamaOk: !gpuEnabled || !ollamaInstalled || ollamaRunning,
-      vramFitOk: !gpuEnabled || !vramFit || vramFit.selectedChatFits !== false,
+      ollamaOk: !gpuEnabled || bothGpuModelsDisabled || !ollamaInstalled || ollamaRunning,
+      vramFitOk: !gpuEnabled || chatModelDisabled || !vramFit || vramFit.selectedChatFits !== false,
       ramWarmOk: !ramCold,
     },
     issues,
@@ -490,6 +494,16 @@ export async function applyHealthDoctorFix(opts = {}) {
           : (pruned > 0 ? `Pruned orphaned worktrees: ${pruned}` : 'No orphaned worktrees found'),
       });
     } else if (act === 'start_ollama') {
+      if (isGpuModelDisabled(state?.gpuChatModel) && isGpuModelDisabled(state?.gpuEmbedModel)) {
+        log.push({
+          action: act,
+          ok: true,
+          skipped: true,
+          messageRu: 'Обе локальные модели GPU отключены — запуск Ollama пропущен',
+          messageEn: 'Both local GPU models are disabled — skipping Ollama start',
+        });
+        continue;
+      }
       let ok = false;
       let errMsg = '';
       if (typeof safeOpts.startOllamaFn === 'function') {
@@ -509,6 +523,16 @@ export async function applyHealthDoctorFix(opts = {}) {
         messageEn: ok ? 'Ollama server started' : `Failed to start Ollama${errMsg ? `: ${errMsg}` : ''}`,
       });
     } else if (act === 'apply_vram_fallback') {
+      if (isGpuModelDisabled(state?.gpuChatModel)) {
+        log.push({
+          action: act,
+          ok: true,
+          skipped: true,
+          messageRu: 'Чат-модель отключена пользователем — авто-переключение пропущено',
+          messageEn: 'Chat model is disabled by user — auto-fallback skipped',
+        });
+        continue;
+      }
       const fallback = String(gpuStatus?.vramFit?.bestFallbackChatModel || '').trim();
       let ok = false;
       let errMsg = '';

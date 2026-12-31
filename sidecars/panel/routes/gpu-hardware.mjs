@@ -5,7 +5,7 @@
  */
 
 import { join } from 'node:path';
-import { stopGpuLiveStream } from '../../../core/gpu/gpu-shared-state.mjs';
+import { isGpuModelDisabled, stopGpuLiveStream } from '../../../core/gpu/gpu-shared-state.mjs';
 import { normalizeLang, pickLang } from '../../../core/i18n.mjs';
 import { isSafeCreatableFolderPath, isValidWorkspaceDir } from '../lib/panel-security.mjs';
 import {
@@ -181,7 +181,10 @@ export function registerGpuHardwareRoutes(ctx) {
         const snap = await fetchFreshGpuSnap();
         const curState = loadState();
         const safeModelsOverride = Array.isArray(data?.models)
-          ? data.models.map((m) => String(m || '').trim()).filter((m) => /^[a-z0-9._:/-]{2,128}$/i.test(m)).slice(0, 8)
+          ? data.models
+              .map((m) => String(m || '').trim())
+              .filter((m) => /^[a-z0-9._:/-]{2,128}$/i.test(m) && !isGpuModelDisabled(m))
+              .slice(0, 8)
           : [];
         if (!snap?.ollama?.installed && !snap?.ollama?.running && safeModelsOverride.length === 0) {
           return {
@@ -228,6 +231,14 @@ export function registerGpuHardwareRoutes(ctx) {
         return { ...u, gpu: snap };
       }
       if (action === 'warm') {
+        const curState = loadState();
+        if (isGpuModelDisabled(curState.gpuEmbedModel)) {
+          return {
+            ok: false,
+            disabled: true,
+            error: pickLang(lang, 'Модель поиска (эмбеддингов) отключена в настройках моделей', 'GPU embedding model is disabled in model settings'),
+          };
+        }
         const wsRoot = await resolvePanelWorkspaceFromRequest(data, req);
         if (!isValidWorkspaceDir(wsRoot)) {
           return { ok: false, status: 400, error: pickLang(lang, 'Рабочая папка не найдена или недопустима', 'Workspace directory not found or invalid') };
@@ -255,6 +266,14 @@ export function registerGpuHardwareRoutes(ctx) {
         }
       }
       if (action === 'test_distill') {
+        const curState = loadState();
+        if (isGpuModelDisabled(curState.gpuChatModel)) {
+          return {
+            ok: false,
+            disabled: true,
+            error: pickLang(lang, 'Чат-модель GPU отключена в настройках моделей', 'GPU chat model is disabled in model settings'),
+          };
+        }
         const res = await mod.distillText({
           text: 'ERROR: TypeError: Cannot read properties of undefined (reading "port") at C:/app/server.js:42:11\n    at Module._compile (node:internal/modules/cjs/loader:1562:14)\nStack trace noise repeated 20 times.',
           query: pickLang(lang, 'Какая причина ошибки и в какой строке?', 'What is the root cause and line number?'),
@@ -271,6 +290,15 @@ export function registerGpuHardwareRoutes(ctx) {
           ? data.model.trim()
           : (data?.role === 'embed' ? curState.gpuEmbedModel : curState.gpuChatModel);
         const role = data?.role === 'embed' ? 'embed' : 'chat';
+        if (isGpuModelDisabled(rawModel)) {
+          return {
+            ok: false,
+            disabled: true,
+            error: role === 'embed'
+              ? pickLang(lang, 'Модель поиска (эмбеддингов) отключена в настройках моделей', 'GPU embedding model is disabled in model settings')
+              : pickLang(lang, 'Чат-модель GPU отключена в настройках моделей', 'GPU chat model is disabled in model settings'),
+          };
+        }
         if (typeof mod.verifyPulledModelRealityCheck !== 'function') {
           return { ok: false, error: pickLang(lang, 'Модуль проверки VRAM недоступен', 'VRAM reality check unavailable') };
         }
@@ -304,6 +332,13 @@ export function registerGpuHardwareRoutes(ctx) {
           return { ok: false, error: pickLang(lang, 'Модуль pre-flight бенчмарка MoE недоступен', 'MoE pre-flight benchmark unavailable') };
         }
         const rawModel = typeof data?.model === 'string' && data.model.trim() ? data.model.trim() : curState.gpuChatModel;
+        if (isGpuModelDisabled(rawModel)) {
+          return {
+            ok: false,
+            disabled: true,
+            error: pickLang(lang, 'Чат-модель GPU отключена в настройках моделей', 'GPU chat model is disabled in model settings'),
+          };
+        }
         let updatedState = curState;
         const report = await mod.runMoePreflightBenchmark({
           modelName: rawModel,
@@ -333,6 +368,15 @@ export function registerGpuHardwareRoutes(ctx) {
         const curState = loadState();
         const targetModel = String(data?.model || '').trim();
         const role = data?.role === 'embed' ? 'embed' : 'chat';
+        if (isGpuModelDisabled(targetModel)) {
+          return {
+            ok: false,
+            disabled: true,
+            error: role === 'embed'
+              ? pickLang(lang, 'Нельзя применить отключённую модель эмбеддингов при понижении', 'Cannot apply disabled embedding model during downgrade')
+              : pickLang(lang, 'Нельзя применить отключённую чат-модель при понижении', 'Cannot apply disabled chat model during downgrade'),
+          };
+        }
         if (!/^[a-z0-9][a-z0-9._:/-]{1,95}$/i.test(targetModel) || targetModel.includes('..')) {
           return { ok: false, error: pickLang(lang, 'Некорректное имя модели', 'Invalid model tag') };
         }

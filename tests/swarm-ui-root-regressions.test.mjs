@@ -536,7 +536,8 @@ test('AUD-490: syncGpuModelSelects normalizes loadedMap keys via normPanelOllama
     { chatVramBudgetMb: 6000, capGb: 8 }
   );
   const optTagged = optionsCreated.find((o) => o.value === 'QWEN3:LATEST');
-  assert.equal(optionsCreated.length, 1, 'Tagless qwen3 must deduplicate onto canonical installed QWEN3:LATEST');
+  assert.equal(optionsCreated.length, 2, 'Tagless qwen3 must deduplicate onto canonical installed QWEN3:LATEST (plus Disabled option)');
+  assert.equal(optionsCreated[0].value, 'disabled', 'First option must be Disabled sentinel');
   assert.equal(selChat.value, 'QWEN3:LATEST', 'Dropdown must select canonical installed QWEN3:LATEST');
   assert.ok(optTagged && optTagged.textContent.includes('VRAM 4.0 GB'), 'Mixed-case QWEN3:LATEST must match qwen3:latest in VRAM');
 

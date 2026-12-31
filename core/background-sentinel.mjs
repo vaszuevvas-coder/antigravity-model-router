@@ -32,6 +32,9 @@ import {
   generateLocalCommitSummary,
   getMsSinceLastForegroundGpu,
   isForegroundGpuLeaseActive,
+  isGpuChatEnabled,
+  isGpuEmbedEnabled,
+  isGpuModelDisabled,
   loadGpuConfig,
   preemptBackgroundGpuWork,
   probeNvidiaGpu,
@@ -1923,12 +1926,10 @@ export class BackgroundSentinel {
       return { ok: true, skipped: true, skippedP0Lease: true, findings: [] };
     }
     const mergedGpuOverride = this._mergeStateOverride(opts.cfgOverride);
-    if (!opts.httpJsonFn && !opts.force) {
-      const gpuCfg = loadGpuConfig(mergedGpuOverride || {});
-      if (!gpuCfg.gpuEnabled) {
-        this._applyWsGpuBackoff(wsState, { baseMs: GPU_HARD_SKIP_BACKOFF_MS, minMs: GPU_HARD_SKIP_BACKOFF_MS });
-        return { ok: false, skipped: true, skippedGpuDisabled: true, findings: [] };
-      }
+    const gpuCfg = loadGpuConfig(mergedGpuOverride || {});
+    if (isGpuModelDisabled(gpuCfg.gpuChatModel) || (!opts.httpJsonFn && !opts.force && !isGpuChatEnabled(gpuCfg))) {
+      this._applyWsGpuBackoff(wsState, { baseMs: GPU_HARD_SKIP_BACKOFF_MS, minMs: GPU_HARD_SKIP_BACKOFF_MS });
+      return { ok: false, skipped: true, skippedGpuDisabled: true, findings: [] };
     }
     let rawDiff = typeof opts.diffTextOverride === 'string' ? opts.diffTextOverride : '';
     let gitDiffAttempted = false;
@@ -2137,12 +2138,10 @@ export class BackgroundSentinel {
       return { ok: true, skipped: true, skippedP0Lease: true, indexedNow: 0 };
     }
     const mergedGpuOverride = this._mergeStateOverride(opts.cfgOverride);
-    if (!opts.httpJsonFn && !opts.force) {
-      const gpuCfg = loadGpuConfig(mergedGpuOverride || {});
-      if (!gpuCfg.gpuEnabled) {
-        this._applyWsGpuBackoff(wsState, { baseMs: GPU_HARD_SKIP_BACKOFF_MS, minMs: GPU_HARD_SKIP_BACKOFF_MS });
-        return { ok: false, skipped: true, skippedGpuDisabled: true, indexedNow: 0 };
-      }
+    const gpuCfg = loadGpuConfig(mergedGpuOverride || {});
+    if (isGpuModelDisabled(gpuCfg.gpuChatModel) || (!opts.httpJsonFn && !opts.force && !isGpuChatEnabled(gpuCfg))) {
+      this._applyWsGpuBackoff(wsState, { baseMs: GPU_HARD_SKIP_BACKOFF_MS, minMs: GPU_HARD_SKIP_BACKOFF_MS });
+      return { ok: false, skipped: true, skippedGpuDisabled: true, indexedNow: 0 };
     }
     const wsHash = computeWsHash(absRoot);
     this._ensureCacheDirs();
@@ -2730,16 +2729,17 @@ export class BackgroundSentinel {
     }
 
     const mergedGpuOverride = this._mergeStateOverride(opts.cfgOverride);
-    if (!opts.force && (!opts.httpJsonFn || mergedGpuOverride?.gpuEnabled === false)) {
-      const gpuCfg = loadGpuConfig(mergedGpuOverride || {});
-      if (!gpuCfg.gpuEnabled) {
-        this._applyWsGpuBackoff(wsState, {
-          baseMs: GPU_HARD_SKIP_BACKOFF_MS,
-          minMs: GPU_HARD_SKIP_BACKOFF_MS,
-          nowTs: now,
-        });
-        return { ok: false, skipped: true, skippedGpuDisabled: true, reason: 'gpu_disabled', savedCount: 0, rejectedCount: 0 };
-      }
+    const gpuCfg = loadGpuConfig(mergedGpuOverride || {});
+    if (
+      isGpuModelDisabled(gpuCfg.gpuChatModel) ||
+      (!opts.force && (!opts.httpJsonFn || mergedGpuOverride?.gpuEnabled === false) && !isGpuChatEnabled(gpuCfg))
+    ) {
+      this._applyWsGpuBackoff(wsState, {
+        baseMs: GPU_HARD_SKIP_BACKOFF_MS,
+        minMs: GPU_HARD_SKIP_BACKOFF_MS,
+        nowTs: now,
+      });
+      return { ok: false, skipped: true, skippedGpuDisabled: true, reason: 'gpu_disabled', savedCount: 0, rejectedCount: 0 };
     }
 
     if (!opts.force && (!opts.httpJsonFn || typeof opts.hwProbeFn === 'function')) {
@@ -3599,8 +3599,8 @@ export class BackgroundSentinel {
     }
 
     const gpuCfg = loadGpuConfig(this._mergeStateOverride(opts.gpuCfgOverride) || {});
-    if (!gpuCfg.gpuEnabled || !gpuCfg.gpuSemanticSearch) {
-      return { ok: false, skipped: true, reason: 'gpu_disabled' };
+    if (!isGpuEmbedEnabled(gpuCfg)) {
+      return { ok: false, skipped: true, reason: isGpuModelDisabled(gpuCfg.gpuEmbedModel) ? 'embed_model_disabled' : 'gpu_disabled' };
     }
 
     const probeHwFn = typeof opts.hwProbeFn === 'function' ? opts.hwProbeFn : probeNvidiaGpu;
@@ -3740,7 +3740,7 @@ export class BackgroundSentinel {
               Date.now() - this.lastActivityTs >= 15_000 &&
               getMsSinceLastForegroundGpu() >= 15_000 &&
               Date.now() >= (wsState.gpuBackoffUntilTs || 0) &&
-              loadGpuConfig(this._mergeStateOverride() || {}).gpuEnabled
+              isGpuChatEnabled(loadGpuConfig(this._mergeStateOverride() || {}))
             ) {
               const maybeApplyDaemonGpuBackoff = (res) => {
                 if (!res || res.aborted || res.skippedP0Lease) return;

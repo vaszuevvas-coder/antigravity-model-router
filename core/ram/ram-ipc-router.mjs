@@ -11,6 +11,7 @@ import {
   checkFileSecurity as defaultCheckFileSecurity,
   redactSecretsInText as defaultRedactSecretsInText,
 } from '../security-guard.mjs';
+import { isGpuChatEnabled, isGpuEmbedEnabled, isGpuModelDisabled } from '../gpu/gpu-shared-state.mjs';
 import { isEphemeralTestWorkspace as defaultIsEphemeralTestWorkspace } from '../session-handoff.mjs';
 import {
   getLocalGpuMod,
@@ -611,20 +612,23 @@ export async function dispatchIpcRouteWithDeps(method, url, body = {}, opts = {}
         let triTimer = null;
         try {
           const activeGpu = gpuMod || (await loadLocalGpu());
-          const triBundle = await Promise.race([
-            activeGpu.peekWarmSemanticBundle(ws?.absRoot || wsPath, query, {
-              includeCode: false,
-              includeSkills: false,
-              includeTriage: true,
-              timeoutMs: 120,
-            }).finally(() => {
-              if (triTimer) clearTimeout(triTimer);
-            }),
-            new Promise((resolveRace) => {
-              triTimer = setTimeout(() => resolveRace({ semanticTriage: null }), 135);
-            }),
-          ]);
-          if (triBundle?.semanticTriage?.ok) specTriage = triBundle.semanticTriage;
+          const preGpuCfg = typeof activeGpu?.loadGpuConfig === 'function' ? activeGpu.loadGpuConfig() : null;
+          if (!preGpuCfg || isGpuEmbedEnabled(preGpuCfg)) {
+            const triBundle = await Promise.race([
+              activeGpu.peekWarmSemanticBundle(ws?.absRoot || wsPath, query, {
+                includeCode: false,
+                includeSkills: false,
+                includeTriage: true,
+                timeoutMs: 120,
+              }).finally(() => {
+                if (triTimer) clearTimeout(triTimer);
+              }),
+              new Promise((resolveRace) => {
+                triTimer = setTimeout(() => resolveRace({ semanticTriage: null }), 135);
+              }),
+            ]);
+            if (triBundle?.semanticTriage?.ok) specTriage = triBundle.semanticTriage;
+          }
         } catch {}
       }
       return {
@@ -649,7 +653,8 @@ export async function dispatchIpcRouteWithDeps(method, url, body = {}, opts = {}
       let skillRes = { semanticSkills: [], skillIndexWarm: false, semanticTriage: null };
       if (safeBody.includeSemantic !== false) {
         const activeGpu = gpuMod || (await loadLocalGpu().catch(() => null));
-        if (activeGpu?.peekWarmSemanticSkills) {
+        const preGpuCfg = typeof activeGpu?.loadGpuConfig === 'function' ? activeGpu.loadGpuConfig() : null;
+        if (activeGpu?.peekWarmSemanticSkills && (!preGpuCfg || isGpuEmbedEnabled(preGpuCfg))) {
           skillRes = await Promise.race([
             activeGpu.peekWarmSemanticSkills(query, { topK: 3, timeoutMs: 180, wsAbsRoot: wsPath, includeTriage: true }).finally(() => {
               if (skillTimer) clearTimeout(skillTimer);
@@ -678,7 +683,8 @@ export async function dispatchIpcRouteWithDeps(method, url, body = {}, opts = {}
     let bundle = { semanticFiles: [], semanticSkills: [], skillIndexWarm: false, semanticTriage: null };
     if (safeBody.includeSemantic !== false) {
       const activeGpu = gpuMod || (await loadLocalGpu().catch(() => null));
-      if (activeGpu?.peekWarmSemanticBundle) {
+      const preGpuCfg = typeof activeGpu?.loadGpuConfig === 'function' ? activeGpu.loadGpuConfig() : null;
+      if (activeGpu?.peekWarmSemanticBundle && (!preGpuCfg || isGpuEmbedEnabled(preGpuCfg))) {
         bundle = await Promise.race([
           activeGpu.peekWarmSemanticBundle(ws.absRoot, query, { topK: 6, minSim: 0.38, skillTopK: 3, timeoutMs: 220, recordTelemetry: true, includeTriage: true }).finally(() => {
             if (raceTimer) clearTimeout(raceTimer);
@@ -887,6 +893,11 @@ export async function dispatchIpcRouteWithDeps(method, url, body = {}, opts = {}
     if (!st.enabled) {
       return { status: 200, body: { ok: false, disabled: true, error: 'RAM cache disabled' } };
     }
+    const warmGpuMod = await loadLocalGpu().catch(() => null);
+    const warmGpuCfg = typeof warmGpuMod?.loadGpuConfig === 'function' ? warmGpuMod.loadGpuConfig() : null;
+    if (warmGpuCfg && isGpuModelDisabled(warmGpuCfg.gpuEmbedModel)) {
+      return { status: 200, body: { ok: false, disabled: true, error: 'GPU embedding model disabled' } };
+    }
     const wsPath = resolveDefaultWorkspace(safeBody.wsPath);
     registerDaemonWorkspace(wsPath);
     const warmRes = await targetEngine.warmWorkspaceAsync(wsPath);
@@ -957,6 +968,12 @@ export async function dispatchIpcRouteWithDeps(method, url, body = {}, opts = {}
       ? typeof safeOpts.distillLocalFile !== 'function'
       : typeof safeOpts.distillText !== 'function';
     const gpuMod = needLazyGpu ? await loadLocalGpu() : null;
+    if (needLazyGpu && typeof gpuMod?.loadGpuConfig === 'function') {
+      const distillCfg = gpuMod.loadGpuConfig();
+      if (!isGpuChatEnabled(distillCfg) && isGpuModelDisabled(distillCfg.gpuChatModel)) {
+        return { status: 200, body: { ok: false, disabled: true, error: 'GPU chat/distill model disabled' } };
+      }
+    }
     const runDistillFile = typeof safeOpts.distillLocalFile === 'function'
       ? safeOpts.distillLocalFile
       : gpuMod?.distillLocalFile;
@@ -1199,9 +1216,15 @@ export async function dispatchIpcRouteWithDeps(method, url, body = {}, opts = {}
       if (!safeOpts.runLocalProjectChatFn && !signal?.aborted) {
         gpuMod = await loadLocalGpu();
         if (signal?.aborted) return abortedBody();
+        const gpuCfg = typeof gpuMod?.loadGpuConfig === 'function' ? gpuMod.loadGpuConfig() : null;
+        if (gpuCfg && isGpuModelDisabled(gpuCfg.gpuChatModel)) {
+          return {
+            status: 200,
+            body: { ok: false, disabled: true, skippedGpuDisabled: true, answer: '', error: 'GPU chat model disabled' },
+          };
+        }
         if (!gpuMod.isLocalChatActive()) {
-          const gpuCfg = gpuMod.loadGpuConfig();
-          if (gpuCfg.gpuEnabled && gpuCfg.gpuSemanticSearch) {
+          if (gpuCfg && isGpuEmbedEnabled(gpuCfg)) {
             await gpuMod.indexWorkspaceVectors(ws.absRoot, ws.files, { maxNewFiles: 20 }).catch(() => null);
           }
         }

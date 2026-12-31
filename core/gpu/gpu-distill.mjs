@@ -19,6 +19,7 @@ import {
   getGpuDistillCacheFile,
   gpuRuntime,
   inFlightDistillMap,
+  isGpuModelDisabled,
   loadGpuConfig,
   ollamaHttpJson,
   ramDistillCache,
@@ -335,6 +336,9 @@ export async function distillText(rawParams = {}) {
 
   const callHttp = httpJsonFn || ollamaHttpJson;
   const requestedModel = model || cfg.gpuChatModel;
+  if (isGpuModelDisabled(requestedModel)) {
+    return { ok: false, disabled: true, error: 'GPU chat/distill model disabled' };
+  }
   const requestedTag = normalizeOllamaTag(requestedModel);
   const allowCache = !_bypassCache && (!httpJsonFn || useDistillCache);
   const safeMaxOutputTokens = clampInt(maxOutputTokens, 64, 2048, 450);
@@ -778,6 +782,12 @@ export async function distillLocalFile(rawOpts = {}) {
   const sec = checkFileSecurity({ filePath: absPath, workspaceRoot: wsRoot, toolName: 'gpu_distill', enforceWorkspaceBoundary: true });
   if (!sec.allow) {
     return { ok: false, blocked: true, error: sec.reason || 'Access denied by Security Guard' };
+  }
+
+  const cfgPre = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
+  const requestedModel = model || cfgPre.gpuChatModel;
+  if (isGpuModelDisabled(requestedModel)) {
+    return { ok: false, disabled: true, error: 'GPU chat/distill model disabled', sourceFile: absPath };
   }
 
   let realAbsPath = absPath;

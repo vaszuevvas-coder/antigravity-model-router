@@ -9,6 +9,7 @@ import { cpus, homedir, totalmem } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getSubscriptionCapabilities, sanitizeSwarmWorkerTierForSubscription } from '../../../core/model-profile.mjs';
+import { GPU_MODEL_DISABLED, isGpuModelDisabled } from '../../../core/gpu/gpu-shared-state.mjs';
 import { resolveTunnelCacheDir } from '../../../core/cache-dir.mjs';
 import { safeReadJsonSync, updateJsonAtomicSync } from '../../../core/safe-json.mjs';
 import { BLOCKED_PROTO_KEYS, isAllowedLoopbackEndpoint, isPidAlive, isSafeCreatableFolderPath, isValidWorkspaceDir } from './panel-security.mjs';
@@ -704,7 +705,15 @@ export function sanitizeStatePatch(patch = {}, options = {}) {
         break;
       }
       case 'gpuChatModel':
-      case 'gpuEmbedModel':
+      case 'gpuEmbedModel': {
+        if (typeof val === 'string') {
+          const clean = val.trim();
+          if (clean && clean.length <= 128 && !/[\r\n\0]/.test(clean)) {
+            out[key] = isGpuModelDisabled(clean) ? GPU_MODEL_DISABLED : clean;
+          }
+        }
+        break;
+      }
       case 'gpuKeepAlive':
       case 'gpuEmbedKeepAlive': {
         if (typeof val === 'string') {

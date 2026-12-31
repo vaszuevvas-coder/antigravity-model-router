@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { computeMaxRamBudgetMb } from './hardware-profiler.mjs';
 import { resolveTunnelCacheDir } from './cache-dir.mjs';
 import { enrichMultiTurnChatQuery, RamMemoryEngine } from './ram-memory-engine.mjs';
-import { isForegroundGpuLeaseActive, isLocalChatActive, loadGpuConfig } from './gpu/gpu-shared-state.mjs';
+import { isForegroundGpuLeaseActive, isGpuEmbedEnabled, isGpuModelDisabled, isLocalChatActive, loadGpuConfig } from './gpu/gpu-shared-state.mjs';
 import { atomicWriteJsonSync, removePathWithRetry, safeReadJsonSync, updateJsonAtomicSync, withFileLockSync } from './safe-json.mjs';
 import { getCpuPoolStats, getCpuStatusSnapshot, setCpuPoolDaemonMode, shutdownCpuPool } from './cpu-worker-pool.mjs';
 import { canonicalizeJson } from './toon-formatter.mjs';
@@ -488,6 +488,15 @@ function warmWorkspaceVectorsOnce(absRoot, filesMap, { maxNewFiles = 300, includ
   }
   const effectivePriority = priority || (isBackground ? 'background' : '');
   const p = (async () => {
+    const gpuCfg = loadGpuConfig();
+    if (!isGpuEmbedEnabled(gpuCfg)) {
+      return {
+        ok: false,
+        skipped: true,
+        disabled: isGpuModelDisabled(gpuCfg.gpuEmbedModel),
+        error: isGpuModelDisabled(gpuCfg.gpuEmbedModel) ? 'GPU embedding model disabled' : 'GPU semantic search disabled',
+      };
+    }
     const { indexWorkspaceVectors, indexSkillVectors, ensureEmbedModelWarm } = await getLocalGpuMod();
     const vectorPromise = indexWorkspaceVectors(absRoot, filesMap, {
       maxNewFiles,
@@ -698,7 +707,7 @@ export function scheduleBackgroundGpuWarm(wsPath, delayMs = 200, { bypassCooldow
     const st = loadSettingsFn();
     if (!st.enabled) return;
     const gpuCfg = loadGpuCfgFn();
-    if (!gpuCfg.gpuEnabled) return;
+    if (!gpuCfg.gpuEnabled || (isGpuModelDisabled(gpuCfg.gpuChatModel) && isGpuModelDisabled(gpuCfg.gpuEmbedModel))) return;
     const absRoot = path.resolve(wsPath);
     const key = process.platform === 'win32' ? absRoot.toLowerCase() : absRoot;
     const now = Date.now();
@@ -749,7 +758,7 @@ export function scheduleBackgroundGpuWarm(wsPath, delayMs = 200, { bypassCooldow
         if (!ready?.ok || daemonShuttingDown) return;
         if (isForegroundGpuLeaseActive() || isLocalChatActive() || activeChatIpcCount > 0) return;
         await enforceVramFn({ cfgOverride: gpuCfg }).catch(() => {});
-        if (!gpuCfg.gpuSemanticSearch || daemonShuttingDown) return;
+        if (!isGpuEmbedEnabled(gpuCfg) || daemonShuttingDown) return;
         if (isForegroundGpuLeaseActive() || isLocalChatActive() || activeChatIpcCount > 0) return;
         await indexSkillVectorsFn({ wsAbsRoot: absRoot, cfgOverride: gpuCfg, priority: 'background' }).catch(() => {});
         if (daemonShuttingDown || !registeredWorkspaces.has(key) || !loadSettingsFn().enabled) return;
@@ -780,6 +789,7 @@ export function scheduleDebouncedFileReindex(wsAbsRoot, entry, targetEngine = en
     const debounceMs = Number.isFinite(opts?.delayMs) && opts.delayMs >= 0 ? opts.delayMs : 1500;
     const deferDelayMs = Number.isFinite(opts?.deferDelayMs) && opts.deferDelayMs >= 0 ? opts.deferDelayMs : 2000;
     const loadSettingsFn = typeof opts?.loadRamSettings === 'function' ? opts.loadRamSettings : loadRamSettings;
+    const loadGpuCfgFn = typeof opts?.loadGpuConfig === 'function' ? opts.loadGpuConfig : loadGpuConfig;
     const indexSingleFileFn = typeof opts?.indexSingleFileVector === 'function' ? opts.indexSingleFileVector : indexSingleFileVector;
     const scheduleBgWarmFn = typeof opts?.scheduleBackgroundGpuWarm === 'function'
       ? opts.scheduleBackgroundGpuWarm
@@ -821,6 +831,8 @@ export function scheduleDebouncedFileReindex(wsAbsRoot, entry, targetEngine = en
             return;
           }
           if (!loadSettingsFn().enabled) return;
+          const reindexGpuCfg = loadGpuCfgFn();
+          if (isGpuModelDisabled(reindexGpuCfg.gpuEmbedModel) || (!opts?.indexSingleFileVector && !isGpuEmbedEnabled(reindexGpuCfg))) return;
           let liveEntry = entry;
           if (targetEngine?.workspaces && typeof targetEngine.workspaces.get === 'function') {
             const ws = targetEngine.workspaces.get(wsKey);

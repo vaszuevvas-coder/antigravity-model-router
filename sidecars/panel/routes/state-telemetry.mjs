@@ -8,6 +8,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getDebugLogStatus } from '../../../core/debug-logger.mjs';
+import { isGpuModelDisabled } from '../../../core/gpu/gpu-shared-state.mjs';
 import { normalizeLang, pickLang } from '../../../core/i18n.mjs';
 import { getPricingPhaseStatus } from '../../../core/model-profile.mjs';
 import { safeReadJsonSync } from '../../../core/safe-json.mjs';
@@ -601,7 +602,10 @@ export function registerStateTelemetryRoutes(ctx) {
     if (!isRouteAuthorized(activeReq)) {
       return { ok: false, status: 403, error: 'Forbidden origin' };
     }
-    const lang = normalizeLang(loadState()?.uiLanguage, 'en');
+    const prevState = loadState();
+    const prevChatModel = typeof prevState?.gpuChatModel === 'string' ? prevState.gpuChatModel.trim() : '';
+    const prevEmbedModel = typeof prevState?.gpuEmbedModel === 'string' ? prevState.gpuEmbedModel.trim() : '';
+    const lang = normalizeLang(prevState?.uiLanguage, 'en');
     try {
       let next = saveState(data);
       invalidateReadCaches();
@@ -660,12 +664,23 @@ export function registerStateTelemetryRoutes(ctx) {
                   tagModels: preSnap?.ollama?.downloadedModels || null,
                   loadedModels: preSnap?.ollama?.loadedModels || [],
                   hw: preSnap?.hardware || null,
+                  embedDisabled: isGpuModelDisabled(next.gpuEmbedModel),
                 });
                 const pairPatch = {};
-                if (!Object.hasOwn(data, 'gpuChatModel') && bestPair?.gpuChatModel && bestPair.gpuChatModel !== next.gpuChatModel) {
+                if (
+                  !Object.hasOwn(data, 'gpuChatModel') &&
+                  !isGpuModelDisabled(next.gpuChatModel) &&
+                  bestPair?.gpuChatModel &&
+                  bestPair.gpuChatModel !== next.gpuChatModel
+                ) {
                   pairPatch.gpuChatModel = bestPair.gpuChatModel;
                 }
-                if (!Object.hasOwn(data, 'gpuEmbedModel') && bestPair?.gpuEmbedModel && bestPair.gpuEmbedModel !== next.gpuEmbedModel) {
+                if (
+                  !Object.hasOwn(data, 'gpuEmbedModel') &&
+                  !isGpuModelDisabled(next.gpuEmbedModel) &&
+                  bestPair?.gpuEmbedModel &&
+                  bestPair.gpuEmbedModel !== next.gpuEmbedModel
+                ) {
                   pairPatch.gpuEmbedModel = bestPair.gpuEmbedModel;
                 }
                 if (!Object.hasOwn(data, 'gpuContextTokens') && bestPair?.gpuContextTokens && bestPair.gpuContextTokens !== next.gpuContextTokens) {
@@ -676,18 +691,54 @@ export function registerStateTelemetryRoutes(ctx) {
                 }
               }
             }
+            const chatNowDisabled = isGpuModelDisabled(next.gpuChatModel);
+            const embedNowDisabled = isGpuModelDisabled(next.gpuEmbedModel);
+            const chatJustDisabled =
+              Object.hasOwn(data, 'gpuChatModel') &&
+              chatNowDisabled &&
+              Boolean(prevChatModel) &&
+              !isGpuModelDisabled(prevChatModel);
+            const embedJustDisabled =
+              Object.hasOwn(data, 'gpuEmbedModel') &&
+              embedNowDisabled &&
+              Boolean(prevEmbedModel) &&
+              !isGpuModelDisabled(prevEmbedModel);
+            const forceUnloadModels = [];
+            if (chatJustDisabled) forceUnloadModels.push(prevChatModel);
+            if (embedJustDisabled) forceUnloadModels.push(prevEmbedModel);
+            if (myVramSeq === sharedState.gpuVramPatchSeq && (chatNowDisabled || embedNowDisabled || chatJustDisabled || embedJustDisabled)) {
+              // Preempt active background GPU tasks before evicting disabled models so nothing reloads them
+              gpuMod?.preemptBackgroundGpuWork?.('gpu_model_disabled');
+            }
             if (myVramSeq === sharedState.gpuVramPatchSeq && gpuMod?.enforceVramCapInOllama) {
-              capEnforcement = await gpuMod.enforceVramCapInOllama({ cfgOverride: next }).catch(() => null);
+              capEnforcement = await gpuMod.enforceVramCapInOllama({ cfgOverride: next, forceUnloadModels }).catch(() => null);
+              if (
+                myVramSeq === sharedState.gpuVramPatchSeq &&
+                chatNowDisabled &&
+                embedNowDisabled &&
+                typeof gpuMod?.unloadAllModels === 'function' &&
+                (!capEnforcement || (Array.isArray(capEnforcement.kept) && capEnforcement.kept.length > 0))
+              ) {
+                await gpuMod.unloadAllModels().catch(() => {});
+              }
               if (
                 myVramSeq === sharedState.gpuVramPatchSeq &&
                 Object.hasOwn(data, 'gpuMaxVramMb') &&
                 !Object.hasOwn(data, 'gpuChatModel') &&
+                !isGpuModelDisabled(next.gpuChatModel) &&
                 capEnforcement?.vramFit &&
                 !capEnforcement.vramFit.selectedChatFits &&
                 capEnforcement.vramFit.bestFallbackChatModel
               ) {
                 next = saveState({ gpuChatModel: capEnforcement.vramFit.bestFallbackChatModel });
               }
+            } else if (
+              myVramSeq === sharedState.gpuVramPatchSeq &&
+              chatNowDisabled &&
+              embedNowDisabled &&
+              typeof gpuMod?.unloadAllModels === 'function'
+            ) {
+              await gpuMod.unloadAllModels().catch(() => {});
             }
           }
         } catch (err) {

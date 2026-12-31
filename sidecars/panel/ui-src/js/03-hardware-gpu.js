@@ -7,6 +7,123 @@
       }
     }
 
+    function isGpuModelDisabledValue(val) {
+      return /^(?:disabled|off|none)$/i.test(String(val == null ? '' : val).trim());
+    }
+
+    function ensureDepModelOrigTitleSaved(el) {
+      if (!el || typeof el.getAttribute !== 'function' || typeof el.setAttribute !== 'function') return;
+      if (el.getAttribute('data-dep-orig-title-saved') === '1') return;
+      const i18nBag = (typeof I18N_ORIG_ATTRS !== 'undefined' && I18N_ORIG_ATTRS && typeof I18N_ORIG_ATTRS.get === 'function')
+        ? I18N_ORIG_ATTRS.get(el)
+        : null;
+      const i18nOrig = i18nBag && typeof i18nBag.title === 'string' ? i18nBag.title : '';
+      const stashed = (typeof _tooltipSavedTitles !== 'undefined' && _tooltipSavedTitles && typeof _tooltipSavedTitles.get === 'function')
+        ? (_tooltipSavedTitles.get(el) || '')
+        : '';
+      const rawTitle = i18nOrig || stashed || el.getAttribute('title') || '';
+      const enTitle = (typeof translateUiString === 'function' && typeof UI_RU_TO_EN_ATTR !== 'undefined' && /[А-Яа-яЁё]/.test(rawTitle))
+        ? translateUiString(rawTitle, UI_RU_TO_EN_ATTR)
+        : rawTitle;
+      el.setAttribute('data-dep-orig-title-ru', rawTitle);
+      el.setAttribute('data-dep-orig-title-en', enTitle);
+      el.setAttribute('data-dep-orig-title-saved', '1');
+    }
+
+    function applyDepModelHintToEl(el, isMuted, hintText, options) {
+      if (!el) return;
+      const opts = options || {};
+      if (el.classList) {
+        el.classList.toggle('is-dep-model-disabled', Boolean(isMuted));
+      }
+      if (opts.ariaDisable && typeof el.setAttribute === 'function' && typeof el.removeAttribute === 'function') {
+        if (isMuted) el.setAttribute('aria-disabled', 'true');
+        else el.removeAttribute('aria-disabled');
+      }
+      if (opts.skipTitle) return;
+      if (isMuted) {
+        ensureDepModelOrigTitleSaved(el);
+        if (typeof el.setAttribute === 'function') {
+          el.setAttribute('data-dep-model-hint-active', '1');
+        }
+        setHwTooltipTitle(el, hintText);
+      } else if (typeof el.getAttribute === 'function' && el.getAttribute('data-dep-model-hint-active') === '1') {
+        if (typeof el.removeAttribute === 'function') {
+          el.removeAttribute('data-dep-model-hint-active');
+        }
+        const origRu = el.getAttribute('data-dep-orig-title-ru') || '';
+        const origEn = el.getAttribute('data-dep-orig-title-en') || origRu;
+        setHwTooltipTitle(el, L(origRu, origEn));
+      }
+    }
+
+    function syncGpuDisabledModelDependentUi(s, cfg) {
+      const st = s || currentState || {};
+      const gpuCfg = cfg || {};
+      const gpuOn = Boolean(st.gpuEnabled);
+      const rawChat = (st.gpuChatModel !== undefined && st.gpuChatModel !== '')
+        ? st.gpuChatModel
+        : ((gpuCfg.gpuChatModel !== undefined && gpuCfg.gpuChatModel !== '') ? gpuCfg.gpuChatModel : 'gemma4:12b');
+      const rawEmbed = (st.gpuEmbedModel !== undefined && st.gpuEmbedModel !== '')
+        ? st.gpuEmbedModel
+        : ((gpuCfg.gpuEmbedModel !== undefined && gpuCfg.gpuEmbedModel !== '') ? gpuCfg.gpuEmbedModel : 'qwen3-embedding:0.6b');
+      const chatMuted = gpuOn && isGpuModelDisabledValue(rawChat);
+      const embedMuted = gpuOn && isGpuModelDisabledValue(rawEmbed);
+
+      const chatToggleHint = L(
+        'Чат-модель GPU отключена («Отключено» в списке моделей) — функция на паузе, ваша настройка сохранена',
+        'GPU chat model is disabled ("Disabled" in model list) — feature paused, your toggle is preserved'
+      );
+      const embedToggleHint = L(
+        'Модель поиска (эмбеддингов) отключена («Отключено» в списке моделей) — работает RAM/CPU-поиск, ваша настройка сохранена',
+        'GPU embedding model is disabled ("Disabled" in model list) — using RAM/CPU search, your toggle is preserved'
+      );
+
+      const chatToggleIds = [
+        'chk-gpuAutoDistillLogs',
+        'chk-gpuPostEditCritic',
+        'chk-sentinelLocalBugBot',
+        'chk-sentinelSymbolCards',
+      ];
+      for (let i = 0; i < chatToggleIds.length; i++) {
+        const chk = document.getElementById(chatToggleIds[i]);
+        const row = chk && chk.closest ? chk.closest('label') : null;
+        if (row) {
+          applyDepModelHintToEl(row, chatMuted, chatToggleHint, { skipTitle: Boolean(chk && chk.disabled) });
+        }
+      }
+
+      const chkSem = document.getElementById('chk-gpuSemanticSearch');
+      const semRow = chkSem && chkSem.closest ? chkSem.closest('label') : null;
+      if (semRow) {
+        applyDepModelHintToEl(semRow, embedMuted, embedToggleHint, { skipTitle: Boolean(chkSem && chkSem.disabled) });
+      }
+
+      if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+        const btnDistill = document.querySelector('#hwQuickActionsBar button[data-action="runGpuPanelAction"][data-arg="test_distill"]');
+        applyDepModelHintToEl(
+          btnDistill,
+          chatMuted,
+          L('Чат-модель GPU отключена — выберите модель в списке «Чат / сжатие» для теста', 'GPU chat model is disabled — pick a model in "Chat / distill" to run test'),
+          { ariaDisable: true }
+        );
+        const btnReality = document.querySelector('#hwQuickActionsBar button[data-action="runGpuRealityCheck"]');
+        applyDepModelHintToEl(
+          btnReality,
+          chatMuted,
+          L('Чат-модель GPU отключена — выберите модель в списке «Чат / сжатие» для проверки VRAM', 'GPU chat model is disabled — pick a model in "Chat / distill" to check VRAM'),
+          { ariaDisable: true }
+        );
+        const btnWarm = document.querySelector('#hwQuickActionsBar button[data-action="runGpuPanelAction"][data-arg="warm"]');
+        applyDepModelHintToEl(
+          btnWarm,
+          embedMuted,
+          L('Модель поиска (эмбеддингов) отключена — выберите модель в списке «Поиск (Embed)» для индексации', 'GPU embedding model is disabled — pick a model in "Search (Embed)" to index'),
+          { ariaDisable: true }
+        );
+      }
+    }
+
     function resolvePanelOllamaVram(oll, hw) {
       const rawList = Array.isArray(oll && oll.loadedModels) ? oll.loadedModels : [];
       if (rawList.length === 0) {
@@ -427,6 +544,7 @@
       const ollResolved = resolvePanelOllamaVram(oll, hw);
       const vramFit = computeClientVramFit(s, cfg, oll, ollResolved, gpu && gpu.vramFit);
       syncGpuModelSelects(s, cfg, oll, ollResolved, vramFit, gpu && gpu.modelCatalog);
+      syncGpuDisabledModelDependentUi(s, cfg);
       renderGpuVramFitAlert(s, vramFit);
       renderGpuModelCatalogMeta(gpu);
       renderGpuRealityCheckAlert(s, gpu);
@@ -522,7 +640,9 @@
           : '';
         return detail + msTag;
       }
-      const m = live.currentModel || fallbackModel || 'Ollama';
+      const liveModel = live.currentModel && !isGpuModelDisabledValue(live.currentModel) ? live.currentModel : '';
+      const safeFallback = fallbackModel && !isGpuModelDisabledValue(fallbackModel) ? fallbackModel : '';
+      const m = liveModel || safeFallback || 'Ollama';
       if (live.currentOp === 'autocomplete') return L('Умный ввод (', 'Smart input (') + m + ')';
       if (live.currentOp === 'distill') return L('Дистилляция на ', 'Distilling on ') + m;
       if (live.currentOp === 'vector_index') return L('Индексация векторов (', 'Vector indexing (') + m + ')';
@@ -1646,13 +1766,20 @@
         topRamTxt.textContent = ramPillText;
       }
 
+      const rawStateChat = s && s.gpuChatModel !== undefined && s.gpuChatModel !== '' ? s.gpuChatModel : ((gpu && gpu.config && gpu.config.gpuChatModel) || '');
+      const rawStateEmbed = s && s.gpuEmbedModel !== undefined && s.gpuEmbedModel !== '' ? s.gpuEmbedModel : ((gpu && gpu.config && gpu.config.gpuEmbedModel) || '');
+      const bothGpuModelsDisabled = isGpuModelDisabledValue(rawStateChat) && isGpuModelDisabledValue(rawStateEmbed);
+
       let gpuPillCls = 'is-off';
-      let gpuPillText = oll.running ? L('GPU · Выгружена', 'GPU · Unloaded') : L('GPU · Сон', 'GPU · Sleep');
+      let gpuPillText = bothGpuModelsDisabled
+        ? L('GPU · Модели откл.', 'GPU · Models off')
+        : (oll.running ? L('GPU · Выгружена', 'GPU · Unloaded') : L('GPU · Сон', 'GPU · Sleep'));
       if (!gpuEnabled) {
         gpuPillCls = 'is-off';
         gpuPillText = L('GPU · Выкл', 'GPU · Off');
       } else if (gpuWorking) {
-        const activeModShort = String(gpuLive.currentModel || (s && s.gpuChatModel) || 'Ollama').split(':')[0];
+        const fallbackActiveChat = !isGpuModelDisabledValue(s && s.gpuChatModel) ? (s && s.gpuChatModel) : '';
+        const activeModShort = String((!isGpuModelDisabledValue(gpuLive.currentModel) ? gpuLive.currentModel : '') || fallbackActiveChat || 'Ollama').split(':')[0];
         gpuPillCls = 'is-working-gpu';
         gpuPillText = 'GPU · ' + activeModShort;
       } else if (gpuWarmInVram) {
@@ -1913,7 +2040,8 @@
           gpuFill.style.setProperty('--hw-fill', rawGpuFrac.toFixed(3));
           syncHwB4Unit('gpu', rawGpuFrac, 'over');
         } else if (gpuWorking) {
-          const liveText = formatGpuLiveOpRu(gpuLive, (s && s.gpuChatModel) || 'gemma4:12b');
+          const safeChatFallback = (!isGpuModelDisabledValue(s && s.gpuChatModel) && s && s.gpuChatModel) || 'Ollama';
+          const liveText = formatGpuLiveOpRu(gpuLive, safeChatFallback);
           gpuCard.className = 'hw-optical-unit gpu-unit is-working';
           gpuBadge.textContent = gpuInFlight ? L('В работе', 'Working') : L('Завершено', 'Done');
           gpuOp.textContent = liveText;
@@ -1947,17 +2075,23 @@
           const hostWarmedLbl = formatHostRamWarmedLabel(gpuTel.hostRamWarmedMb);
           const ddr5WarmOn = Boolean(hostWarmedLbl && (!s || s.gpuWarmHostRamCache !== false));
           gpuCard.className = 'hw-optical-unit gpu-unit is-off';
-          gpuBadge.textContent = oll.running ? L('Выгружена', 'Unloaded') : L('Спит', 'Sleep');
-          gpuOp.textContent = oll.running
-            ? (ddr5WarmOn
-                ? L('0 ГБ в VRAM · в DDR5 ОЗУ: ' + hostWarmedLbl, '0 GB in VRAM · in DDR5 RAM: ' + hostWarmedLbl)
-                : L('0 ГБ в видеопамяти · ждёт задачи', '0 GB in VRAM · awaiting task'))
-            : L('Сервер Ollama в режиме ожидания', 'Ollama server in standby');
-          gpuOpTipText = (oll.running && ddr5WarmOn)
-            ? (L('Веса GGUF прогреты в системной DDR5 ОЗУ (', 'GGUF weights warmed in system DDR5 RAM (') + hostWarmedLbl + L(') для быстрого подъёма в VRAM', ') for fast VRAM load'))
-            : '';
+          if (bothGpuModelsDisabled) {
+            gpuBadge.textContent = L('Модели откл.', 'Models off');
+            gpuOp.textContent = L('Локальные модели отключены · 0 ГБ в VRAM', 'Local models disabled · 0 GB in VRAM');
+            gpuOpTipText = L('Чат-модель и эмбеддер переведены в «Отключено» — выберите модель ниже, чтобы вернуть GPU в работу', 'Chat and embedding models are set to "Disabled" — pick a model below to re-enable GPU inference');
+          } else {
+            gpuBadge.textContent = oll.running ? L('Выгружена', 'Unloaded') : L('Спит', 'Sleep');
+            gpuOp.textContent = oll.running
+              ? (ddr5WarmOn
+                  ? L('0 ГБ в VRAM · в DDR5 ОЗУ: ' + hostWarmedLbl, '0 GB in VRAM · in DDR5 RAM: ' + hostWarmedLbl)
+                  : L('0 ГБ в видеопамяти · ждёт задачи', '0 GB in VRAM · awaiting task'))
+              : L('Сервер Ollama в режиме ожидания', 'Ollama server in standby');
+            gpuOpTipText = (oll.running && ddr5WarmOn)
+              ? (L('Веса GGUF прогреты в системной DDR5 ОЗУ (', 'GGUF weights warmed in system DDR5 RAM (') + hostWarmedLbl + L(') для быстрого подъёма в VRAM', ') for fast VRAM load'))
+              : '';
+          }
           gpuFill.style.setProperty('--hw-fill', '0');
-          syncHwB4Unit('gpu', 0, gpuHw.available ? 'standby' : 'off');
+          syncHwB4Unit('gpu', 0, (gpuHw.available && !bothGpuModelsDisabled) ? 'standby' : 'off');
         }
         setHwTooltipTitle(gpuOp, gpuOpTipText);
         setHwTooltipTitle(gpuCard, gpuBadge.textContent + ' · ' + gpuOp.textContent + (gpuOpTipText ? (' · ' + gpuOpTipText) : ''));
@@ -2109,9 +2243,15 @@
       if (currentState && currentState.gpuEnabled && postFit.needsModelDownload) {
         flashStatus(L('Лимит ' + capGb + ' ГБ: подходящая модель не скачана — нажмите «Каскад моделей»', capGb + ' GB cap: no fitting model downloaded — click "Model Cascade"'));
       } else {
-        const pairTxt = currentState && currentState.gpuChatModel
-          ? (' · ' + currentState.gpuChatModel + ' + ' + (currentState.gpuEmbedModel || 'qwen3-embedding:0.6b'))
-          : '';
+        const rawChatVal = currentState && currentState.gpuChatModel ? String(currentState.gpuChatModel).trim() : '';
+        const rawEmbedVal = currentState && currentState.gpuEmbedModel ? String(currentState.gpuEmbedModel).trim() : '';
+        const chatIsDis = isGpuModelDisabledValue(rawChatVal);
+        const embedIsDis = isGpuModelDisabledValue(rawEmbedVal);
+        const chatLbl = chatIsDis ? L('отключена', 'disabled') : rawChatVal;
+        const embedLbl = embedIsDis ? L('отключена', 'disabled') : (rawEmbedVal || 'qwen3-embedding:0.6b');
+        const pairTxt = (chatIsDis && embedIsDis)
+          ? (' · ' + L('модели отключены', 'models disabled'))
+          : (rawChatVal ? (' · ' + chatLbl + ' + ' + embedLbl) : '');
         flashStatus(L('Лимит VRAM: ', 'VRAM limit: ') + capGb + L(' ГБ', ' GB') + pairTxt + ' ✓');
       }
     }
@@ -2247,9 +2387,11 @@
           ctxInp.value = String(safeCtxTokens);
         }
       }
+      const rawExpertChat = String((chatSelect && chatSelect.value) || (currentState && currentState.gpuChatModel) || 'gemma4:12b').trim();
+      const rawExpertEmbed = String((embedSelect && embedSelect.value) || (currentState && currentState.gpuEmbedModel) || 'qwen3-embedding:0.6b').trim();
       const patch = {
-        gpuChatModel: String((chatSelect && chatSelect.value) || (currentState && currentState.gpuChatModel) || 'gemma4:12b').trim(),
-        gpuEmbedModel: String((embedSelect && embedSelect.value) || (currentState && currentState.gpuEmbedModel) || 'qwen3-embedding:0.6b').trim(),
+        gpuChatModel: isGpuModelDisabledValue(rawExpertChat) ? 'disabled' : rawExpertChat,
+        gpuEmbedModel: isGpuModelDisabledValue(rawExpertEmbed) ? 'disabled' : rawExpertEmbed,
         gpuKeepAlive: String((document.getElementById('inp-gpuKeepAlive') || {}).value || '15m').trim(),
         gpuEmbedKeepAlive: String((document.getElementById('inp-gpuEmbedKeepAlive') || {}).value || '90m').trim(),
         gpuContextTokens: safeCtxTokens,
@@ -2266,6 +2408,14 @@
     }
 
     async function runGpuPanelAction(action) {
+      if (action === 'test_distill' && isGpuModelDisabledValue(currentState && currentState.gpuChatModel)) {
+        flashStatus(L('Чат-модель GPU отключена — выберите модель в списке «Чат / сжатие»', 'GPU chat model is disabled — pick a model in "Chat / distill"'));
+        return;
+      }
+      if (action === 'warm' && isGpuModelDisabledValue(currentState && currentState.gpuEmbedModel)) {
+        flashStatus(L('Модель поиска (эмбеддингов) отключена — выберите модель в списке «Поиск (Embed)»', 'GPU embedding model is disabled — pick a model in "Search (Embed)"'));
+        return;
+      }
       const msgMap = {
         warm: L('Индексация проекта в векторный поиск на GPU...', 'Indexing workspace for GPU semantic search...'),
         unload: L('Выгрузка нейросетей из видеопамяти...', 'Unloading models from GPU VRAM...'),
@@ -2375,8 +2525,15 @@
       if (!sel || !trigger) return;
       const valEl = trigger.querySelector('.lg-select-trigger-text');
       const selectedOpt = sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
-      const labelText = selectedOpt ? String(selectedOpt.textContent || selectedOpt.value || '') : String(sel.value || '');
+      const isGpuModelSel = selId === 'sel-gpuChatModel' || selId === 'sel-gpuEmbedModel';
+      const isModelDisabled = isGpuModelSel && isGpuModelDisabledValue(sel.value);
+      const labelText = isModelDisabled
+        ? L('Отключено', 'Disabled')
+        : (selectedOpt ? String(selectedOpt.textContent || selectedOpt.value || '') : String(sel.value || ''));
       if (valEl) valEl.textContent = labelText || L('Выбрать модель', 'Select model');
+      if (isGpuModelSel && trigger.classList) {
+        trigger.classList.toggle('is-model-disabled', isModelDisabled);
+      }
     }
 
     function highlightCustomSelectOption(idx) {
@@ -2499,6 +2656,7 @@
 
       opts.forEach(function (opt, idx) {
         const isCatalogOpt = opt.dataset && opt.dataset.catalog === '1';
+        const isDisableOpt = opt.dataset && opt.dataset.disabledOpt === '1';
         const isSelected = !isCatalogOpt && opt.value === sel.value;
         if (isSelected) selectedIdx = idx;
 
@@ -2516,7 +2674,7 @@
         } else {
           btn.tabIndex = -1;
         }
-        btn.className = 'lg-select-option' + (isSelected ? ' is-selected' : '') + (isCatalogOpt ? ' is-catalog-downloadable' : '');
+        btn.className = 'lg-select-option' + (isSelected ? ' is-selected' : '') + (isDisableOpt ? ' is-disable-option' : '') + (isCatalogOpt ? ' is-catalog-downloadable' : '');
         btn.setAttribute('role', 'option');
         btn.setAttribute('aria-selected', isSelected ? 'true' : 'false');
         btn.setAttribute('data-select-value', opt.value);
@@ -2563,7 +2721,7 @@
           }
           if (vramText) {
             const vramBadge = document.createElement('span');
-            vramBadge.className = 'lg-select-opt-badge is-vram';
+            vramBadge.className = 'lg-select-opt-badge ' + (isDisableOpt ? 'is-disabled-zero' : 'is-vram');
             vramBadge.textContent = vramText;
             metaEl.appendChild(vramBadge);
           }
@@ -2598,6 +2756,17 @@
         }
 
         menu.appendChild(btn);
+        if (isDisableOpt && idx < opts.length - 1) {
+          const nextOpt = opts[idx + 1];
+          const nextIsCatalog = Boolean(nextOpt && nextOpt.dataset && nextOpt.dataset.catalog === '1');
+          if (!nextIsCatalog) {
+            const dividerEl = document.createElement('div');
+            dividerEl.className = 'lg-select-divider';
+            dividerEl.setAttribute('role', 'separator');
+            dividerEl.setAttribute('aria-hidden', 'true');
+            menu.appendChild(dividerEl);
+          }
+        }
       });
 
       if (selId === 'sel-gpuChatModel' || selId === 'sel-gpuEmbedModel') {
@@ -2707,7 +2876,7 @@
 
     function estimateClientModelVramMb(name, downloaded, loadedMap) {
       const clean = String(name || '').trim();
-      if (!clean) return 0;
+      if (!clean || /^(?:disabled|off|none)$/i.test(clean)) return 0;
       const norm = normPanelOllamaTag(clean);
       if (loadedMap && loadedMap.has(norm) && loadedMap.get(norm) > 0) {
         return Math.round(loadedMap.get(norm));
@@ -2733,14 +2902,27 @@
     function computeClientVramFit(s, cfg, oll, ollResolved, serverFit) {
       const capMb = Math.max(2048, Math.min(32768, Number((s && s.gpuMaxVramMb) || (cfg && cfg.gpuMaxVramMb) || 4096)));
       const capGb = Math.max(2, Math.round(capMb / 1024));
-      const curChat = String((s && s.gpuChatModel) || (cfg && cfg.gpuChatModel) || 'gemma4:12b').trim();
-      const curEmbed = String((s && s.gpuEmbedModel) || (cfg && cfg.gpuEmbedModel) || 'qwen3-embedding:0.6b').trim();
+      const rawChat = (s && s.gpuChatModel !== undefined && s.gpuChatModel !== '')
+        ? s.gpuChatModel
+        : ((cfg && cfg.gpuChatModel !== undefined && cfg.gpuChatModel !== '') ? cfg.gpuChatModel : 'gemma4:12b');
+      const rawEmbed = (s && s.gpuEmbedModel !== undefined && s.gpuEmbedModel !== '')
+        ? s.gpuEmbedModel
+        : ((cfg && cfg.gpuEmbedModel !== undefined && cfg.gpuEmbedModel !== '') ? cfg.gpuEmbedModel : 'qwen3-embedding:0.6b');
+      const chatDisabled = isGpuModelDisabledValue(rawChat);
+      const embedDisabled = isGpuModelDisabledValue(rawEmbed);
+      const curChat = chatDisabled ? 'disabled' : String(rawChat || 'gemma4:12b').trim();
+      const curEmbed = embedDisabled ? 'disabled' : String(rawEmbed || 'qwen3-embedding:0.6b').trim();
       const loadedVramMb = Number((ollResolved && ollResolved.loadedVramMb) || 0);
 
-      const cfgEmbed = String((cfg && cfg.gpuEmbedModel) || 'qwen3-embedding:0.6b').trim();
-      const embedMatches = serverFit && serverFit.selectedEmbedModel !== undefined
-        ? String(serverFit.selectedEmbedModel || '') === curEmbed
-        : curEmbed === cfgEmbed;
+      const rawCfgEmbed = (cfg && cfg.gpuEmbedModel !== undefined && cfg.gpuEmbedModel !== '') ? cfg.gpuEmbedModel : 'qwen3-embedding:0.6b';
+      const cfgEmbed = isGpuModelDisabledValue(rawCfgEmbed) ? 'disabled' : String(rawCfgEmbed).trim();
+      const serverChatNorm = serverFit && serverFit.selectedChatModel !== undefined
+        ? (isGpuModelDisabledValue(serverFit.selectedChatModel) ? 'disabled' : String(serverFit.selectedChatModel || '').trim())
+        : '';
+      const serverEmbedNorm = serverFit && serverFit.selectedEmbedModel !== undefined
+        ? (isGpuModelDisabledValue(serverFit.selectedEmbedModel) ? 'disabled' : String(serverFit.selectedEmbedModel || '').trim())
+        : cfgEmbed;
+      const embedMatches = serverEmbedNorm === curEmbed;
       const semMatches = (s && typeof s.gpuSemanticSearch === 'boolean' && cfg && typeof cfg.gpuSemanticSearch === 'boolean')
         ? (s.gpuSemanticSearch === cfg.gpuSemanticSearch)
         : !(s && s.gpuSemanticSearch === false && (!cfg || cfg.gpuSemanticSearch !== false));
@@ -2752,7 +2934,7 @@
       if (
         serverFit &&
         Number(serverFit.capMb) === capMb &&
-        String(serverFit.selectedChatModel || '') === curChat &&
+        serverChatNorm === curChat &&
         embedMatches &&
         semMatches &&
         gpuEnabledMatches &&
@@ -2768,17 +2950,19 @@
         if (m && m.name) loadedMap.set(normPanelOllamaTag(m.name), Number(m.vramMb) || 0);
       });
 
-      const semOn = !(s && s.gpuSemanticSearch === false);
+      const semOn = !(s && s.gpuSemanticSearch === false) && !embedDisabled;
       const embedEst = semOn && curEmbed ? (estimateClientModelVramMb(curEmbed, downloaded, loadedMap) || 950) : 0;
       const maxEmbedShareMb = Math.max(1536, Math.round(capMb * 0.45));
       const embedReserveMb = embedEst > 0 && embedEst <= capMb ? Math.min(maxEmbedShareMb, embedEst) : 0;
       const chatVramBudgetMb = Math.max(1280, capMb - embedReserveMb);
-      const selectedEst = estimateClientModelVramMb(curChat, downloaded, loadedMap);
-      const selectedNorm = normPanelOllamaTag(curChat);
+      const selectedEst = chatDisabled ? 0 : estimateClientModelVramMb(curChat, downloaded, loadedMap);
+      const selectedNorm = chatDisabled ? '' : normPanelOllamaTag(curChat);
       const tagsKnown = downloaded.length > 0 || Boolean(oll && oll.running);
-      const selectedDownloaded = downloaded.some(function (m) { return normPanelOllamaTag(m && m.name) === selectedNorm; });
-      const selectedSizeFits = selectedEst === 0 || selectedEst <= (chatVramBudgetMb + 128);
-      const selectedChatFits = selectedSizeFits && (!tagsKnown || selectedDownloaded);
+      const selectedDownloaded = chatDisabled
+        ? true
+        : downloaded.some(function (m) { return normPanelOllamaTag(m && m.name) === selectedNorm; });
+      const selectedSizeFits = chatDisabled ? true : (selectedEst === 0 || selectedEst <= (chatVramBudgetMb + 128));
+      const selectedChatFits = chatDisabled ? true : (selectedSizeFits && (!tagsKnown || selectedDownloaded));
 
       const compat = downloaded
         .filter(function (m) { return m && m.name && !isOllamaEmbedModelName(m.name); })
@@ -2791,9 +2975,11 @@
       const bestFallbackChatModel = compat[0] ? compat[0].name : '';
       const recommendedPullModel = capMb < 11264 ? 'qwen3:4b' : 'gemma4:12b';
       const overBudgetLoaded = loadedVramMb > (capMb + 128);
-      const needsModelDownload = Boolean(
-        s && s.gpuEnabled !== false && (!selectedSizeFits || (tagsKnown && !selectedDownloaded)) && compat.length === 0
-      );
+      const needsModelDownload = chatDisabled
+        ? false
+        : Boolean(
+            s && s.gpuEnabled !== false && (!selectedSizeFits || (tagsKnown && !selectedDownloaded)) && compat.length === 0
+          );
 
       return {
         capMb: capMb,
@@ -2803,6 +2989,9 @@
         loadedVramMb: loadedVramMb,
         overBudgetLoaded: overBudgetLoaded,
         selectedChatModel: curChat,
+        selectedEmbedModel: curEmbed,
+        selectedChatDisabled: chatDisabled,
+        selectedEmbedDisabled: embedDisabled,
         selectedChatDownloaded: selectedDownloaded,
         selectedChatEstVramMb: selectedEst,
         selectedSizeFits: selectedSizeFits,
@@ -2823,7 +3012,8 @@
       if (!box || !titleEl || !descEl) return;
 
       const enabled = Boolean(s && s.gpuEnabled);
-      if (!enabled || !vramFit || (vramFit.selectedChatFits && !vramFit.overBudgetLoaded)) {
+      const chatDisabled = isGpuModelDisabledValue(s && s.gpuChatModel) || Boolean(vramFit && vramFit.selectedChatDisabled);
+      if (!enabled || !vramFit || ((vramFit.selectedChatFits || chatDisabled) && !vramFit.overBudgetLoaded)) {
         box.style.display = 'none';
         return;
       }
@@ -3454,6 +3644,9 @@
     }
 
     function syncGpuModelSelects(s, cfg, oll, ollResolved, vramFit, modelCatalog) {
+      const isDisabledVal = typeof isGpuModelDisabledValue === 'function'
+        ? isGpuModelDisabledValue
+        : function (v) { return /^(?:disabled|off|none)$/i.test(String(v == null ? '' : v).trim()); };
       const downloaded = Array.isArray(oll && oll.downloadedModels) ? oll.downloadedModels : [];
       const loadedMap = new Map();
       const loadedList = Array.isArray(ollResolved && ollResolved.loadedModels) ? ollResolved.loadedModels : [];
@@ -3461,8 +3654,14 @@
         if (m && m.name) loadedMap.set(normPanelOllamaTag(m.name), Number(m.vramMb) || 0);
       });
 
-      const curChat = String((s && s.gpuChatModel) || (cfg && cfg.gpuChatModel) || 'gemma4:12b').trim();
-      const curEmbed = String((s && s.gpuEmbedModel) || (cfg && cfg.gpuEmbedModel) || 'qwen3-embedding:0.6b').trim();
+      const rawChat = (s && s.gpuChatModel !== undefined && s.gpuChatModel !== '')
+        ? s.gpuChatModel
+        : ((cfg && cfg.gpuChatModel !== undefined && cfg.gpuChatModel !== '') ? cfg.gpuChatModel : 'gemma4:12b');
+      const rawEmbed = (s && s.gpuEmbedModel !== undefined && s.gpuEmbedModel !== '')
+        ? s.gpuEmbedModel
+        : ((cfg && cfg.gpuEmbedModel !== undefined && cfg.gpuEmbedModel !== '') ? cfg.gpuEmbedModel : 'qwen3-embedding:0.6b');
+      const curChat = isDisabledVal(rawChat) ? 'disabled' : String(rawChat || 'gemma4:12b').trim();
+      const curEmbed = isDisabledVal(rawEmbed) ? 'disabled' : String(rawEmbed || 'qwen3-embedding:0.6b').trim();
       const chatBudgetMb = vramFit ? Number(vramFit.chatVramBudgetMb || 0) : 0;
       const capGb = vramFit ? Number(vramFit.capGb || 4) : 4;
 
@@ -3487,7 +3686,7 @@
         items.forEach(function (m) {
           const name = String(m.name || '').trim();
           const norm = normPanelOllamaTag(name);
-          if (!name || seen.has(name) || (norm && seenNorm.has(norm))) return;
+          if (!name || isDisabledVal(name) || seen.has(name) || (norm && seenNorm.has(norm))) return;
           seen.add(name);
           if (norm) {
             seenNorm.add(norm);
@@ -3506,12 +3705,13 @@
             }
           }
           const label = parts.length > 0 ? (name + ' (' + parts.join(' · ') + ')') : name;
-          opts.push({ value: name, label: label, sizeText: sizeText, vramText: vramText, missingText: '', isCatalog: false });
+          opts.push({ value: name, name: name, label: label, sizeText: sizeText, vramText: vramText, missingText: '', isCatalog: false });
         });
-        const curNorm = normPanelOllamaTag(currentVal);
+        const isCurDisabled = isDisabledVal(currentVal);
+        const curNorm = isCurDisabled ? '' : normPanelOllamaTag(currentVal);
         const canonicalInstalled = curNorm ? (normToCanonical.get(curNorm) || '') : '';
-        const selectedVal = canonicalInstalled || currentVal;
-        if (currentVal && !seen.has(currentVal) && !canonicalInstalled) {
+        const selectedVal = isCurDisabled ? 'disabled' : (canonicalInstalled || currentVal);
+        if (currentVal && !isCurDisabled && !seen.has(currentVal) && !canonicalInstalled) {
           seen.add(currentVal);
           if (curNorm) seenNorm.add(curNorm);
           const vramMb = loadedMap.get(curNorm) || 0;
@@ -3522,12 +3722,12 @@
           const suffix = vramMb > 0
             ? (' (VRAM ' + (vramMb / 1024).toFixed(1) + L(' ГБ', ' GB') + overTag + ')')
             : (missingText ? (' (' + missingText + overTag + ')') : (overTag ? (' (' + overTag.replace(/^ · /, '') + ')') : ''));
-          opts.unshift({ value: currentVal, label: currentVal + suffix, sizeText: '', vramText: vramText, missingText: missingText, isCatalog: false });
+          opts.unshift({ value: currentVal, name: currentVal, label: currentVal + suffix, sizeText: '', vramText: vramText, missingText: missingText, isCatalog: false });
         }
         (catalogItems || []).forEach(function (cm) {
           const tag = String((cm && cm.tag) || '').trim();
           const norm = normPanelOllamaTag(tag);
-          if (!tag || seen.has(tag) || (norm && seenNorm.has(norm))) return;
+          if (!tag || isDisabledVal(tag) || seen.has(tag) || (norm && seenNorm.has(norm))) return;
           seen.add(tag);
           if (norm) seenNorm.add(norm);
           const diskGb = Number(cm.approxDiskGb || 0);
@@ -3549,6 +3749,7 @@
             : String(cm.labelRu || cm.labelEn || tag);
           opts.push({
             value: tag,
+            name: tag,
             label: label,
             sizeText: sizeText,
             vramText: '',
@@ -3560,7 +3761,18 @@
             isCatalog: true,
           });
         });
-        const sig = getUiLanguage() + '|' + selectedVal + '|' + opts.map(function (o) { return o.value + ':' + o.label + (o.isCatalog ? ':cat' : ''); }).join(';');
+        const disabledLabel = L('Отключено', 'Disabled');
+        opts.unshift({
+          value: 'disabled',
+          name: disabledLabel,
+          label: disabledLabel,
+          sizeText: '',
+          vramText: '0 VRAM',
+          missingText: '',
+          isCatalog: false,
+          isDisabledOpt: true,
+        });
+        const sig = getUiLanguage() + '|' + selectedVal + '|' + opts.map(function (o) { return o.value + ':' + o.label + (o.isDisabledOpt ? ':off' : '') + (o.isCatalog ? ':cat' : ''); }).join(';');
         if (_openCustomSelectId === selId || document.activeElement === sel) return;
         if (sel.getAttribute('data-opts-sig') !== sig) {
           sel.innerHTML = '';
@@ -3568,7 +3780,8 @@
             const optEl = document.createElement('option');
             optEl.value = o.value;
             optEl.textContent = o.label;
-            optEl.dataset.name = o.value;
+            optEl.dataset.name = o.name || o.value;
+            if (o.isDisabledOpt) optEl.dataset.disabledOpt = '1';
             if (o.sizeText) optEl.dataset.size = o.sizeText;
             if (o.vramText) optEl.dataset.vram = o.vramText;
             if (o.missingText) optEl.dataset.missing = o.missingText;
@@ -3597,11 +3810,21 @@
       if (key !== 'gpuChatModel' && key !== 'gpuEmbedModel') return;
       const clean = String(modelName || '').trim();
       if (!clean) return;
+      const isDisabled = isGpuModelDisabledValue(clean);
+      const nextVal = isDisabled ? 'disabled' : clean;
       const patch = {};
-      patch[key] = clean;
+      patch[key] = nextVal;
       const saved = await updateState(patch);
       if (saved) {
-        flashStatus(L('Модель GPU выбрана: ', 'GPU model selected: ') + clean + ' ✓');
+        if (isDisabled) {
+          flashStatus(
+            key === 'gpuEmbedModel'
+              ? L('Модель поиска (эмбеддингов) отключена и выгружена из VRAM ✓', 'GPU embedding model disabled and unloaded from VRAM ✓')
+              : L('Чат-модель GPU отключена и выгружена из VRAM ✓', 'GPU chat model disabled and unloaded from VRAM ✓')
+          );
+        } else {
+          flashStatus(L('Модель GPU выбрана: ', 'GPU model selected: ') + nextVal + ' ✓');
+        }
       }
     }
 
@@ -3828,16 +4051,18 @@
             : L('не обнаружены', 'none detected');
           const curChat = String((currentState && currentState.gpuChatModel) || 'gemma4:12b');
           const curEmbed = String((currentState && currentState.gpuEmbedModel) || 'qwen3-embedding:0.6b');
+          const chatDis = isGpuModelDisabledValue(curChat);
+          const embedDis = isGpuModelDisabledValue(curEmbed);
           const recModel = capMb < 11264 ? 'qwen3:4b' : 'gemma4:12b';
           promptText = isRu()
             ? [
-                'Я ограничил лимит видеопамяти до **' + capGb + ' ГБ (' + capMb + ' МБ)**, но среди установленных моделей Ollama (' + installed + ') нет чат-модели, которая помещается в этот лимит вместе с `' + curEmbed + '` (текущая `' + curChat + '` заблокирована).',
-                '1. Подбери 2–3 компактные модели Ollama для роли `gpuChatModel` (сжатие логов и кода), которые гарантированно влезут в **' + capGb + ' ГБ VRAM** вместе с `' + curEmbed + '` (например, `' + recModel + '` или аналоги), укажи команды `ollama pull ...`.',
+                'Я ограничил лимит видеопамяти до **' + capGb + ' ГБ (' + capMb + ' МБ)**, но среди установленных моделей Ollama (' + installed + ') нет чат-модели, которая помещается в этот лимит ' + (embedDis ? '(эмбеддер сейчас отключён)' : ('вместе с `' + curEmbed + '`')) + ' (' + (chatDis ? 'чат-модель сейчас отключена' : ('текущая `' + curChat + '` заблокирована')) + ').',
+                '1. Подбери 2–3 компактные модели Ollama для роли `gpuChatModel` (сжатие логов и кода), которые гарантированно влезут в **' + capGb + ' ГБ VRAM**' + (embedDis ? '' : (' вместе с `' + curEmbed + '`')) + ' (например, `' + recModel + '` или аналоги), укажи команды `ollama pull ...`.',
                 '2. После моего подтверждения скачай выбранную модель и обнови `gpuChatModel` в `~/.gemini/config/plugins/antigravity-model-router/router-state.json`, не изменяя исходный код плагина.'
               ].join('\n')
             : [
-                'I set my GPU VRAM cap to **' + capGb + ' GB (' + capMb + ' MB)**, but none of the installed Ollama models (' + installed + ') fit within this cap alongside `' + curEmbed + '` (current `' + curChat + '` is blocked).',
-                '1. Recommend 2–3 compact Ollama models for `gpuChatModel` (log distillation and code analysis) that fit safely into **' + capGb + ' GB VRAM** together with `' + curEmbed + '` (e.g. `' + recModel + '` or equivalents), and provide `ollama pull ...` commands.',
+                'I set my GPU VRAM cap to **' + capGb + ' GB (' + capMb + ' MB)**, but none of the installed Ollama models (' + installed + ') fit within this cap ' + (embedDis ? '(embedder is currently disabled)' : ('alongside `' + curEmbed + '`')) + ' (' + (chatDis ? 'chat model is currently disabled' : ('current `' + curChat + '` is blocked')) + ').',
+                '1. Recommend 2–3 compact Ollama models for `gpuChatModel` (log distillation and code analysis) that fit safely into **' + capGb + ' GB VRAM**' + (embedDis ? '' : (' together with `' + curEmbed + '`')) + ' (e.g. `' + recModel + '` or equivalents), and provide `ollama pull ...` commands.',
                 '2. After my confirmation, pull the chosen model and update `gpuChatModel` in `~/.gemini/config/plugins/antigravity-model-router/router-state.json` without modifying plugin source code.'
               ].join('\n');
         }
@@ -3984,6 +4209,14 @@
         box.style.display = 'none';
         return;
       }
+      const rcRole = report.role === 'embed' ? 'embed' : 'chat';
+      if (
+        (rcRole === 'chat' && isGpuModelDisabledValue(s && s.gpuChatModel)) ||
+        (rcRole === 'embed' && isGpuModelDisabledValue(s && s.gpuEmbedModel))
+      ) {
+        box.style.display = 'none';
+        return;
+      }
 
       const isWarn = report.status === 'ram_spill' || report.status === 'slow' || report.status === 'probe_failed';
       const recentOk = report.status === 'ok' && report.checkedAt && (Date.now() - Date.parse(report.checkedAt)) < 60000;
@@ -4071,6 +4304,10 @@
     }
 
     async function runGpuRealityCheck() {
+      if (isGpuModelDisabledValue(currentState && currentState.gpuChatModel)) {
+        flashStatus(L('Чат-модель GPU отключена — выберите модель в списке «Чат / сжатие»', 'GPU chat model is disabled — pick a model in "Chat / distill"'));
+        return;
+      }
       try {
         flashStatus(L('Проверка фактического VRAM и скорости tok/s...', 'Running VRAM & tok/s reality check...'));
         const res = await panelFetch('/api/gpu', {

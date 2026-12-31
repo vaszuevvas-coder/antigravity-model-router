@@ -16,6 +16,9 @@ import { atomicWriteJsonSync, safeReadJsonSync } from './safe-json.mjs';
 import {
   getGpuCacheDir,
   gpuRuntime,
+  isGpuChatEnabled,
+  isGpuEmbedEnabled,
+  isGpuModelDisabled,
   loadGpuConfig,
   ollamaHttpJson,
   resolveNativeMrlDimensions,
@@ -344,6 +347,7 @@ export function getSemanticTriageStorePath(embedModel = '', cacheDir = '') {
 }
 
 export function loadSemanticTriageStore(embedModel = '', { cacheDir = '', forceReload = false, expectedDim = 0 } = {}) {
+  if (!embedModel || isGpuModelDisabled(embedModel)) return null;
   const filePath = getSemanticTriageStorePath(embedModel, cacheDir);
   if (
     !forceReload &&
@@ -408,7 +412,10 @@ export async function warmSemanticTriagePrototypes(rawOpts = {}) {
     httpFn = null,
   } = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
   const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
-  if (!httpFn && (!cfg.gpuEnabled || !cfg.gpuSemanticSearch)) {
+  if (isGpuModelDisabled(cfg.gpuEmbedModel)) {
+    return { ok: false, disabled: true, error: 'GPU embedding model disabled' };
+  }
+  if (!httpFn && !isGpuEmbedEnabled(cfg)) {
     return { ok: false, error: 'GPU semantic search disabled' };
   }
 
@@ -514,6 +521,7 @@ export async function warmSemanticTriagePrototypes(rawOpts = {}) {
  * via a fast cached /api/ps probe (<= 80ms) so grey-zone arbitration never causes a cold spin-up.
  */
 async function isLocalChatModelWarm(cfg, { psTimeoutMs = SEMANTIC_TRIAGE_DEFAULTS.psCheckTimeoutMs, httpFn = null } = {}) {
+  if (isGpuModelDisabled(cfg?.gpuChatModel)) return false;
   const targetModel = String(cfg?.gpuChatModel || '').trim().toLowerCase();
   if (!targetModel) return false;
   const now = Date.now();
@@ -606,7 +614,10 @@ export async function classifyGreyZoneWithLocalLlm(
     return { ok: false, skipped: 'prompt_too_short' };
   }
   const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
-  if (!httpFn && (!cfg.gpuEnabled || !cfg.gpuChatModel)) {
+  if (isGpuModelDisabled(cfg.gpuChatModel)) {
+    return { ok: false, skipped: 'chat_model_disabled' };
+  }
+  if (!httpFn && !isGpuChatEnabled(cfg)) {
     return { ok: false, skipped: 'gpu_disabled' };
   }
 
@@ -806,7 +817,7 @@ export async function peekWarmSemanticTriage(
   }
 
   const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
-  if (!httpFn && (!cfg.gpuEnabled || !cfg.gpuSemanticSearch)) {
+  if (isGpuModelDisabled(cfg.gpuEmbedModel) || (!httpFn && !isGpuEmbedEnabled(cfg))) {
     return empty;
   }
 

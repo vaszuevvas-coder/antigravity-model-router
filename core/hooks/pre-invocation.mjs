@@ -10,6 +10,7 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { safeReadJsonSync, updateJsonAtomicSync } from '../safe-json.mjs';
 import { pruneObjectMapByTimestamp } from '../cache-dir.mjs';
+import { isGpuChatEnabled, isGpuEmbedEnabled, isGpuModelDisabled } from '../gpu/gpu-shared-state.mjs';
 import {
   HAS_EXPLICIT_CODE_ANCHOR_RE,
   MAX_TURN_ENTRIES,
@@ -282,8 +283,7 @@ async function collectRamAndSemanticHints(triage) {
   if (
     !skillIndexWarm &&
     !skipLocalReconForExternalReview &&
-    Boolean(baseState.gpuEnabled) &&
-    baseState.gpuSemanticSearch !== false &&
+    isGpuEmbedEnabled(baseState) &&
     userInput.trim().length >= 8 &&
     !isBoardWakeup &&
     !/^(?:\[plan review(?:\s+due)?\]|A1\s*:)/i.test(userInput.trim()) &&
@@ -783,9 +783,11 @@ async function evaluateUiAndSpecGates(triage, hints) {
     ) {
       try {
         const gpuCfg = hookDeps.localGpuMod.loadGpuConfig(baseState);
+        const chatEnabled = isGpuChatEnabled(gpuCfg);
+        const embedEnabled = isGpuEmbedEnabled(gpuCfg);
         const hasOllama = Boolean(hookDeps.localGpuMod.findOllamaBinary?.());
-        if (hasOllama || gpuCfg.gpuEndpoint) {
-          const fit = typeof hookDeps.localGpuMod.evaluateVramModelFit === 'function'
+        if ((chatEnabled || embedEnabled) && (hasOllama || gpuCfg.gpuEndpoint)) {
+          const fit = chatEnabled && typeof hookDeps.localGpuMod.evaluateVramModelFit === 'function'
             ? hookDeps.localGpuMod.evaluateVramModelFit({ cfg: gpuCfg })
             : null;
           const chatBlockedByVramCap = Boolean(fit && !fit.selectedSizeFits && !fit.bestFallbackChatModel);
@@ -793,11 +795,12 @@ async function evaluateUiAndSpecGates(triage, hints) {
           const effectiveChatModel = (fit && !fit.selectedSizeFits && fit.bestFallbackChatModel)
             ? fit.bestFallbackChatModel
             : gpuCfg.gpuChatModel;
-          const gpuDirective = isLargePayload
-            ? (chatBlockedByVramCap
-                ? ''
-                : `🎮 [Local GPU Copilot (${effectiveChatModel} | ${limitGb}GB VRAM)] Large input (${rawLen} chars) — run gpu_distill first to compress noise.`)
-            : `🎮 [Local GPU Copilot (${gpuCfg.gpuEmbedModel} | ${limitGb}GB VRAM)] No exact lexical target — try gpu_semantic_search if needed (keep code edits on Gemini 4).`;
+          let gpuDirective = '';
+          if (isLargePayload && chatEnabled && !chatBlockedByVramCap && !isGpuModelDisabled(effectiveChatModel)) {
+            gpuDirective = `🎮 [Local GPU Copilot (${effectiveChatModel} | ${limitGb}GB VRAM)] Large input (${rawLen} chars) — run gpu_distill first to compress noise.`;
+          } else if (needsSemanticGpu && embedEnabled && !isGpuModelDisabled(gpuCfg.gpuEmbedModel)) {
+            gpuDirective = `🎮 [Local GPU Copilot (${gpuCfg.gpuEmbedModel} | ${limitGb}GB VRAM)] No exact lexical target — try gpu_semantic_search if needed (keep code edits on Gemini 4).`;
+          }
           if (gpuDirective) {
             thinkingBudgetHint = thinkingBudgetHint ? `${thinkingBudgetHint}\n${gpuDirective}` : gpuDirective;
           }

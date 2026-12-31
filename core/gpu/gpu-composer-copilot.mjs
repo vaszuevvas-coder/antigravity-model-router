@@ -13,6 +13,8 @@ import {
   DEFAULT_GPU_CONFIG,
   clampInt,
   continuationCache,
+  isGpuChatEnabled,
+  isGpuModelDisabled,
   loadGpuConfig,
   ollamaHttpJson,
   parseStrictBackgroundJson,
@@ -1505,6 +1507,16 @@ export async function generatePromptContinuation({
   if (!cfg.gpuEnabled) {
     return { ok: false, skippedGpuDisabled: true, continuation: '', error: 'GPU engine disabled' };
   }
+  if (!isGpuChatEnabled(cfg)) {
+    return {
+      ok: false,
+      disabled: true,
+      skipped: true,
+      reason: 'chat_model_disabled',
+      continuation: '',
+      error: 'Local GPU chat model is disabled',
+    };
+  }
 
   const cleanFiles = Array.isArray(touchedFiles)
     ? touchedFiles.map((f) => String(f || '').trim()).filter(Boolean).slice(0, 6)
@@ -1967,7 +1979,16 @@ export async function analyzeUiScreenshotLocally(opts = {}) {
   const httpJsonFn = typeof safeOpts.httpJsonFn === 'function' ? safeOpts.httpJsonFn : null;
   const hwProbeFn = typeof safeOpts.hwProbeFn === 'function' ? safeOpts.hwProbeFn : null;
   const cfg = safeOpts.cfgOverride ? loadGpuConfig(safeOpts.cfgOverride) : loadGpuConfig();
-  if (!httpJsonFn && !cfg.gpuEnabled) {
+  if (isGpuModelDisabled(cfg.gpuChatModel)) {
+    return {
+      ok: false,
+      disabled: true,
+      skipped: true,
+      reason: 'chat_model_disabled',
+      error: isEn ? 'Local GPU chat model is disabled in settings' : 'Локальная чат-модель GPU отключена в настройках',
+    };
+  }
+  if (!httpJsonFn && !isGpuChatEnabled(cfg)) {
     return { ok: false, skippedGpuDisabled: true, error: isEn ? 'Local GPU is disabled in settings' : 'Локальный GPU выключен в настройках' };
   }
 
@@ -2150,7 +2171,7 @@ export async function generateLocalCommitSummary(opts = {}) {
   const httpJsonFn = typeof safeOpts.httpJsonFn === 'function' ? safeOpts.httpJsonFn : null;
   const hwProbeFn = typeof safeOpts.hwProbeFn === 'function' ? safeOpts.hwProbeFn : null;
   const cfg = safeOpts.cfgOverride ? loadGpuConfig(safeOpts.cfgOverride) : loadGpuConfig();
-  if (!httpJsonFn && !cfg.gpuEnabled) {
+  if (isGpuModelDisabled(cfg.gpuChatModel) || (!httpJsonFn && !isGpuChatEnabled(cfg))) {
     return fallback;
   }
 
@@ -2272,7 +2293,7 @@ export async function structureVoiceTranscriptLocally(opts = {}) {
   const httpJsonFn = typeof safeOpts.httpJsonFn === 'function' ? safeOpts.httpJsonFn : null;
   const hwProbeFn = typeof safeOpts.hwProbeFn === 'function' ? safeOpts.hwProbeFn : null;
   const cfg = safeOpts.cfgOverride ? loadGpuConfig(safeOpts.cfgOverride) : loadGpuConfig();
-  if ((!httpJsonFn && !cfg.gpuEnabled) || cleaned.length < 8) {
+  if (isGpuModelDisabled(cfg.gpuChatModel) || (!httpJsonFn && !isGpuChatEnabled(cfg)) || cleaned.length < 8) {
     return fallback;
   }
 

@@ -639,14 +639,18 @@ test('AUD-1018: syncGpuModelSelects matches tagless and mixed-case installed mod
     { chatModels: [], embedModels: [] }
   );
 
-  assert.equal(chatSel.children.length, 1, 'Must not duplicate tagless/mixed-case installed chat model');
-  assert.equal(chatSel.children[0].value, 'llama3:latest');
-  assert.equal(chatSel.children[0].dataset.missing, undefined);
+  assert.equal(chatSel.children.length, 2, 'Must prepend Disabled and not duplicate tagless/mixed-case installed chat model');
+  assert.equal(chatSel.children[0].value, 'disabled');
+  assert.equal(chatSel.children[0].dataset.disabledOpt, '1');
+  assert.equal(chatSel.children[1].value, 'llama3:latest');
+  assert.equal(chatSel.children[1].dataset.missing, undefined);
   assert.equal(chatSel.value, 'llama3:latest', 'Must select canonical installed chat option');
 
-  assert.equal(embedSel.children.length, 1, 'Must not duplicate tagless installed embed model');
-  assert.equal(embedSel.children[0].value, 'nomic-embed-text:latest');
-  assert.equal(embedSel.children[0].dataset.missing, undefined);
+  assert.equal(embedSel.children.length, 2, 'Must prepend Disabled and not duplicate tagless installed embed model');
+  assert.equal(embedSel.children[0].value, 'disabled');
+  assert.equal(embedSel.children[0].dataset.disabledOpt, '1');
+  assert.equal(embedSel.children[1].value, 'nomic-embed-text:latest');
+  assert.equal(embedSel.children[1].dataset.missing, undefined);
   assert.equal(embedSel.value, 'nomic-embed-text:latest', 'Must select canonical installed embed option');
 
   ctx.syncGpuModelSelects(
@@ -663,9 +667,10 @@ test('AUD-1018: syncGpuModelSelects matches tagless and mixed-case installed mod
     { chatVramBudgetMb: 8192, capGb: 8 },
     { chatModels: [], embedModels: [] }
   );
-  assert.equal(chatSel.children.length, 2);
-  assert.equal(chatSel.children[0].value, 'uninstalled-model:7b');
-  assert.equal(chatSel.children[0].dataset.missing, 'not downloaded');
+  assert.equal(chatSel.children.length, 3);
+  assert.equal(chatSel.children[0].value, 'disabled');
+  assert.equal(chatSel.children[1].value, 'uninstalled-model:7b');
+  assert.equal(chatSel.children[1].dataset.missing, 'not downloaded');
   assert.equal(chatSel.value, 'uninstalled-model:7b');
 });
 

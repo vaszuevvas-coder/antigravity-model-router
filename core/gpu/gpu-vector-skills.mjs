@@ -17,6 +17,9 @@ import {
   PLUGIN_ROOT,
   getGpuCacheDir,
   gpuRuntime,
+  isGpuChatEnabled,
+  isGpuEmbedEnabled,
+  isGpuModelDisabled,
   loadGpuConfig,
   ollamaHttpJson,
   parseStrictBackgroundJson,
@@ -725,6 +728,10 @@ export async function embedTexts(
   { model = '', timeoutMs = 20000, cfgOverride = null, bypassQueryCache = false, httpJsonFn = null, priority = '', signal = null } = {}
 ) {
   const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
+  const targetModel = model || cfg.gpuEmbedModel;
+  if (isGpuModelDisabled(targetModel)) {
+    return { ok: false, disabled: true, error: 'GPU embed model disabled' };
+  }
   if (!cfg.gpuEnabled || !cfg.gpuSemanticSearch) {
     return { ok: false, error: 'GPU semantic search disabled' };
   }
@@ -734,7 +741,6 @@ export async function embedTexts(
   const list = Array.isArray(texts) ? texts.filter((t) => typeof t === 'string' && t.trim().length > 0) : [];
   if (list.length === 0) return { ok: true, embeddings: [] };
 
-  const targetModel = model || cfg.gpuEmbedModel;
   const mrlDim = resolveNativeMrlDimensions(targetModel, cfg);
   const cacheDim = mrlDim || (Number(cfg?.gpuEmbedDim) || 0);
   const isSingleQuery = list.length === 1 && isCacheableQueryEmbedKind(kind);
@@ -1607,6 +1613,24 @@ function hydrateWorkspaceVectorFiles(meta, binBuf, files) {
 
 export function loadWorkspaceVectorStore(wsAbsRoot, embedModel, { cacheDir = '', forceReload = false, skipCache = false, cfgOverride = null, skipPurgeOnMismatch = false } = {}) {
   const { cacheKey, paths } = resolveWorkspaceVectorStoreInfo(wsAbsRoot, embedModel, cacheDir);
+  if (isGpuModelDisabled(embedModel)) {
+    const emptyFiles = new TrackedVectorFilesMap();
+    const emptySlot = {
+      model: embedModel,
+      dim: 0,
+      nativeDim: 0,
+      configuredDim: 0,
+      metaMtimeMs: 0,
+      files: emptyFiles,
+      totalChunks: 0,
+      flatIndex: null,
+      metaPath: paths.metaPath,
+      binPath: paths.binPath,
+      legacyJsonPath: paths.legacyJsonPath,
+    };
+    buildStoreFlatIndex(emptySlot);
+    return emptySlot;
+  }
   let diskMetaMtimeMs = 0;
   try {
     if (existsSync(paths.metaPath)) {
@@ -1729,6 +1753,24 @@ export function loadWorkspaceVectorStore(wsAbsRoot, embedModel, { cacheDir = '',
 
 async function loadWorkspaceVectorStoreAsync(wsAbsRoot, embedModel, { cacheDir = '', forceReload = false, skipCache = false, cfgOverride = null, skipPurgeOnMismatch = false, _alreadyLocked = false } = {}) {
   const { cacheKey, paths } = resolveWorkspaceVectorStoreInfo(wsAbsRoot, embedModel, cacheDir);
+  if (isGpuModelDisabled(embedModel)) {
+    const emptyFiles = new TrackedVectorFilesMap();
+    const emptySlot = {
+      model: embedModel,
+      dim: 0,
+      nativeDim: 0,
+      configuredDim: 0,
+      metaMtimeMs: 0,
+      files: emptyFiles,
+      totalChunks: 0,
+      flatIndex: null,
+      metaPath: paths.metaPath,
+      binPath: paths.binPath,
+      legacyJsonPath: paths.legacyJsonPath,
+    };
+    buildStoreFlatIndex(emptySlot);
+    return emptySlot;
+  }
   const preMetaStat = await statOrNullAsync(paths.metaPath);
   let diskMetaMtimeMs = preMetaStat ? preMetaStat.mtimeMs : 0;
 
@@ -1914,7 +1956,10 @@ const inFlightWsVectorLocks = new Map();
 
 export async function indexWorkspaceVectors(wsAbsRoot, ramFilesMap, options = {}) {
   const cfg = options?.cfgOverride ? loadGpuConfig(options.cfgOverride) : loadGpuConfig();
-  if (!cfg.gpuEnabled || !cfg.gpuSemanticSearch) {
+  if (isGpuModelDisabled(cfg.gpuEmbedModel)) {
+    return { ok: false, disabled: true, error: 'GPU embed model disabled' };
+  }
+  if (!isGpuEmbedEnabled(cfg)) {
     return { ok: false, error: 'GPU semantic search disabled' };
   }
   const absRoot = path.resolve(wsAbsRoot);
@@ -2734,7 +2779,10 @@ async function indexWorkspaceVectorsLocked(absRoot, ramFilesMap, options = {}) {
 export async function indexSingleFileVector(wsAbsRoot, relPath, bufOrText, options = {}) {
   const { cacheDir = '', cfgOverride = null, embedBatchFn = null, skipThermalGuard = false, priority = '', signal = null } = options || {};
   const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
-  if (!cfg.gpuEnabled || !cfg.gpuSemanticSearch || !wsAbsRoot || !relPath) {
+  if (isGpuModelDisabled(cfg.gpuEmbedModel)) {
+    return { ok: false, disabled: true, error: 'GPU embed model disabled' };
+  }
+  if (!isGpuEmbedEnabled(cfg) || !wsAbsRoot || !relPath) {
     return { ok: false, error: 'GPU semantic search disabled' };
   }
   if (signal?.aborted) {
@@ -2959,7 +3007,10 @@ export async function indexSingleFileVector(wsAbsRoot, relPath, bufOrText, optio
  */
 export async function semanticSearchWorkspace(wsAbsRoot, query, topK = 8, { cfgOverride = null, cacheDir = '', httpJsonFn = null } = {}) {
   const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
-  if (!cfg.gpuEnabled || !cfg.gpuSemanticSearch) {
+  if (isGpuModelDisabled(cfg.gpuEmbedModel)) {
+    return { ok: false, disabled: true, error: 'GPU embed model disabled', hits: [] };
+  }
+  if (!isGpuEmbedEnabled(cfg)) {
     return { ok: false, error: 'GPU semantic search disabled', hits: [] };
   }
   const absRoot = path.resolve(wsAbsRoot);
@@ -3123,7 +3174,10 @@ export async function semanticSearchWorkspace(wsAbsRoot, query, topK = 8, { cfgO
  */
 export async function ensureEmbedModelWarm({ minFreeVramMb = 1500, cfgOverride = null, hwProbeFn = null, isBackground = false, noAutostart = false, priority = '', signal = null } = {}) {
   const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
-  if (!cfg.gpuEnabled || !cfg.gpuSemanticSearch) {
+  if (isGpuModelDisabled(cfg.gpuEmbedModel)) {
+    return { ok: false, disabled: true, error: 'GPU embed model disabled' };
+  }
+  if (!isGpuEmbedEnabled(cfg)) {
     return { ok: false, error: 'GPU semantic search disabled' };
   }
   if (signal?.aborted) {
@@ -3354,6 +3408,10 @@ function scoreWorkspaceCodeTargets(qVec, store, { topK = 6, minSim = 0.40 } = {}
  * @param {object} [opts={}]
  */
 export async function peekWarmSemanticTargets(wsAbsRoot, query, { topK = 6, minSim = 0.40, timeoutMs = 85, recordTelemetry = false, cfgOverride = null } = {}) {
+  const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
+  if (!isGpuEmbedEnabled(cfg)) {
+    return [];
+  }
   const bundle = await peekWarmSemanticBundle(wsAbsRoot, query, {
     topK,
     minSim,
@@ -3880,6 +3938,20 @@ function serializeSkillVectorStorePayload(store) {
 async function loadSkillVectorStoreAsync(embedModel, customRoot = '', { wsAbsRoot = '', cfgOverride = null } = {}) {
   const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
   const { cacheKey, scopeKey, storePath } = getSkillVectorStoreMeta(embedModel, customRoot, wsAbsRoot);
+  if (isGpuModelDisabled(embedModel)) {
+    return {
+      cacheKey,
+      scopeKey,
+      storePath,
+      model: embedModel,
+      dim: 0,
+      nativeDim: 0,
+      configuredDim: 0,
+      metaMtimeMs: 0,
+      skillsCount: 0,
+      entries: new Map(),
+    };
+  }
   const preStat = storePath ? await statOrNullAsync(storePath) : null;
   let diskMtimeMs = preStat ? preStat.mtimeMs : 0;
 
@@ -4018,7 +4090,10 @@ export async function indexSkillVectors({
   signal = null,
 } = {}) {
   const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
-  if (!embedBatchFn && (!cfg.gpuEnabled || !cfg.gpuSemanticSearch)) {
+  if (isGpuModelDisabled(cfg.gpuEmbedModel)) {
+    return { ok: false, disabled: true, error: 'GPU embed model disabled' };
+  }
+  if (!embedBatchFn && !isGpuEmbedEnabled(cfg)) {
     return { ok: false, error: 'GPU semantic search disabled' };
   }
   const effectivePriority = priority || (isBackground ? 'background' : '');
@@ -4341,7 +4416,7 @@ export async function peekWarmSemanticBundle(
       return empty;
     }
     const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
-    if (!cfg.gpuEnabled || !cfg.gpuSemanticSearch || !query || String(query).trim().length < 5) {
+    if (!isGpuEmbedEnabled(cfg) || !query || String(query).trim().length < 5) {
       return empty;
     }
 
@@ -4541,6 +4616,10 @@ export async function peekWarmSemanticSkills(
   query,
   { topK = 3, timeoutMs = 180, wsAbsRoot = '', includeTriage = false, triageCacheDir = '', cfgOverride = null } = {}
 ) {
+  const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
+  if (!isGpuEmbedEnabled(cfg)) {
+    return { semanticSkills: [], skillIndexWarm: false };
+  }
   const bundle = await peekWarmSemanticBundle(wsAbsRoot, query, {
     skillTopK: topK,
     timeoutMs,
@@ -4577,7 +4656,19 @@ export async function classifySkillWithLlm(
 
   const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
   const isEn = normalizeLang(lang || cfg.uiLanguage || readActiveUiLanguage(), 'en') === 'en';
-  if (!chatHttpFn && !cfg.gpuEnabled) {
+  const requestedModel = model || cfg.gpuChatModel;
+  if (isGpuModelDisabled(requestedModel)) {
+    return {
+      ok: false,
+      disabled: true,
+      skipped: true,
+      reason: 'chat_model_disabled',
+      slug: '',
+      confidence: 0,
+      error: 'GPU chat model disabled',
+    };
+  }
+  if (!chatHttpFn && !isGpuChatEnabled(cfg)) {
     return { ok: false, slug: '', confidence: 0, error: 'GPU engine disabled' };
   }
   if (!chatHttpFn) {
@@ -4587,7 +4678,6 @@ export async function classifySkillWithLlm(
     }
   }
 
-  const requestedModel = model || cfg.gpuChatModel;
   let targetModel = requestedModel;
   const shouldCheckVram = Boolean(!chatHttpFn || cfgOverride || tagModels);
 
@@ -4760,78 +4850,80 @@ export async function matchSkillsAi(
   let scored = null;
   let embedSkippedVramCap = false;
 
-  try {
-    const idxRes = await indexSkillVectors({
-      customRoot,
-      wsAbsRoot,
-      cfgOverride: cfg,
-      timeoutMs: embedTimeoutMs,
-      embedBatchFn,
-    });
-    if (idxRes?.skippedVramCap) {
-      embedSkippedVramCap = true;
-    }
+  if (!isGpuModelDisabled(cfg.gpuEmbedModel)) {
+    try {
+      const idxRes = await indexSkillVectors({
+        customRoot,
+        wsAbsRoot,
+        cfgOverride: cfg,
+        timeoutMs: embedTimeoutMs,
+        embedBatchFn,
+      });
+      if (idxRes?.skippedVramCap) {
+        embedSkippedVramCap = true;
+      }
 
-    if (idxRes?.ok && idxRes.store && idxRes.store.skillsCount > 0) {
-      let rawQueryEmb = null;
-      if (embedQueryFn) {
-        const qOut = await embedQueryFn(cleanQuery);
-        rawQueryEmb = Array.isArray(qOut) || ArrayBuffer.isView(qOut)
-          ? qOut
-          : (Array.isArray(qOut?.embeddings?.[0]) ? qOut.embeddings[0] : null);
-      } else if (cfg.gpuEnabled && cfg.gpuSemanticSearch) {
-        const estEmbedMb = estimateModelVramMb(cfg.gpuEmbedModel, gpuRuntime.ollamaTagsCache.map, [], cfg.gpuEmbedModel);
-        if (estEmbedMb > (cfg.gpuMaxVramMb + VRAM_CAP_TOLERANCE_MB)) {
-          embedSkippedVramCap = true;
-        } else {
-          const embRes = await ollamaHttpJson(
-            'POST',
-            '/api/embed',
-            {
-              model: cfg.gpuEmbedModel,
-              input: formatEmbedInput(cleanQuery, 'skill_query', cfg.gpuEmbedModel),
-              truncate: true,
-              keep_alive: cfg.gpuEmbedKeepAlive || cfg.gpuKeepAlive,
-            },
-            embedTimeoutMs,
-            cfg.gpuEndpoint
+      if (idxRes?.ok && idxRes.store && idxRes.store.skillsCount > 0) {
+        let rawQueryEmb = null;
+        if (embedQueryFn) {
+          const qOut = await embedQueryFn(cleanQuery);
+          rawQueryEmb = Array.isArray(qOut) || ArrayBuffer.isView(qOut)
+            ? qOut
+            : (Array.isArray(qOut?.embeddings?.[0]) ? qOut.embeddings[0] : null);
+        } else if (isGpuEmbedEnabled(cfg)) {
+          const estEmbedMb = estimateModelVramMb(cfg.gpuEmbedModel, gpuRuntime.ollamaTagsCache.map, [], cfg.gpuEmbedModel);
+          if (estEmbedMb > (cfg.gpuMaxVramMb + VRAM_CAP_TOLERANCE_MB)) {
+            embedSkippedVramCap = true;
+          } else {
+            const embRes = await ollamaHttpJson(
+              'POST',
+              '/api/embed',
+              {
+                model: cfg.gpuEmbedModel,
+                input: formatEmbedInput(cleanQuery, 'skill_query', cfg.gpuEmbedModel),
+                truncate: true,
+                keep_alive: cfg.gpuEmbedKeepAlive || cfg.gpuKeepAlive,
+              },
+              embedTimeoutMs,
+              cfg.gpuEndpoint
+            );
+            if (embRes.ok && Array.isArray(embRes.data?.embeddings?.[0])) {
+              rawQueryEmb = embRes.data.embeddings[0];
+            }
+          }
+        }
+
+        if (rawQueryEmb && rawQueryEmb.length > 0) {
+          const qSkillVec = normalizeVector(
+            rawQueryEmb,
+            resolveMrlTargetDim(rawQueryEmb.length, cfg.gpuEmbedModel, cfg)
           );
-          if (embRes.ok && Array.isArray(embRes.data?.embeddings?.[0])) {
-            rawQueryEmb = embRes.data.embeddings[0];
+          scored = scoreSkillVectorsWithQueryVec(qSkillVec, idxRes.store, { topK });
+
+          if (scored.candidates[0]?.confident) {
+            return {
+              ok: true,
+              source: 'vector',
+              bestSlug: scored.candidates[0].slug,
+              candidates: scored.candidates,
+            };
+          }
+
+          const topRaw = scored.rawTop[0];
+          if (topRaw && (topRaw.score - scored.bestNoneSim) <= -0.03) {
+            return {
+              ok: true,
+              source: 'vector_none',
+              bestSlug: '',
+              candidates: [],
+            };
           }
         }
       }
+    } catch {}
+  }
 
-      if (rawQueryEmb && rawQueryEmb.length > 0) {
-        const qSkillVec = normalizeVector(
-          rawQueryEmb,
-          resolveMrlTargetDim(rawQueryEmb.length, cfg.gpuEmbedModel, cfg)
-        );
-        scored = scoreSkillVectorsWithQueryVec(qSkillVec, idxRes.store, { topK });
-
-        if (scored.candidates[0]?.confident) {
-          return {
-            ok: true,
-            source: 'vector',
-            bestSlug: scored.candidates[0].slug,
-            candidates: scored.candidates,
-          };
-        }
-
-        const topRaw = scored.rawTop[0];
-        if (topRaw && (topRaw.score - scored.bestNoneSim) <= -0.03) {
-          return {
-            ok: true,
-            source: 'vector_none',
-            bestSlug: '',
-            candidates: [],
-          };
-        }
-      }
-    }
-  } catch {}
-
-  if (allowLlmFallback) {
+  if (allowLlmFallback && !isGpuModelDisabled(cfg.gpuChatModel)) {
     const bySlug = new Map(skills.map((s) => [s.slug, s]));
     const candidateMetas = scored?.rawTop?.length > 0
       ? scored.rawTop.slice(0, 5).map((r) => bySlug.get(r.slug)).filter(Boolean)

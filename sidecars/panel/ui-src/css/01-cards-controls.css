@@ -2082,6 +2082,40 @@
       cursor: not-allowed;
     }
 
+    .toggle-chip.is-dep-model-disabled {
+      opacity: 0.56;
+      border-style: dashed;
+      border-color: var(--border-subtle);
+      background: var(--glass-inset);
+    }
+
+    .toggle-chip.is-dep-model-disabled:hover {
+      opacity: 0.78;
+    }
+
+    .toggle-chip.is-dep-model-disabled .toggle-chip-title {
+      color: var(--text-muted);
+    }
+
+    .win-btn.is-dep-model-disabled {
+      opacity: 0.48;
+      border-style: dashed;
+      cursor: not-allowed;
+    }
+
+    .win-btn.is-dep-model-disabled:hover {
+      opacity: 0.64;
+    }
+
+    .win-btn.win-btn-ghost.is-dep-model-disabled {
+      border-style: dashed;
+      border-color: var(--border-subtle);
+    }
+
+    .win-btn.win-btn-ghost.is-dep-model-disabled:hover {
+      border-color: var(--border-strong);
+    }
+
     .toggle-chip-master {
       background: var(--glass-inset);
       padding: 7px 9px;
@@ -2736,6 +2770,23 @@
       color: var(--accent-primary);
     }
 
+    .lg-select-trigger.is-model-disabled {
+      background: var(--glass-inset);
+      border-style: dashed;
+      border-color: var(--border-strong);
+      color: var(--text-muted);
+    }
+
+    .lg-select-trigger.is-model-disabled .lg-select-trigger-text {
+      color: var(--text-muted);
+      font-style: italic;
+    }
+
+    .lg-select-trigger.is-model-disabled:hover {
+      border-color: var(--border-strong);
+      color: var(--text-sub);
+    }
+
     .lg-select option {
       background: var(--c-surface-elev);
       color: var(--c-offwhite);
@@ -2915,6 +2966,29 @@
       background: rgba(var(--warn-tint-rgb), 0.14);
       border-color: rgba(var(--warn-tint-rgb), 0.32);
       color: var(--c-sand);
+    }
+
+    .lg-select-option.is-disable-option {
+      color: var(--text-sub);
+    }
+
+    .lg-select-option.is-disable-option.is-selected {
+      background: rgba(var(--border-rgb), 0.08);
+      border-color: var(--border-strong);
+      color: var(--text-main);
+    }
+
+    .lg-select-opt-badge.is-disabled-zero {
+      background: rgba(var(--border-rgb), 0.05);
+      border-color: var(--border-hairline);
+      color: var(--text-muted);
+    }
+
+    .lg-select-divider {
+      height: 1px;
+      margin: 4px 6px;
+      background: var(--border-hairline);
+      pointer-events: none;
     }
 
     .lg-select-group-label {

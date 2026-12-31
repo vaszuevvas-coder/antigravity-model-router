@@ -4,6 +4,11 @@
  */
 
 export {
+  GPU_MODEL_DISABLED,
+  isGpuModelDisabled,
+  normalizeGpuModelSelection,
+  isGpuChatEnabled,
+  isGpuEmbedEnabled,
   resolveDefaultGpuModelsDir,
   registerBackgroundGpuController,
   acquireForegroundGpuLease,

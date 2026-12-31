@@ -1573,6 +1573,10 @@ export function buildAiHardwareTuningPrompt(profile = {}, currentState = {}, opt
  * @param {object} [currentState={}]
  * @param {object|null} [gpuSnapshot=null]
  */
+function isDisabledGpuModelTag(raw) {
+  return typeof raw === 'string' && /^(?:disabled|off|none)$/i.test(raw.trim());
+}
+
 function buildOllamaModelPromptContext(profile = {}, currentState = {}, gpuSnapshot = null) {
   const safeProfile = profile && typeof profile === 'object' ? profile : {};
   const safeState = currentState && typeof currentState === 'object' ? currentState : {};
@@ -1591,6 +1595,8 @@ function buildOllamaModelPromptContext(profile = {}, currentState = {}, gpuSnaps
 
   const currentChat = String(safeState.gpuChatModel || gpuSnapshot?.config?.gpuChatModel || 'gemma4:12b').trim();
   const currentEmbed = String(safeState.gpuEmbedModel || gpuSnapshot?.config?.gpuEmbedModel || 'qwen3-embedding:0.6b').trim();
+  const chatDisabled = isDisabledGpuModelTag(currentChat);
+  const embedDisabled = isDisabledGpuModelTag(currentEmbed);
   const vramCapMb = Number(safeState.gpuMaxVramMb || gpuSnapshot?.config?.gpuMaxVramMb || 4096);
   const capGb = Math.max(2, Math.round(vramCapMb / 1024));
 
@@ -1604,21 +1610,23 @@ function buildOllamaModelPromptContext(profile = {}, currentState = {}, gpuSnaps
     },
     ramTotalGb: sys.totalRamGb || Math.round((sys.totalRamMb || 8192) / 1024),
     activeRouterModels: {
-      gpuChatModel: currentChat,
-      gpuEmbedModel: currentEmbed,
+      gpuChatModel: chatDisabled ? '(disabled)' : currentChat,
+      gpuEmbedModel: embedDisabled ? '(disabled)' : currentEmbed,
+      gpuChatDisabled: chatDisabled,
+      gpuEmbedDisabled: embedDisabled,
       gpuContextTokens: Number(currentState.gpuContextTokens || gpuSnapshot?.config?.gpuContextTokens || 4096),
     },
     installedOllamaModels: installedModels,
     loadedInVramNow: activeVramModels,
   };
 
-  return { summary, installedModels, currentChat, currentEmbed, vramCapMb, capGb };
+  return { summary, installedModels, currentChat, currentEmbed, chatDisabled, embedDisabled, vramCapMb, capGb };
 }
 
 export function buildAiModelSearchPrompt(profile = {}, currentState = {}, gpuSnapshot = null, opts = {}) {
   const safeState = currentState && typeof currentState === 'object' ? currentState : {};
   const isEn = normalizeLang(opts?.lang ?? safeState?.uiLanguage, 'ru') === 'en';
-  const { summary, installedModels, currentChat, currentEmbed, capGb } = buildOllamaModelPromptContext(
+  const { summary, installedModels, currentChat, currentEmbed, chatDisabled, embedDisabled, capGb } = buildOllamaModelPromptContext(
     profile,
     safeState,
     gpuSnapshot
@@ -1626,26 +1634,30 @@ export function buildAiModelSearchPrompt(profile = {}, currentState = {}, gpuSna
 
   if (isEn) {
     const installedText = installedModels.length > 0 ? installedModels.join(', ') : 'none installed / Ollama sleeping';
+    const chatLabel = chatDisabled ? 'disabled' : `\`${currentChat}\``;
+    const embedLabel = embedDisabled ? 'disabled' : `\`${currentEmbed}\``;
     return [
       'Find up-to-date local Ollama models for my hardware and check whether my current pair should be upgraded:',
       '```json',
       JSON.stringify(summary, null, 2),
       '```',
       'What to do:',
-      `1. Account for currently installed models (${installedText}) and active router pair: chat/distillation — \`${currentChat}\`, embedder — \`${currentEmbed}\` within a \`${capGb} GB\` VRAM limit.`,
+      `1. Account for currently installed models (${installedText}) and active router pair: chat/distillation — ${chatLabel}, embedder — ${embedLabel} within a \`${capGb} GB\` VRAM limit.`,
       '2. Search Ollama library / web for newer or higher-quality alternatives for both roles: a fast log/code distillation model (`gpuChatModel`) + a compact multilingual embedder (`gpuEmbedModel`) that strictly fit my VRAM limit without RAM swapping.',
       '3. Briefly compare top candidates against my current models (code quality, EN/multilingual quality, speed, VRAM footprint) and provide ready `ollama pull ...` commands.',
       '4. After my confirmation (or if requested right away), pull the selected models and update only `~/.gemini/config/plugins/antigravity-model-router/router-state.json` (`gpuChatModel` / `gpuEmbedModel`) without modifying plugin source code.',
     ].join('\n');
   }
 
+  const chatLabelRu = chatDisabled ? 'отключена' : `\`${currentChat}\``;
+  const embedLabelRu = embedDisabled ? 'отключена' : `\`${currentEmbed}\``;
   return [
     'Найди актуальные на сегодня локальные модели Ollama для моего ПК и проверь, стоит ли обновить текущие:',
     '```json',
     JSON.stringify(summary, null, 2),
     '```',
     'Что нужно сделать:',
-    `1. Учти установленные сейчас модели (${installedModels.length > 0 ? installedModels.join(', ') : 'список пуст / Ollama спит'}) и выбранную пару в роутере: чат/сжатие — \`${currentChat}\`, эмбеддер — \`${currentEmbed}\` при лимите \`${capGb} ГБ\` VRAM.`,
+    `1. Учти установленные сейчас модели (${installedModels.length > 0 ? installedModels.join(', ') : 'список пуст / Ollama спит'}) и выбранную пару в роутере: чат/сжатие — ${chatLabelRu}, эмбеддер — ${embedLabelRu} при лимите \`${capGb} ГБ\` VRAM.`,
     '2. Поищи в сети / библиотеке Ollama более свежие или более качественные аналоги для двух ролей: быстрая модель для дистилляции логов и кода (`gpuChatModel`) + компактный мультиязычный эмбеддер (`gpuEmbedModel`), которые гарантированно влезут в мой лимит VRAM без выгрузки в ОЗУ.',
     '3. Кратко сравни кандидатов с моими текущими моделями (качество RU/EN и кода, скорость, объём VRAM) и дай готовые команды `ollama pull ...` для установки.',
     '4. После моего подтверждения (или если я попрошу сразу) скачай выбранные модели и обнови только `~/.gemini/config/plugins/antigravity-model-router/router-state.json` (`gpuChatModel` / `gpuEmbedModel`), не изменяя исходный код плагина.',
@@ -1655,7 +1667,7 @@ export function buildAiModelSearchPrompt(profile = {}, currentState = {}, gpuSna
 export function buildVramFitModelPrompt(profile = {}, currentState = {}, gpuSnapshot = null, opts = {}) {
   const safeState = currentState && typeof currentState === 'object' ? currentState : {};
   const isEn = normalizeLang(opts?.lang ?? safeState?.uiLanguage, 'ru') === 'en';
-  const { summary, installedModels, currentChat, currentEmbed, vramCapMb, capGb } = buildOllamaModelPromptContext(
+  const { summary, installedModels, currentChat, currentEmbed, chatDisabled, embedDisabled, vramCapMb, capGb } = buildOllamaModelPromptContext(
     profile,
     safeState,
     gpuSnapshot
@@ -1668,25 +1680,43 @@ export function buildVramFitModelPrompt(profile = {}, currentState = {}, gpuSnap
     : (isEn ? 'none installed / Ollama sleeping' : 'список пуст / Ollama спит');
 
   if (isEn) {
+    const embedContextEn = embedDisabled
+      ? '(embedder is currently disabled)'
+      : `alongside \`${currentEmbed}\``;
+    const chatStatusEn = chatDisabled
+      ? 'chat model is currently disabled'
+      : `current \`${currentChat}\` is blocked`;
+    const fitTargetEn = embedDisabled
+      ? `strictly inside **${capGb} GB VRAM** without swapping to system RAM`
+      : `strictly inside **${capGb} GB VRAM** together with \`${currentEmbed}\` without swapping to system RAM`;
     return [
-      `I capped VRAM to **${capGb} GB (${vramCapMb} MB)**, and none of the installed Ollama models (${installedListText}) fit as a log/code distillation chat model alongside \`${currentEmbed}\` (current \`${currentChat}\` is blocked).`,
+      `I capped VRAM to **${capGb} GB (${vramCapMb} MB)**, and none of the installed Ollama models (${installedListText}) fit as a log/code distillation chat model ${embedContextEn} (${chatStatusEn}).`,
       '```json',
       JSON.stringify(summary, null, 2),
       '```',
       'What to do:',
-      `1. Recommend 2–3 compact Ollama models for \`gpuChatModel\` (distilling logs, stacktraces, and code) that fit strictly inside **${capGb} GB VRAM** together with \`${currentEmbed}\` without swapping to system RAM (consider \`${recommendedPull}\` and modern equivalents of similar footprint).`,
+      `1. Recommend 2–3 compact Ollama models for \`gpuChatModel\` (distilling logs, stacktraces, and code) that fit ${fitTargetEn} (consider \`${recommendedPull}\` and modern equivalents of similar footprint).`,
       '2. List each candidate’s exact VRAM footprint and ready `ollama pull ...` commands.',
       '3. After my confirmation (or immediately if I ask), pull the chosen model with `ollama pull` and update `gpuChatModel` in `~/.gemini/config/plugins/antigravity-model-router/router-state.json` without editing plugin source code.',
     ].join('\n');
   }
 
+  const embedContextRu = embedDisabled
+    ? '(эмбеддер сейчас отключён)'
+    : `вместе с эмбеддером \`${currentEmbed}\``;
+  const chatStatusRu = chatDisabled
+    ? 'чат-модель сейчас отключена'
+    : `текущая \`${currentChat}\` заблокирована`;
+  const fitTargetRu = embedDisabled
+    ? `в **${capGb} ГБ VRAM** без свопа в системную ОЗУ`
+    : `в **${capGb} ГБ VRAM** вместе с \`${currentEmbed}\` без свопа в системную ОЗУ`;
   return [
-    `Я ограничил лимит видеопамяти до **${capGb} ГБ (${vramCapMb} МБ)**, но среди установленных моделей Ollama (${installedListText}) нет чат-модели для сжатия логов и кода, которая помещается в этот лимит вместе с эмбеддером \`${currentEmbed}\` (текущая \`${currentChat}\` заблокирована).`,
+    `Я ограничил лимит видеопамяти до **${capGb} ГБ (${vramCapMb} МБ)**, но среди установленных моделей Ollama (${installedListText}) нет чат-модели для сжатия логов и кода, которая помещается в этот лимит ${embedContextRu} (${chatStatusRu}).`,
     '```json',
     JSON.stringify(summary, null, 2),
     '```',
     'Что нужно сделать:',
-    `1. Подбери 2–3 лучшие компактные модели Ollama для роли \`gpuChatModel\` (сжатие логов, стектрейсов и кода), которые гарантированно поместятся в **${capGb} ГБ VRAM** вместе с \`${currentEmbed}\` без свопа в системную ОЗУ (рассмотри \`${recommendedPull}\` и актуальные аналоги такого же объёма).`,
+    `1. Подбери 2–3 лучшие компактные модели Ollama для роли \`gpuChatModel\` (сжатие логов, стектрейсов и кода), которые гарантированно поместятся ${fitTargetRu} (рассмотри \`${recommendedPull}\` и актуальные аналоги такого же объёма).`,
     '2. Укажи точный размер в VRAM каждой модели и готовые команды `ollama pull ...` для скачивания.',
     '3. После моего подтверждения (или сразу, если я скажу) скачай выбранную модель через `ollama pull` и обнови `gpuChatModel` в `~/.gemini/config/plugins/antigravity-model-router/router-state.json`, не изменяя исходный код плагина.',
   ].join('\n');

@@ -11,6 +11,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { basename, extname, join, resolve } from 'node:path';
 import { safeReadJsonSync, updateJsonAtomicSync } from '../safe-json.mjs';
 import { pruneObjectMapByTimestamp } from '../cache-dir.mjs';
+import { isGpuModelDisabled } from '../gpu/gpu-shared-state.mjs';
 import { commitVerifiedEditTrace, isEphemeralWorkspace } from '../trace-feedback.mjs';
 import {
   MAX_TURN_ENTRIES,
@@ -504,6 +505,7 @@ async function processCommandPostHook(ctx) {
         if (
           rawFaultText.length > 4096 &&
           Boolean(state.gpuEnabled) &&
+          !isGpuModelDisabled(state.gpuChatModel) &&
           state.gpuAutoDistillLogs !== false &&
           remainingBudgetMs() >= 3200
         ) {
@@ -604,7 +606,12 @@ async function processCommandPostHook(ctx) {
     } catch {}
   }
 
-  if ((safeCmdOutput.length > 1800 || (Boolean(payload.error) && safeCmdOutput.length > 1100)) && Boolean(state.gpuEnabled) && state.gpuAutoDistillLogs !== false) {
+  if (
+    (safeCmdOutput.length > 1800 || (Boolean(payload.error) && safeCmdOutput.length > 1100)) &&
+    Boolean(state.gpuEnabled) &&
+    !isGpuModelDisabled(state.gpuChatModel) &&
+    state.gpuAutoDistillLogs !== false
+  ) {
     try {
       const remBeforeDaemon = remainingBudgetMs();
       if (remBeforeDaemon >= 2000) {

@@ -6,6 +6,7 @@
 
 import path from 'node:path';
 import { checkFileSecurity } from '../security-guard.mjs';
+import { isGpuChatEnabled, isGpuEmbedEnabled, isGpuModelDisabled } from '../gpu/gpu-shared-state.mjs';
 import { canonicalizeJson as defaultCanonicalizeJson } from '../toon-formatter.mjs';
 import { isEphemeralTestWorkspace as defaultIsEphemeralTestWorkspace } from '../session-handoff.mjs';
 import { isEphemeralWorkspace, recordSessionFileTouch } from '../trace-feedback.mjs';
@@ -460,6 +461,9 @@ export function formatSemanticSearchHeader(res = {}) {
   if (res?.mode === 'hybrid_gpu_ram') {
     return `[🎮 Hybrid GPU+RAM Search | ${res.model} | ${res.elapsedMs}ms | ${res.totalChunksSearched} chunks]\n`;
   }
+  if (res?.embedDisabled) {
+    return '[⚡ RAM Lexical Fallback (local embedding model disabled — using BM25F search)]\n';
+  }
   return `[⚡ RAM Lexical Fallback${res?.gpuError ? ` (${res.gpuError})` : ''}]\n`;
 }
 
@@ -599,7 +603,7 @@ export async function executeMcpToolWithDeps(name, args = {}, opts = {}, deps = 
         const gpuCfg = safeOpts.gpuCfgOverride
           ? localGpu.loadGpuConfig(safeOpts.gpuCfgOverride)
           : localGpu.loadGpuConfig();
-        if (gpuCfg.gpuEnabled && gpuCfg.gpuSemanticSearch) {
+        if (isGpuEmbedEnabled(gpuCfg)) {
           const semHits = await localGpu.peekWarmSemanticTargets(wsRoot, queryText, {
             topK: Math.min(8, maxResults),
             minSim: 0.39,
@@ -672,12 +676,17 @@ export async function executeMcpToolWithDeps(name, args = {}, opts = {}, deps = 
       registerWs(wsRoot);
       const promptText = String(args.prompt || '');
       const localGpu = await getLocalGpu();
-      const warmSemanticHits = await localGpu.peekWarmSemanticTargets(wsRoot, promptText, {
-        topK: 6,
-        minSim: 0.38,
-        timeoutMs: 150,
-        recordTelemetry: true,
-      });
+      const ctxGpuCfg = typeof localGpu?.loadGpuConfig === 'function'
+        ? (safeOpts.gpuCfgOverride ? localGpu.loadGpuConfig(safeOpts.gpuCfgOverride) : localGpu.loadGpuConfig())
+        : null;
+      const warmSemanticHits = (!ctxGpuCfg || isGpuEmbedEnabled(ctxGpuCfg)) && typeof localGpu?.peekWarmSemanticTargets === 'function'
+        ? await localGpu.peekWarmSemanticTargets(wsRoot, promptText, {
+            topK: 6,
+            minSim: 0.38,
+            timeoutMs: 150,
+            recordTelemetry: true,
+          })
+        : [];
       const res = activeEngine.getContextPack(wsRoot, promptText, {
         maxChars: args.maxChars || 4800,
         warmSemanticHits,
@@ -703,9 +712,18 @@ export async function executeMcpToolWithDeps(name, args = {}, opts = {}, deps = 
       return { text: canonicalize(activeEngine.getStats(), 2), isError: false };
     }
     case 'gpu_distill': {
+      const localGpu = await getLocalGpu();
+      const distillGpuCfg = typeof localGpu?.loadGpuConfig === 'function'
+        ? (safeOpts.gpuCfgOverride ? localGpu.loadGpuConfig(safeOpts.gpuCfgOverride) : localGpu.loadGpuConfig())
+        : null;
+      if (distillGpuCfg && isGpuModelDisabled(distillGpuCfg.gpuChatModel)) {
+        return {
+          text: 'GPU Distill skipped: local chat/distill model is disabled in model settings (gpuChatModel="disabled"). Enable a local chat model in router settings to use gpu_distill.',
+          isError: false,
+        };
+      }
       let res;
       if (args.filePath) {
-        const localGpu = await getLocalGpu();
         res = await localGpu.distillLocalFile({
           filePath: args.filePath,
           workspaceRoot: wsRoot,
@@ -716,7 +734,6 @@ export async function executeMcpToolWithDeps(name, args = {}, opts = {}, deps = 
           maxOutputTokens: args.maxOutputTokens || 450,
         });
       } else if (args.text) {
-        const localGpu = await getLocalGpu();
         res = await localGpu.distillText({
           text: args.text,
           workspaceRoot: wsRoot,
@@ -728,6 +745,12 @@ export async function executeMcpToolWithDeps(name, args = {}, opts = {}, deps = 
         return { text: 'GPU Distill error: provide filePath or text.', isError: true };
       }
       if (!res.ok) {
+        if (res.disabled) {
+          return {
+            text: 'GPU Distill skipped: local chat/distill model is disabled in model settings (gpuChatModel="disabled"). Enable a local chat model in router settings to use gpu_distill.',
+            isError: false,
+          };
+        }
         return { text: `GPU Distill unavailable: ${res.error}`, isError: true };
       }
       const fileTag = res.sourceFile ? ` | file: ${path.basename(res.sourceFile)}` : '';
@@ -763,6 +786,16 @@ export async function executeMcpToolWithDeps(name, args = {}, opts = {}, deps = 
       }
       if (action === 'warm_index') {
         if (!st.enabled) return ramDisabledJsonRes();
+        const localGpuCheck = await getLocalGpu();
+        const warmGpuCfg = typeof localGpuCheck?.loadGpuConfig === 'function'
+          ? (safeOpts.gpuCfgOverride ? localGpuCheck.loadGpuConfig(safeOpts.gpuCfgOverride) : localGpuCheck.loadGpuConfig())
+          : null;
+        if (warmGpuCfg && isGpuModelDisabled(warmGpuCfg.gpuEmbedModel)) {
+          return {
+            text: JSON.stringify({ ok: false, disabled: true, error: 'GPU embedding model is disabled in model settings' }, null, 2),
+            isError: false,
+          };
+        }
         registerWs(wsRoot);
         const warmRes = await activeEngine.warmWorkspaceAsync(wsRoot);
         const ws = warmRes?.files

@@ -25,6 +25,7 @@ import {
 import { atomicWriteJsonSync, safeReadJsonSync, sleepSync } from '../safe-json.mjs';
 import {
   DEFAULT_GPU_CONFIG,
+  GPU_MODEL_DISABLED,
   getGpuCacheDir,
   getGpuPullStatusFile,
   getOllamaInstallStatusFile,
@@ -38,6 +39,7 @@ import {
   getGpuLiveActivity,
   getGpuTelemetry,
   gpuRuntime,
+  isGpuModelDisabled,
   isLocalChatActive,
   isProcessAliveSafe,
   keepAliveHttpAgent,
@@ -218,7 +220,8 @@ export const VRAM_CAP_TOLERANCE_MB = 128;
 export function isOllamaEmbedModel(name = '', configuredEmbed = '') {
   const raw = String(name || '').trim();
   if (!raw) return false;
-  if (configuredEmbed && sameEmbedModel(raw, configuredEmbed)) return true;
+  const activeEmbed = isGpuModelDisabled(configuredEmbed) ? '' : configuredEmbed;
+  if (activeEmbed && sameEmbedModel(raw, activeEmbed)) return true;
   return /(?:^|[/:_-])(?:embed|embedding|bge|nomic|mxbai|snowflake|minilm|e5)/i.test(raw);
 }
 
@@ -255,6 +258,7 @@ function buildTagBytesMapFromSource(tagModelsOrMap = null) {
  * Estimates total VRAM footprint (MB) for an Ollama model using live /api/ps, /api/tags, or parameter tag heuristic.
  */
 export function estimateModelVramMb(modelName = '', tagModelsOrMap = null, reconciledLoaded = [], configuredEmbed = '') {
+  if (isGpuModelDisabled(modelName)) return 0;
   const norm = normalizeOllamaTag(modelName);
   if (!norm) return 0;
 
@@ -306,7 +310,7 @@ export function recommendPullModelForCap(capMb = 4096) {
 
 /**
  * Selects the optimal installed Chat + Embed model pair for the configured VRAM budget (MB).
- * @param {{ capMb?: number, tagModels?: Array|Map|null, loadedModels?: Array, hw?: object|null }} [opts={}]
+ * @param {{ capMb?: number, tagModels?: Array|Map|null, loadedModels?: Array, hw?: object|null, preferredChat?: string, embedDisabled?: boolean }} [opts={}]
  */
 export function selectBestInstalledPairForCap({
   capMb = 4096,
@@ -314,6 +318,7 @@ export function selectBestInstalledPairForCap({
   loadedModels = [],
   hw = null,
   preferredChat = '',
+  embedDisabled = false,
 } = {}) {
   const cap = clampInt(capMb, 2048, 32768, 4096);
   const ideal = resolveGpuModelPairForVramCap(cap);
@@ -323,54 +328,62 @@ export function selectBestInstalledPairForCap({
   if (tagBytesMap.size === 0) {
     return {
       gpuChatModel: ideal.gpuChatModel,
-      gpuEmbedModel: ideal.gpuEmbedModel,
+      gpuEmbedModel: embedDisabled ? GPU_MODEL_DISABLED : ideal.gpuEmbedModel,
       gpuContextTokens: ideal.gpuContextTokens,
       idealChat: ideal.gpuChatModel,
       idealEmbed: ideal.gpuEmbedModel,
+      ...(embedDisabled ? { chatBudgetMb: cap, embedEstMb: 0 } : {}),
       hasInventory: false,
     };
   }
 
-  let embedPriority = ['qwen3-embedding:0.6b', 'qwen3-embedding:4b'];
-  if (cap >= 20480) {
-    embedPriority = ['qwen3-embedding:8b', 'qwen3-embedding:4b', 'qwen3-embedding:0.6b'];
-  } else if ((cap >= 8192 && cap < 12288) || cap >= 14336) {
-    embedPriority = ['qwen3-embedding:4b', 'qwen3-embedding:0.6b'];
-  }
-
-  const maxEmbedVramMb = Math.max(1200, cap - 1400);
-  const downloadedEmbeds = [];
-  for (const [, entry] of tagBytesMap.entries()) {
-    if (!isOllamaEmbedModel(entry.name)) continue;
-    const estVramMb = estimateModelVramMb(entry.name, tagModels, recLoaded, entry.name);
-    if (estVramMb > 0 && estVramMb <= maxEmbedVramMb) {
-      downloadedEmbeds.push({ name: entry.name, norm: normalizeOllamaTag(entry.name), estVramMb });
-    }
-  }
-
   let chosenEmbed = '';
-  for (const pref of embedPriority) {
-    const hit = downloadedEmbeds.find((m) => m.norm === normalizeOllamaTag(pref));
-    if (hit) {
-      chosenEmbed = hit.name;
-      break;
+  let embedEstMb = 0;
+  if (embedDisabled) {
+    chosenEmbed = GPU_MODEL_DISABLED;
+    embedEstMb = 0;
+  } else {
+    let embedPriority = ['qwen3-embedding:0.6b', 'qwen3-embedding:4b'];
+    if (cap >= 20480) {
+      embedPriority = ['qwen3-embedding:8b', 'qwen3-embedding:4b', 'qwen3-embedding:0.6b'];
+    } else if ((cap >= 8192 && cap < 12288) || cap >= 14336) {
+      embedPriority = ['qwen3-embedding:4b', 'qwen3-embedding:0.6b'];
     }
-  }
-  if (!chosenEmbed && downloadedEmbeds.length > 0) {
-    downloadedEmbeds.sort((a, b) => a.estVramMb - b.estVramMb);
-    chosenEmbed = downloadedEmbeds[0].name;
-  }
-  if (!chosenEmbed) {
-    chosenEmbed = ideal.gpuEmbedModel;
-  }
 
-  const embedEstMb = estimateModelVramMb(chosenEmbed, tagModels, recLoaded, chosenEmbed) || 950;
+    const maxEmbedVramMb = Math.max(1200, cap - 1400);
+    const downloadedEmbeds = [];
+    for (const [, entry] of tagBytesMap.entries()) {
+      if (!isOllamaEmbedModel(entry.name)) continue;
+      const estVramMb = estimateModelVramMb(entry.name, tagModels, recLoaded, entry.name);
+      if (estVramMb > 0 && estVramMb <= maxEmbedVramMb) {
+        downloadedEmbeds.push({ name: entry.name, norm: normalizeOllamaTag(entry.name), estVramMb });
+      }
+    }
+
+    for (const pref of embedPriority) {
+      const hit = downloadedEmbeds.find((m) => m.norm === normalizeOllamaTag(pref));
+      if (hit) {
+        chosenEmbed = hit.name;
+        break;
+      }
+    }
+    if (!chosenEmbed && downloadedEmbeds.length > 0) {
+      downloadedEmbeds.sort((a, b) => a.estVramMb - b.estVramMb);
+      chosenEmbed = downloadedEmbeds[0].name;
+    }
+    if (!chosenEmbed) {
+      chosenEmbed = ideal.gpuEmbedModel;
+    }
+
+    embedEstMb = estimateModelVramMb(chosenEmbed, tagModels, recLoaded, chosenEmbed) || 950;
+  }
   const chatBudgetMb = Math.max(1280, cap - Math.min(cap - 1280, embedEstMb));
+  const activeEmbedHint = embedDisabled ? '' : chosenEmbed;
 
   const downloadedChats = [];
   for (const [, entry] of tagBytesMap.entries()) {
-    if (isOllamaEmbedModel(entry.name, chosenEmbed)) continue;
-    const estVramMb = estimateModelVramMb(entry.name, tagModels, recLoaded, chosenEmbed);
+    if (isOllamaEmbedModel(entry.name, activeEmbedHint)) continue;
+    const estVramMb = estimateModelVramMb(entry.name, tagModels, recLoaded, activeEmbedHint);
     if (estVramMb > 0 && estVramMb <= (chatBudgetMb + VRAM_CAP_TOLERANCE_MB)) {
       downloadedChats.push({ name: entry.name, norm: normalizeOllamaTag(entry.name), estVramMb });
     }
@@ -430,28 +443,42 @@ export function evaluateVramModelFit({ cfg = {}, tagModels = null, loadedModels 
     });
   }
 
+  const chatModelDisabled = isGpuModelDisabled(mergedCfg.gpuChatModel);
+  const embedModelDisabled = isGpuModelDisabled(mergedCfg.gpuEmbedModel);
+  const activeEmbedModel = embedModelDisabled ? '' : mergedCfg.gpuEmbedModel;
+
   let embedReserveMb = 0;
-  if (mergedCfg.gpuSemanticSearch !== false && mergedCfg.gpuEmbedModel) {
+  if (mergedCfg.gpuSemanticSearch !== false && !embedModelDisabled && mergedCfg.gpuEmbedModel) {
     const embedEst = estimateModelVramMb(mergedCfg.gpuEmbedModel, tagModels, recLoaded, mergedCfg.gpuEmbedModel) || 950;
     const maxEmbedShareMb = Math.max(1536, Math.round(capMb * 0.45));
     embedReserveMb = embedEst <= capMb ? Math.min(maxEmbedShareMb, embedEst) : 0;
   }
   const chatVramBudgetMb = Math.max(1280, capMb - embedReserveMb);
 
-  const selectedChatModel = String(mergedCfg.gpuChatModel || DEFAULT_GPU_CONFIG.gpuChatModel).trim();
-  const selectedChatNorm = normalizeOllamaTag(selectedChatModel);
-  const selectedChatDownloaded = downloadedList.some((m) => m.normTag === selectedChatNorm);
-  const selectedChatEstVramMb = estimateModelVramMb(selectedChatModel, tagModels, recLoaded, mergedCfg.gpuEmbedModel);
-  const selectedSizeFits = selectedChatEstVramMb === 0 || selectedChatEstVramMb <= (chatVramBudgetMb + VRAM_CAP_TOLERANCE_MB);
+  const selectedChatModel = chatModelDisabled
+    ? GPU_MODEL_DISABLED
+    : String(mergedCfg.gpuChatModel || DEFAULT_GPU_CONFIG.gpuChatModel).trim();
+  const selectedChatNorm = chatModelDisabled ? '' : normalizeOllamaTag(selectedChatModel);
+  const selectedChatDownloaded = chatModelDisabled
+    ? true
+    : downloadedList.some((m) => m.normTag === selectedChatNorm);
+  const selectedChatEstVramMb = chatModelDisabled
+    ? 0
+    : estimateModelVramMb(selectedChatModel, tagModels, recLoaded, activeEmbedModel);
+  const selectedSizeFits = chatModelDisabled
+    ? true
+    : (selectedChatEstVramMb === 0 || selectedChatEstVramMb <= (chatVramBudgetMb + VRAM_CAP_TOLERANCE_MB));
   const tagsInventoryKnown = hasExplicitList || downloadedList.length > 0;
-  const selectedChatFits = selectedSizeFits && (!tagsInventoryKnown || selectedChatDownloaded);
+  const selectedChatFits = chatModelDisabled
+    ? true
+    : (selectedSizeFits && (!tagsInventoryKnown || selectedChatDownloaded));
 
   const compatibleChatModels = downloadedList
-    .filter((m) => !isOllamaEmbedModel(m.name, mergedCfg.gpuEmbedModel))
+    .filter((m) => !isOllamaEmbedModel(m.name, activeEmbedModel))
     .map((m) => ({
       name: m.name,
       sizeGb: m.sizeGb,
-      estVramMb: estimateModelVramMb(m.name, tagModels, recLoaded, mergedCfg.gpuEmbedModel),
+      estVramMb: estimateModelVramMb(m.name, tagModels, recLoaded, activeEmbedModel),
     }))
     .filter((m) => m.estVramMb > 0 && m.estVramMb <= (chatVramBudgetMb + VRAM_CAP_TOLERANCE_MB))
     .sort((a, b) => b.estVramMb - a.estVramMb);
@@ -459,6 +486,7 @@ export function evaluateVramModelFit({ cfg = {}, tagModels = null, loadedModels 
   const bestFallbackChatModel = compatibleChatModels[0]?.name || '';
   const overBudgetLoaded = loadedVramMb > (capMb + VRAM_CAP_TOLERANCE_MB);
   const needsModelDownload = Boolean(
+    !chatModelDisabled &&
     mergedCfg.gpuEnabled !== false &&
     (!selectedSizeFits || (tagsInventoryKnown && !selectedChatDownloaded)) &&
     compatibleChatModels.length === 0
@@ -467,17 +495,19 @@ export function evaluateVramModelFit({ cfg = {}, tagModels = null, loadedModels 
 
   let reasonRu = '';
   let reasonEn = '';
-  if (!selectedSizeFits && compatibleChatModels.length === 0) {
-    const estGb = (selectedChatEstVramMb / 1024).toFixed(1);
-    reasonRu = `Модель ${selectedChatModel} (~${estGb} ГБ в VRAM) превышает установленный лимит ${capGb} ГБ. Подходящей компактной модели в Ollama не найдено (рекомендуется ${recommendedPullModel}).`;
-    reasonEn = `Model ${selectedChatModel} (~${estGb} GB VRAM) exceeds configured ${capGb} GB limit. No suitable compact model found in Ollama (recommended: ${recommendedPullModel}).`;
-  } else if (!selectedSizeFits && bestFallbackChatModel) {
-    const estGb = (selectedChatEstVramMb / 1024).toFixed(1);
-    reasonRu = `Модель ${selectedChatModel} (~${estGb} ГБ в VRAM) превышает лимит ${capGb} ГБ — автопилот использует совместимую ${bestFallbackChatModel}.`;
-    reasonEn = `Model ${selectedChatModel} (~${estGb} GB VRAM) exceeds ${capGb} GB limit — autopilot will use compatible ${bestFallbackChatModel}.`;
-  } else if (tagsInventoryKnown && !selectedChatDownloaded && compatibleChatModels.length === 0) {
-    reasonRu = `Модель ${selectedChatModel} не скачана в Ollama — требуется загрузка модели под лимит ${capGb} ГБ (например, ${recommendedPullModel}).`;
-    reasonEn = `Model ${selectedChatModel} is not downloaded in Ollama — pull a model within the ${capGb} GB cap (e.g., ${recommendedPullModel}).`;
+  if (!chatModelDisabled) {
+    if (!selectedSizeFits && compatibleChatModels.length === 0) {
+      const estGb = (selectedChatEstVramMb / 1024).toFixed(1);
+      reasonRu = `Модель ${selectedChatModel} (~${estGb} ГБ в VRAM) превышает установленный лимит ${capGb} ГБ. Подходящей компактной модели в Ollama не найдено (рекомендуется ${recommendedPullModel}).`;
+      reasonEn = `Model ${selectedChatModel} (~${estGb} GB VRAM) exceeds configured ${capGb} GB limit. No suitable compact model found in Ollama (recommended: ${recommendedPullModel}).`;
+    } else if (!selectedSizeFits && bestFallbackChatModel) {
+      const estGb = (selectedChatEstVramMb / 1024).toFixed(1);
+      reasonRu = `Модель ${selectedChatModel} (~${estGb} ГБ в VRAM) превышает лимит ${capGb} ГБ — автопилот использует совместимую ${bestFallbackChatModel}.`;
+      reasonEn = `Model ${selectedChatModel} (~${estGb} GB VRAM) exceeds ${capGb} GB limit — autopilot will use compatible ${bestFallbackChatModel}.`;
+    } else if (tagsInventoryKnown && !selectedChatDownloaded && compatibleChatModels.length === 0) {
+      reasonRu = `Модель ${selectedChatModel} не скачана в Ollama — требуется загрузка модели под лимит ${capGb} ГБ (например, ${recommendedPullModel}).`;
+      reasonEn = `Model ${selectedChatModel} is not downloaded in Ollama — pull a model within the ${capGb} GB cap (e.g., ${recommendedPullModel}).`;
+    }
   }
 
   return {
@@ -487,6 +517,8 @@ export function evaluateVramModelFit({ cfg = {}, tagModels = null, loadedModels 
     embedReserveMb,
     loadedVramMb,
     overBudgetLoaded,
+    chatModelDisabled,
+    embedModelDisabled,
     selectedChatModel,
     selectedChatDownloaded,
     selectedChatEstVramMb,
@@ -503,7 +535,8 @@ export function evaluateVramModelFit({ cfg = {}, tagModels = null, loadedModels 
 
 async function unloadSingleOllamaModel(name, cfg, callHttp = ollamaHttpJson) {
   if (!name) return false;
-  const isEmbed = isOllamaEmbedModel(name, cfg.gpuEmbedModel);
+  const configuredEmbed = isGpuModelDisabled(cfg?.gpuEmbedModel) ? '' : (cfg?.gpuEmbedModel || '');
+  const isEmbed = isOllamaEmbedModel(name, configuredEmbed);
   const res = isEmbed
     ? await callHttp('POST', '/api/embed', { model: name, input: '', keep_alive: 0 }, 2500, cfg.gpuEndpoint)
     : await callHttp('POST', '/api/generate', { model: name, prompt: '', keep_alive: 0, stream: false }, 2500, cfg.gpuEndpoint);
@@ -517,6 +550,7 @@ export async function unloadModelsExceedingBudget({
   hw = null,
   callHttp = ollamaHttpJson,
   reserveForModel = null,
+  forceUnloadModels = [],
 } = {}) {
   const capMb = clampInt(cfg.gpuMaxVramMb, 2048, 32768, DEFAULT_GPU_CONFIG.gpuMaxVramMb);
   const rec = reconcileLoadedModelsVram(loadedModels, tagModels, hw);
@@ -531,12 +565,25 @@ export async function unloadModelsExceedingBudget({
 
   const toUnload = new Set();
   const kept = [];
-  const activeChatNorm = normalizeOllamaTag(cfg.gpuChatModel);
-  const activeEmbedNorm = normalizeOllamaTag(cfg.gpuEmbedModel);
+  const chatDisabled = isGpuModelDisabled(cfg?.gpuChatModel);
+  const embedDisabled = isGpuModelDisabled(cfg?.gpuEmbedModel);
+  const activeChatNorm = chatDisabled ? '' : normalizeOllamaTag(cfg?.gpuChatModel);
+  const activeEmbedNorm = embedDisabled ? '' : normalizeOllamaTag(cfg?.gpuEmbedModel);
+  const activeEmbedCfg = embedDisabled ? '' : (cfg?.gpuEmbedModel || '');
+  const forceUnloadNormSet = new Set();
+  if (Array.isArray(forceUnloadModels)) {
+    for (const rawName of forceUnloadModels) {
+      if (!rawName || isGpuModelDisabled(rawName)) continue;
+      const norm = normalizeOllamaTag(rawName);
+      if (norm) forceUnloadNormSet.add(norm);
+    }
+  }
 
   for (const m of rec.loadedModels) {
     const normName = normalizeOllamaTag(m.name);
-    const isEmbed = isOllamaEmbedModel(m.name, cfg.gpuEmbedModel);
+    const isEmbed = isOllamaEmbedModel(m.name, activeEmbedCfg);
+    const isDisabledRole = (!isEmbed && chatDisabled) || (isEmbed && embedDisabled);
+    const isForced = Boolean(normName && forceUnloadNormSet.has(normName));
     const exceedsSingle = m.vramMb > (capMb + VRAM_CAP_TOLERANCE_MB);
     const exceedsChatBudget = !isEmbed && m.vramMb > (fitPre.chatVramBudgetMb + VRAM_CAP_TOLERANCE_MB);
     const isStaleNonActive =
@@ -545,7 +592,7 @@ export async function unloadModelsExceedingBudget({
       normName !== activeChatNorm &&
       normName !== activeEmbedNorm &&
       (isEmbed || rec.loadedVramMb > (capMb * 0.75));
-    if (exceedsSingle || exceedsChatBudget || isStaleNonActive) {
+    if (isDisabledRole || isForced || exceedsSingle || exceedsChatBudget || isStaleNonActive) {
       toUnload.add(m.name);
     } else {
       kept.push(m);
@@ -558,8 +605,8 @@ export async function unloadModelsExceedingBudget({
     const evictOrder = kept
       .filter((m) => !reserveTag || normalizeOllamaTag(m.name) !== reserveTag)
       .sort((a, b) => {
-        const aEmb = isOllamaEmbedModel(a.name, cfg.gpuEmbedModel) ? 1 : 0;
-        const bEmb = isOllamaEmbedModel(b.name, cfg.gpuEmbedModel) ? 1 : 0;
+        const aEmb = isOllamaEmbedModel(a.name, activeEmbedCfg) ? 1 : 0;
+        const bEmb = isOllamaEmbedModel(b.name, activeEmbedCfg) ? 1 : 0;
         if (aEmb !== bEmb) return aEmb - bEmb;
         return (b.vramMb || 0) - (a.vramMb || 0);
       });
@@ -609,7 +656,7 @@ export async function unloadModelsExceedingBudget({
 /**
  * Unloads currently warm Ollama models that violate gpuMaxVramMb and returns updated VRAM fit status.
  */
-export async function enforceVramCapInOllama({ cfgOverride = null, httpJsonFn = null, hwProbeFn = null } = {}) {
+export async function enforceVramCapInOllama({ cfgOverride = null, httpJsonFn = null, hwProbeFn = null, forceUnloadModels = [] } = {}) {
   const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
   const callHttp = httpJsonFn || ollamaHttpJson;
   const hw = hwProbeFn ? hwProbeFn() : probeNvidiaGpu();
@@ -641,6 +688,7 @@ export async function enforceVramCapInOllama({ cfgOverride = null, httpJsonFn = 
     tagModels,
     hw,
     callHttp,
+    forceUnloadModels,
   });
 
   const vramFit = evaluateVramModelFit({
@@ -1036,8 +1084,8 @@ export function diagnoseExternalOllamaDrift({
     if (norm) recVramMap.set(norm, Number(rm.vramMb) || 0);
   }
 
-  const chatNorm = normalizeOllamaTag(mergedCfg.gpuChatModel);
-  const embedNorm = normalizeOllamaTag(mergedCfg.gpuEmbedModel);
+  const chatNorm = isGpuModelDisabled(mergedCfg.gpuChatModel) ? '' : normalizeOllamaTag(mergedCfg.gpuChatModel);
+  const embedNorm = isGpuModelDisabled(mergedCfg.gpuEmbedModel) ? '' : normalizeOllamaTag(mergedCfg.gpuEmbedModel);
   const foreignModels = [];
   let contextDrift = null;
   let largestLoadedMb = 0;
@@ -1049,8 +1097,8 @@ export function diagnoseExternalOllamaDrift({
     const rawName = String(m?.name || m?.model || '').trim();
     if (!rawName) continue;
     const norm = normalizeOllamaTag(rawName);
-    const isConfiguredChat = norm === chatNorm;
-    const isConfiguredEmbed = norm === embedNorm || sameEmbedModel(rawName, mergedCfg.gpuEmbedModel);
+    const isConfiguredChat = Boolean(chatNorm && norm === chatNorm);
+    const isConfiguredEmbed = Boolean(embedNorm && (norm === embedNorm || sameEmbedModel(rawName, mergedCfg.gpuEmbedModel)));
     const measuredVramMb = recVramMap.get(norm) || Math.round(Number(m?.size_vram || m?.size || 0) / (1024 * 1024));
     const modelVramMb = measuredVramMb > 0
       ? measuredVramMb
@@ -1253,6 +1301,15 @@ async function ensureOllamaRunningImpl(cfgInput = null) {
   const cfg = cfgInput || loadGpuConfig();
   if (!cfg.gpuEnabled) {
     return { ok: false, running: false, error: 'GPU engine disabled in router-state.json' };
+  }
+  if (isGpuModelDisabled(cfg.gpuChatModel) && isGpuModelDisabled(cfg.gpuEmbedModel)) {
+    return {
+      ok: false,
+      running: false,
+      started: false,
+      reason: 'all_gpu_models_disabled',
+      error: 'All local GPU models are disabled',
+    };
   }
 
   let parsedEndpoint;
@@ -1480,6 +1537,17 @@ export async function warmGgufModelsInHostRam({
     return { ok: false, skippedReason: 'disabled' };
   }
 
+  const activePriorityTargets = [];
+  if (!isGpuModelDisabled(cfg.gpuChatModel) && cfg.gpuChatModel) {
+    activePriorityTargets.push({ model: cfg.gpuChatModel, priority: 2 });
+  }
+  if (!isGpuModelDisabled(cfg.gpuEmbedModel) && cfg.gpuEmbedModel) {
+    activePriorityTargets.push({ model: cfg.gpuEmbedModel, priority: 1 });
+  }
+  if (activePriorityTargets.length === 0) {
+    return { ok: false, skippedReason: 'all_models_disabled', blobsWarmed: 0, warmedMb: 0 };
+  }
+
   const freeRamMb = freeRamMbOverride != null
     ? Number(freeRamMbOverride)
     : Math.round(os.freemem() / (1024 * 1024));
@@ -1510,10 +1578,7 @@ export async function warmGgufModelsInHostRam({
       return { ok: false, skippedReason: 'no_blobs_dir', freeRamMb, blobsWarmed: 0, warmedMb: 0 };
     }
 
-    const priorityMap = resolveOllamaManifestBlobPriority(modelsDir, [
-      { model: cfg.gpuChatModel, priority: 2 },
-      { model: cfg.gpuEmbedModel, priority: 1 },
-    ]);
+    const priorityMap = resolveOllamaManifestBlobPriority(modelsDir, activePriorityTargets);
     const restrictToActivePair = priorityMap.size > 0;
 
     const minBytes = Math.max(1, Number(minBlobBytes) || (100 * 1024 * 1024));
@@ -2338,6 +2403,9 @@ export async function pullSingleOllamaModelWithFallback(
   const resolvedCfg = cfg || loadGpuConfig();
   const isEn = normalizeLang(lang || resolvedCfg?.uiLanguage || readActiveUiLanguage(), 'en') === 'en';
   const cleanName = String(modelName || '').trim();
+  if (isGpuModelDisabled(cleanName)) {
+    return { ok: false, disabled: true, model: cleanName, hfAvailable: false, error: isEn ? 'Model is disabled' : 'Модель отключена' };
+  }
   if (!isSafeOllamaTag(cleanName)) {
     return { ok: false, model: cleanName, hfAvailable: false, error: isEn ? 'Invalid model name' : 'Некорректное имя модели' };
   }
@@ -2565,25 +2633,57 @@ export async function startGpuCascadePull({
     effectiveMirrorMode = (mirrorMode === 'huggingface' || mirrorMode === 'auto')
       ? mirrorMode
       : (cfg.gpuPreferHfMirror ? 'huggingface' : 'auto');
-    let candidateList = Array.isArray(models)
-      ? models.map((m) => String(m || '').trim()).filter((m) => isSafeOllamaTag(m))
+    const rawExplicitModels = Array.isArray(models)
+      ? models.map((m) => String(m || '').trim()).filter(Boolean)
       : [];
-    if (candidateList.length === 0) {
+    const hadExplicitDisabled = rawExplicitModels.some((m) => isGpuModelDisabled(m));
+    let candidateList = rawExplicitModels.filter((m) => !isGpuModelDisabled(m) && isSafeOllamaTag(m));
+    if (candidateList.length === 0 && !hadExplicitDisabled) {
       const hwVram = Number(totalVramMb) || probeNvidiaGpu()?.totalMb || 0;
       const bundle = buildGpuCascadeBundleForHardware(hwVram, {
         mode: mode === 'active_only' ? 'active_only' : 'cascade',
         selectedCapMb: Number(selectedCapMb) || cfg.gpuMaxVramMb || 4096,
       });
-      candidateList = bundle.models.map((m) => m.name);
+      candidateList = bundle.models
+        .map((m) => String(m?.name || '').trim())
+        .filter((m) => !isGpuModelDisabled(m) && isSafeOllamaTag(m));
     }
 
     const deduped = [];
     const seen = new Set();
     for (const m of candidateList.slice(0, 8)) {
+      if (isGpuModelDisabled(m)) continue;
       const norm = normalizeOllamaTag(m);
       if (!norm || seen.has(norm)) continue;
       seen.add(norm);
       deduped.push(m);
+    }
+
+    if (deduped.length === 0) {
+      const noModelsText = isEnPull ? 'No enabled models to pull' : 'Нет включённых моделей для загрузки';
+      return {
+        ok: false,
+        disabled: true,
+        active: false,
+        pid: process.pid,
+        startedAt: 0,
+        updatedAt: Date.now(),
+        finishedAt: Date.now(),
+        totalCount: 0,
+        completedCount: 0,
+        currentIndex: -1,
+        currentModel: '',
+        currentPercent: 0,
+        source: '',
+        mirrorMode: effectiveMirrorMode,
+        statusText: noModelsText,
+        statusTextRu: 'Нет включённых моделей для загрузки',
+        statusTextEn: 'No enabled models to pull',
+        cancelled: false,
+        dismissed: false,
+        error: 'No enabled models to pull',
+        items: [],
+      };
     }
 
     const installedSet = new Set();
@@ -2884,13 +2984,26 @@ export async function verifyPulledModelRealityCheck({
   persist = true,
 } = {}) {
   const resolvedCfg = cfg ? loadGpuConfig(cfg) : loadGpuConfig();
-  const cleanName = String(modelName || resolvedCfg.gpuChatModel || '').trim();
+  const cleanName = String(modelName || (role === 'embed' ? resolvedCfg.gpuEmbedModel : resolvedCfg.gpuChatModel) || '').trim();
   const normName = normalizeOllamaTag(cleanName);
   const resolvedLang = normalizeLang(lang || resolvedCfg.uiLanguage || readActiveUiLanguage(), 'ru');
   const isEn = resolvedLang === 'en';
   const effectiveRole = role === 'embed' ? 'embed' : (role === 'chat' ? 'chat' : (isOllamaEmbedModel(cleanName) ? 'embed' : 'chat'));
   const capMb = Math.max(2048, Number(vramCapMb) || Number(resolvedCfg.gpuMaxVramMb) || 4096);
   const checkedAt = new Date().toISOString();
+
+  if (isGpuModelDisabled(cleanName)) {
+    return {
+      ok: false,
+      disabled: true,
+      status: 'disabled',
+      model: GPU_MODEL_DISABLED,
+      role: effectiveRole,
+      checkedAt,
+      error: isEn ? 'Local GPU model is disabled' : 'Локальная GPU-модель отключена',
+      suggestedDowngrade: null,
+    };
+  }
 
   if (!isSafeOllamaTag(cleanName)) {
     return {
@@ -3221,10 +3334,14 @@ export function evaluateMoeProfileGuardrails({
   const isEn = resolvedLang === 'en';
 
   const targetChat = String(chatModel || resolvedCfg.gpuChatModel || '').trim();
-  const targetEmbed = String(embedModel || resolvedCfg.gpuEmbedModel || '').trim() || 'qwen3-embedding:0.6b';
+  const rawEmbed = String(embedModel || resolvedCfg.gpuEmbedModel || '').trim();
+  const embedDisabled = isGpuModelDisabled(rawEmbed) || resolvedCfg.gpuSemanticSearch === false;
+  const targetEmbed = isGpuModelDisabled(rawEmbed)
+    ? GPU_MODEL_DISABLED
+    : (rawEmbed || 'qwen3-embedding:0.6b');
   const optInEnabled = resolvedCfg.gpuMoeOptIn === true;
   const chatEntry = findCatalogModelEntry(targetChat, activeCatalog);
-  const embedEntry = findCatalogModelEntry(targetEmbed, activeCatalog);
+  const embedEntry = embedDisabled ? null : findCatalogModelEntry(targetEmbed, activeCatalog);
   const isMoeModel = isCatalogModelOptInMoe(chatEntry || targetChat, activeCatalog);
 
   const effectiveVramCapMb = Number.isFinite(Number(vramCapMb)) && Number(vramCapMb) > 0
@@ -3252,9 +3369,11 @@ export function evaluateMoeProfileGuardrails({
 
   // Guardrail 4: On <= 16 GB VRAM cap with MoE, recommend compact qwen3-embedding:0.6b and warn on 4b/8b spill
   const recommendedEmbedModel = String(chatEntry?.recommendedEmbedTag || 'qwen3-embedding:0.6b');
-  const embedEstMb = Number(embedEntry?.estVramMb || (/(?:^|[:_-])(?:4b|8b)/i.test(targetEmbed) ? 3150 : 950));
-  const isHeavyEmbed = embedEstMb >= 2500 || /(?:^|[:_-])(?:4b|8b)(?:$|[._-])/i.test(targetEmbed);
-  const spillRisk = effectiveVramCapMb <= 16384 && isHeavyEmbed;
+  const embedEstMb = embedDisabled
+    ? 0
+    : Number(embedEntry?.estVramMb || (/(?:^|[:_-])(?:4b|8b)/i.test(targetEmbed) ? 3150 : 950));
+  const isHeavyEmbed = !embedDisabled && (embedEstMb >= 2500 || /(?:^|[:_-])(?:4b|8b)(?:$|[._-])/i.test(targetEmbed));
+  const spillRisk = !embedDisabled && effectiveVramCapMb <= 16384 && isHeavyEmbed;
   const warningRu = spillRisk
     ? `⚠️ На 16 ГБ VRAM связка MoE (${targetChat || 'MoE'}) + ${targetEmbed} (~${(embedEstMb / 1024).toFixed(1)} ГБ) вызовет дополнительный спилл слоёв в ОЗУ. Рекомендуем переключить эмбеддер на ${recommendedEmbedModel} (~0.7 ГБ).`
     : '';
@@ -3292,6 +3411,8 @@ export function evaluateMoeProfileGuardrails({
     embedderCheck: {
       currentEmbedModel: targetEmbed,
       recommendedEmbedModel,
+      embedEstMb,
+      disabled: embedDisabled,
       spillRisk,
       warningRu,
       warningEn,
@@ -3332,6 +3453,30 @@ export async function runMoePreflightBenchmark({
   const isEn = resolvedLang === 'en';
   const checkedAt = new Date().toISOString();
   const cleanModel = String(modelName || resolvedCfg.gpuChatModel || 'gemma4:26b').trim();
+  if (isGpuModelDisabled(cleanModel)) {
+    return {
+      ok: false,
+      passed: false,
+      disabled: true,
+      status: 'disabled',
+      model: GPU_MODEL_DISABLED,
+      decodeTokPerSec: 0,
+      prefillTokPerSec: 0,
+      thresholds: { minDecodeTokPerSec: MOE_PREFLIGHT_MIN_DECODE_TPS, minPrefillTokPerSec: MOE_PREFLIGHT_MIN_PREFILL_TPS },
+      guardrails: null,
+      embedderCheck: null,
+      rollbackRecommended: false,
+      rollbackApplied: false,
+      rollbackPatch: null,
+      summaryRu: 'Чат-модель GPU отключена («Отключено» в настройках моделей).',
+      summaryEn: 'GPU chat model is disabled ("Disabled" in model settings).',
+      summary: isEn
+        ? 'GPU chat model is disabled ("Disabled" in model settings).'
+        : 'Чат-модель GPU отключена («Отключено» в настройках моделей).',
+      error: 'Model is disabled',
+      checkedAt,
+    };
+  }
   const normModel = normalizeOllamaTag(cleanModel);
 
   const guardrails = evaluateMoeProfileGuardrails({
@@ -3347,6 +3492,7 @@ export async function runMoePreflightBenchmark({
   });
 
   const buildDenseRollbackPatch = () => {
+    const embedDisabled = isGpuModelDisabled(resolvedCfg.gpuEmbedModel);
     const densePair = selectOptimalModelPairFromCatalog(activeCatalog, {
       vramCapMb: Math.max(4096, guardrails.hardware.vramCapMb || resolvedCfg.gpuMaxVramMb || 14336),
       downloadedModels,
@@ -3356,7 +3502,7 @@ export async function runMoePreflightBenchmark({
     return {
       gpuMoeOptIn: false,
       gpuChatModel: densePair.gpuChatModel,
-      gpuEmbedModel: densePair.gpuEmbedModel,
+      gpuEmbedModel: embedDisabled ? GPU_MODEL_DISABLED : densePair.gpuEmbedModel,
       gpuContextTokens: densePair.gpuContextTokens,
     };
   };

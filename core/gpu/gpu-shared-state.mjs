@@ -68,6 +68,26 @@ export const DEFAULT_GPU_CONFIG = {
   gpuMoeOptIn: false,
 };
 
+export const GPU_MODEL_DISABLED = 'disabled';
+
+export function isGpuModelDisabled(raw) {
+  return typeof raw === 'string' && /^(?:disabled|off|none)$/i.test(raw.trim());
+}
+
+export function normalizeGpuModelSelection(raw, fallback = '') {
+  if (isGpuModelDisabled(raw)) return GPU_MODEL_DISABLED;
+  const clean = typeof raw === 'string' ? raw.trim() : '';
+  return clean || fallback;
+}
+
+export function isGpuChatEnabled(cfg) {
+  return Boolean(cfg && cfg.gpuEnabled && !isGpuModelDisabled(cfg.gpuChatModel));
+}
+
+export function isGpuEmbedEnabled(cfg) {
+  return Boolean(cfg && cfg.gpuEnabled && cfg.gpuSemanticSearch !== false && !isGpuModelDisabled(cfg.gpuEmbedModel));
+}
+
 export function normalizeGpuKvCacheType(raw = 'auto') {
   const val = String(raw ?? '').trim().toLowerCase();
   if (val === 'q8_0' || val === 'q4_0') return val;
@@ -756,8 +776,8 @@ export function loadGpuConfig(override = {}) {
     gpuEndpoint: cleanedEndpoint || DEFAULT_GPU_CONFIG.gpuEndpoint,
     ...(rawUiLang ? { uiLanguage: normalizeLang(rawUiLang, 'en') } : {}),
     gpuMaxVramMb: resolvedMaxVramMb,
-    gpuChatModel: String(merged.gpuChatModel || DEFAULT_GPU_CONFIG.gpuChatModel).trim(),
-    gpuEmbedModel: String(merged.gpuEmbedModel || DEFAULT_GPU_CONFIG.gpuEmbedModel).trim(),
+    gpuChatModel: normalizeGpuModelSelection(merged.gpuChatModel, DEFAULT_GPU_CONFIG.gpuChatModel),
+    gpuEmbedModel: normalizeGpuModelSelection(merged.gpuEmbedModel, DEFAULT_GPU_CONFIG.gpuEmbedModel),
     gpuEmbedDim: clampInt(merged.gpuEmbedDim, 128, 2048, DEFAULT_GPU_CONFIG.gpuEmbedDim),
     gpuKeepAlive: String(merged.gpuKeepAlive || DEFAULT_GPU_CONFIG.gpuKeepAlive).trim(),
     gpuEmbedKeepAlive: String(merged.gpuEmbedKeepAlive || DEFAULT_GPU_CONFIG.gpuEmbedKeepAlive).trim(),
@@ -1275,6 +1295,7 @@ export function recordGpuTelemetryPatch(mutator) {
 }
 
 export function sameEmbedModel(a, b) {
+  if (isGpuModelDisabled(a) || isGpuModelDisabled(b)) return false;
   const norm = (x) => {
     const s = String(x || '').trim().toLowerCase();
     return s && !s.includes(':') ? `${s}:latest` : s;

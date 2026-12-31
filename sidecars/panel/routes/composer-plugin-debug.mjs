@@ -7,6 +7,7 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { safeReadJsonSync } from '../../../core/safe-json.mjs';
+import { isGpuEmbedEnabled, isGpuModelDisabled } from '../../../core/gpu/gpu-shared-state.mjs';
 import { normalizeLang, pickLang } from '../../../core/i18n.mjs';
 import {
   applyPluginUpdate,
@@ -184,7 +185,7 @@ export function registerComposerPluginDebugRoutes(ctx) {
         return candidateText;
       };
 
-      if (stage === 'fast' || curState.gpuEnabled === false) {
+      if (stage === 'fast' || curState.gpuEnabled === false || isGpuModelDisabled(curState.gpuChatModel)) {
         const verifiedFast = await verifyFastCandidate(fastRes.continuation);
         return {
           ok: true,
@@ -523,6 +524,16 @@ export function registerComposerPluginDebugRoutes(ctx) {
       if (rawMessage.length > 12000) {
         return { ok: false, code: 'MESSAGE_TOO_LONG', answer: '', error: pickLang(lang, 'Слишком длинный текст запроса (макс. 12000 символов)', 'Prompt message is too long (max 12,000 chars)') };
       }
+      if (isGpuModelDisabled(curLocalState?.gpuChatModel)) {
+        return {
+          ok: false,
+          disabled: true,
+          skippedGpuDisabled: true,
+          answer: '',
+          error: pickLang(lang, 'Чат-модель GPU отключена в настройках моделей', 'GPU chat model is disabled in model settings'),
+          viaDaemon: false,
+        };
+      }
 
       const cleanMessages = Array.isArray(data?.messages)
         ? data.messages
@@ -624,7 +635,7 @@ export function registerComposerPluginDebugRoutes(ctx) {
 
         const hasBoundedIndexer = typeof gpuMod.indexWorkspaceVectors === 'function';
         const chatActive = typeof gpuMod.isLocalChatActive === 'function' && gpuMod.isLocalChatActive();
-        if (!reqAbort.signal.aborted && !chatActive && gpuCfg?.gpuSemanticSearch !== false && hasBoundedIndexer) {
+        if (!reqAbort.signal.aborted && !chatActive && isGpuEmbedEnabled(gpuCfg) && hasBoundedIndexer) {
           await gpuMod.indexWorkspaceVectors(ws.absRoot, ws.files, { maxNewFiles: 20 }).catch(() => null);
         }
         if (reqAbort.signal.aborted) return abortedResponse(false);
@@ -811,6 +822,13 @@ export function registerComposerPluginDebugRoutes(ctx) {
     const curState = loadState();
     const lang = normalizeLang(curState?.uiLanguage, 'en');
     try {
+      if (isGpuModelDisabled(curState?.gpuChatModel)) {
+        return {
+          ok: false,
+          disabled: true,
+          error: pickLang(lang, 'Чат-модель GPU отключена в настройках моделей', 'GPU chat model is disabled in model settings'),
+        };
+      }
       const gpuMod = await getLocalGpuMod();
       if (!gpuMod || typeof gpuMod.analyzeUiScreenshotLocally !== 'function') {
         return { ok: false, error: pickLang(lang, 'Модуль мультимодального анализа недоступен', 'Multimodal vision module unavailable') };

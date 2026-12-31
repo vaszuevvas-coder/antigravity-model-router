@@ -6,7 +6,7 @@
 import { expandQueryBilingualStems, rerankCandidates } from '../cpu-reranker.mjs';
 import { computeBipartiteSymbolPPR, mineGitCoChangeGraph } from '../cpu-graph-contracts.mjs';
 import { loadCpuConfig } from '../cpu-worker-pool.mjs';
-import { indexWorkspaceVectors, loadGpuConfig, semanticSearchWorkspace } from '../local-gpu-engine.mjs';
+import { indexWorkspaceVectors, isGpuEmbedEnabled, isGpuModelDisabled, loadGpuConfig, semanticSearchWorkspace } from '../local-gpu-engine.mjs';
 import { offsetToLine1 } from '../cpu-sbfl-healer.mjs';
 import { expandRuQueryToEnTerms } from '../ru-en-lexicon.mjs';
 import { knowledgeHub } from '../sqlite-knowledge-hub.mjs';
@@ -969,11 +969,15 @@ export async function searchWorkspaceSemantic(
 
   const startEpoch = ws.epoch;
   const gpuCfg = loadGpuConfig();
-  if (!gpuCfg.gpuEnabled || !gpuCfg.gpuSemanticSearch) {
+  if (!isGpuEmbedEnabled(gpuCfg)) {
     const lexOnly = searchWorkspace(engine, ws.absRoot, query, { maxResults, contextLines, _skipStats: true });
     if (lexOnly.results?.length > 0) engine.stats.hits += 1;
     else engine.stats.misses += 1;
-    return { ...lexOnly, mode: 'lexical_fallback' };
+    return {
+      ...lexOnly,
+      mode: 'lexical_fallback',
+      ...(isGpuModelDisabled(gpuCfg.gpuEmbedModel) ? { embedDisabled: true } : {}),
+    };
   }
 
   let indexMeta = null;

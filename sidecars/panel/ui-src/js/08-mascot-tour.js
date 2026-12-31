@@ -878,9 +878,17 @@
         gpuRow.hidden = !showDownloadOpt;
         if (showDownloadOpt) {
           if (gpuChk) gpuChk.checked = Boolean(draft.gpuAction);
-          const recChat = (typeof currentState === 'object' && currentState && currentState.gpuChatModel) ? currentState.gpuChatModel : '';
-          const recEmbed = (typeof currentState === 'object' && currentState && currentState.gpuEmbedModel) ? currentState.gpuEmbedModel : '';
-          const pairLabel = (recChat && recEmbed) ? (recChat + ' + ' + recEmbed) : '';
+          const fmtTourModel = function (rawModel) {
+            const clean = String(rawModel == null ? '' : rawModel).trim();
+            if (!clean) return '';
+            const isDis = typeof isGpuModelDisabledValue === 'function'
+              ? isGpuModelDisabledValue(clean)
+              : /^(?:disabled|off|none)$/i.test(clean);
+            return isDis ? mtText('Отключено', 'Disabled') : clean;
+          };
+          const recChat = fmtTourModel((typeof currentState === 'object' && currentState) ? currentState.gpuChatModel : '');
+          const recEmbed = fmtTourModel((typeof currentState === 'object' && currentState) ? currentState.gpuEmbedModel : '');
+          const pairLabel = (recChat && recEmbed) ? (recChat + ' + ' + recEmbed) : (recChat || recEmbed || '');
           if (opp.mode === 'install_ollama') {
             if (gpuTitle) gpuTitle.textContent = mtText('Установить Ollama и скачать модели в фоне', 'Install Ollama & download models in background');
             if (gpuHint) {
