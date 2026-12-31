@@ -4,7 +4,24 @@
 
 All notable changes to **The Tunnel** (`antigravity-model-router`) are documented in this file in accordance with [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [SemVer](https://semver.org/).
 
-> The timeline from `v3.8.0` to `v4.14.3` was reconstructed from development logs and verified against the codebase (`11` built-in core skills and `277` automated test suites).
+> The timeline from `v3.8.0` to `v4.14.4` was reconstructed from development logs and verified against the codebase (`11` built-in core skills and `278` automated test suites).
+
+---
+
+## [4.14.4] — 2026-12-31
+
+### Added & Improved (Per-Model GPU Disable with Immediate VRAM Unload)
+- **Independent `"Disabled"` option in local GPU model selectors (`e02747c`)**:
+  - Added canonical `GPU_MODEL_DISABLED = 'disabled'` sentinel (normalizing `'off'`/`'none'` aliases) and runtime predicates (`isGpuModelDisabled`, `normalizeGpuModelSelection`, `isGpuChatEnabled`, `isGpuEmbedEnabled`) in [core/gpu/gpu-shared-state.mjs](core/gpu/gpu-shared-state.mjs) and [core/local-gpu-engine.mjs](core/local-gpu-engine.mjs), plus state sanitization in [sidecars/panel/lib/panel-state-skills.mjs](sidecars/panel/lib/panel-state-skills.mjs).
+  - Preempts background GPU tasks (`preemptBackgroundGpuWork`) and unconditionally unloads all loaded Ollama models of the disabled role (`keep_alive: 0`, even below 75% VRAM cap) in [core/gpu/gpu-vram-runtime.mjs](core/gpu/gpu-vram-runtime.mjs) and [sidecars/panel/routes/state-telemetry.mjs](sidecars/panel/routes/state-telemetry.mjs) while keeping the other active model warm in VRAM.
+  - Redistributes full VRAM headroom to the active chat model (`embedReserveMb = 0`) when the embedding model is disabled, blocks background Ollama auto-start (`ensureOllamaRunning`) and GGUF host-RAM warming when both models are disabled, and rejects `'disabled'` in pull/downgrade/MoE-preflight flows (`startGpuCascadePull`, `pullSingleOllamaModelWithFallback`, `runMoePreflightBenchmark`, `apply_downgrade`).
+  - Strictly preserves `'disabled'` across `gpuMaxVramMb` limit adjustments while allowing manual hardware auto-calibration (`auto_apply`) to recommend and restore a full optimal model pair.
+- **Zero-Ollama guards & graceful fallbacks for dependent features**:
+  - When `gpuChatModel` is disabled: cleanly disables `gpu_distill`, log auto-distillation, local diff critic LLM (keeping zero-VRAM CPU `scanAddedIdentifiersForRefBugs`), local project chat, Smart Composer Ghost Text, Sentinel BugBot/Symbol Cards/Sleep Consolidator LLM steps, LLM skill tie-breaker, and `gpu_distill` hook directives across [core/gpu/gpu-distill.mjs](core/gpu/gpu-distill.mjs), [core/gpu/gpu-critic-chat.mjs](core/gpu/gpu-critic-chat.mjs), [core/gpu/gpu-composer-copilot.mjs](core/gpu/gpu-composer-copilot.mjs), [core/hooks/pre-invocation.mjs](core/hooks/pre-invocation.mjs), [core/hooks/post-tool.mjs](core/hooks/post-tool.mjs), [core/obs-masker.mjs](core/obs-masker.mjs), [core/history-compactor.mjs](core/history-compactor.mjs), [core/background-sentinel.mjs](core/background-sentinel.mjs), and [core/health-doctor.mjs](core/health-doctor.mjs) without silent fallback to `qwen3:4b`.
+  - When `gpuEmbedModel` is disabled: cleanly disables vector indexing/warming and falls back to zero-VRAM `BM25F + Trigrams + CPU Cross-Reranker` across [core/gpu/gpu-vector-skills.mjs](core/gpu/gpu-vector-skills.mjs), [core/ram/ram-search.mjs](core/ram/ram-search.mjs), [core/ram/ram-mcp-tools.mjs](core/ram/ram-mcp-tools.mjs), [core/ram/ram-ipc-router.mjs](core/ram/ram-ipc-router.mjs), [core/ram-memory-mcp.mjs](core/ram-memory-mcp.mjs), and [core/semantic-triage.mjs](core/semantic-triage.mjs) while preserving existing on-disk vector indexes.
+- **Control Panel UI (`sidecars/panel/ui.html`) & test coverage**:
+  - Prepended **Disabled / Отключено (`0 VRAM`)** with divider to both `#sel-gpuChatModel` and `#sel-gpuEmbedModel` in [sidecars/panel/ui-src/js/03-hardware-gpu.js](sidecars/panel/ui-src/js/03-hardware-gpu.js), added non-destructive dimmed indicators + RU/EN tooltips on dependent switches and action buttons (preserving user checkbox state) for Dark (`glass_teal`) and Light (`swiss_mono_light`) themes in [sidecars/panel/ui-src/css/01-cards-controls.css](sidecars/panel/ui-src/css/01-cards-controls.css) and [sidecars/panel/ui-src/css/04-themes-palette.css](sidecars/panel/ui-src/css/04-themes-palette.css), and localized disabled model labels in [sidecars/panel/ui-src/js/08-mascot-tour.js](sidecars/panel/ui-src/js/08-mascot-tour.js).
+  - Added dedicated regression suite [tests/gpu-model-disable.test.mjs](tests/gpu-model-disable.test.mjs) (`278` total test suites).
 
 ---
 

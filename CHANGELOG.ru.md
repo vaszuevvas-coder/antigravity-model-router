@@ -4,7 +4,24 @@
 
 Все заметные изменения в **The Tunnel** (`antigravity-model-router`) документируются в этом файле в формате [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/) и [SemVer](https://semver.org/lang/ru/).
 
-> Хронология с `v3.8.0` по `v4.14.3` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`11` базовых встроенных навыков и `277` наборов автотестов).
+> Хронология с `v3.8.0` по `v4.14.4` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`11` базовых встроенных навыков и `278` наборов автотестов).
+
+---
+
+## [4.14.4] — 2026-12-31
+
+### Добавлено и улучшено (Отключение отдельных локальных GPU-моделей с мгновенной выгрузкой VRAM)
+- **Пункт «Отключено» в выпадающих списках локальных GPU-моделей (`e02747c`)**:
+  - В [core/gpu/gpu-shared-state.mjs](core/gpu/gpu-shared-state.mjs) и [core/local-gpu-engine.mjs](core/local-gpu-engine.mjs) введены сентинел `GPU_MODEL_DISABLED = 'disabled'` (с нормализацией `'off'`/`'none'`) и предикаты `isGpuModelDisabled`, `normalizeGpuModelSelection`, `isGpuChatEnabled`, `isGpuEmbedEnabled`; добавлена санитизация в [sidecars/panel/lib/panel-state-skills.mjs](sidecars/panel/lib/panel-state-skills.mjs).
+  - В [core/gpu/gpu-vram-runtime.mjs](core/gpu/gpu-vram-runtime.mjs) и [sidecars/panel/routes/state-telemetry.mjs](sidecars/panel/routes/state-telemetry.mjs) выбор «Отключено» прерывает фоновые GPU-задачи (`preemptBackgroundGpuWork`) и безусловно выгружает из Ollama модели отключённой роли (`keep_alive: 0`, даже ниже 75% лимита VRAM), оставляя вторую активную модель тёплой в видеопамяти.
+  - При отключении модели поиска (эмбеддингов) резерв `embedReserveMb` обнуляется и чат-модель получает весь лимит VRAM; при отключении обеих моделей блокируется фоновый автозапуск `ensureOllamaRunning` и прогрев GGUF в ОЗУ; закрыты все пути скачивания/даунгрейда/MoE-бенчмарка для `'disabled'` (`startGpuCascadePull`, `pullSingleOllamaModelWithFallback`, `runMoePreflightBenchmark`, `apply_downgrade`).
+  - Смена лимита `gpuMaxVramMb` строго сохраняет `'disabled'` (не включает модель обратно), а ручная «Авто-настройка ПК» (`auto_apply`) подбирает полную оптимальную пару заново.
+- **Корректное отключение зависимого функционала и фолбэки без вызовов Ollama**:
+  - При отключённой чат-модели (`gpuChatModel`): безопасно отключаются `gpu_distill`, авто-сжатие логов, LLM-критик диффов (zero-VRAM CPU-сканер `scanAddedIdentifiersForRefBugs` продолжает работать), локальный чат по проекту, Ghost Text Умного Композера, LLM-шаги Sentinel (BugBot / Symbol Cards / Sleep Consolidator), LLM-уточнение навыков и подсказки `gpu_distill` в хуках ([core/gpu/gpu-distill.mjs](core/gpu/gpu-distill.mjs), [core/gpu/gpu-critic-chat.mjs](core/gpu/gpu-critic-chat.mjs), [core/gpu/gpu-composer-copilot.mjs](core/gpu/gpu-composer-copilot.mjs), [core/hooks/pre-invocation.mjs](core/hooks/pre-invocation.mjs), [core/hooks/post-tool.mjs](core/hooks/post-tool.mjs), [core/obs-masker.mjs](core/obs-masker.mjs), [core/history-compactor.mjs](core/history-compactor.mjs), [core/background-sentinel.mjs](core/background-sentinel.mjs), [core/health-doctor.mjs](core/health-doctor.mjs)) без скрытого фолбэка на `qwen3:4b`.
+  - При отключённой модели эмбеддингов (`gpuEmbedModel`): отключается векторная индексация/прогрев, а поиск (`gpu_semantic_search`, `ram_search`, `semantic-triage`) прозрачно работает на zero-VRAM `BM25F + триграммы + CPU Cross-Reranker` ([core/gpu/gpu-vector-skills.mjs](core/gpu/gpu-vector-skills.mjs), [core/ram/ram-search.mjs](core/ram/ram-search.mjs), [core/ram/ram-mcp-tools.mjs](core/ram/ram-mcp-tools.mjs), [core/ram/ram-ipc-router.mjs](core/ram/ram-ipc-router.mjs), [core/ram-memory-mcp.mjs](core/ram-memory-mcp.mjs), [core/semantic-triage.mjs](core/semantic-triage.mjs)) с сохранением векторных индексов на диске.
+- **Интерфейс панели (`sidecars/panel/ui.html`) и автотесты**:
+  - В оба списка `#sel-gpuChatModel` и `#sel-gpuEmbedModel` первым пунктом добавлено **Отключено / Disabled (`0 VRAM`)** с разделителем ([sidecars/panel/ui-src/js/03-hardware-gpu.js](sidecars/panel/ui-src/js/03-hardware-gpu.js)); добавлена неразрушающая приглушённая индикация зависимых галочек и кнопок с RU/EN-подсказками для тёмной (`glass_teal`) и светлой (`swiss_mono_light`) тем ([sidecars/panel/ui-src/css/01-cards-controls.css](sidecars/panel/ui-src/css/01-cards-controls.css), [sidecars/panel/ui-src/css/04-themes-palette.css](sidecars/panel/ui-src/css/04-themes-palette.css)), а также локализация в [sidecars/panel/ui-src/js/08-mascot-tour.js](sidecars/panel/ui-src/js/08-mascot-tour.js).
+  - Добавлен выделенный набор тестов [tests/gpu-model-disable.test.mjs](tests/gpu-model-disable.test.mjs) (всего `278` наборов автотестов).
 
 ---
 
