@@ -4,7 +4,25 @@
 
 All notable changes to **The Tunnel** (`antigravity-model-router`) are documented in this file in accordance with [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [SemVer](https://semver.org/).
 
-> The timeline from `v3.8.0` to `v4.14.4` was reconstructed from development logs and verified against the codebase (`11` built-in core skills and `278` automated test suites).
+> The timeline from `v3.8.0` to `v4.14.5` was reconstructed from development logs and verified against the codebase (`11` built-in core skills and `278` automated test suites).
+
+---
+
+## [4.14.5] — 2027-01-01
+
+### Added & Improved (Global TS7 LSP, `oxlint` Sandbox & Minimalist Panel Status Indicators)
+- **Zero-dependency global dev-tools integration (`b26014b`)**:
+  - Kept `package.json` and `plugin.json` strictly zero-dependency (no `dependencies`/`devDependencies`), adding `audit:native` and `audit:native:sandbox` scripts for local Contour B native audits while keeping CI `audit` deterministic.
+  - Added root [jsconfig.json](jsconfig.json) (`ES2024` / `NodeNext`, `allowJs: true`, `checkJs: false` with opt-in `// @ts-check`) and [.oxlintrc.json](.oxlintrc.json) (`correctness: "error"`, `suspicious: "warn"` across `447` JS/MJS files with `0` errors), and excluded both dev configs from installed plugins in [install.js](install.js) (`EXCLUDE`).
+- **TypeScript 7 Native LSP & adaptive cold-start bridge**:
+  - Updated [core/lsp-bridge.mjs](core/lsp-bridge.mjs) and [core/ram/ram-mcp-tools.mjs](core/ram/ram-mcp-tools.mjs) with automatic TypeScript 7 native LSP fallback (`tsc.exe --lsp --stdio`, `shell: false`), LSP 3.17 pull diagnostics (`textDocument/diagnostic`), npm 11 `.cmd` shim resolution without `shell: true`, adaptive `coldStartTimeoutMs` (`3500 ms` in MCP while keeping `/hook/post-edit` at `50 ms`), explicit `warming: true` state across all 3 LSP methods, and `unref()` + exit cleanup for spawned LSP stdio streams.
+- **`oxlint 1.100.0` & Node 24 `--permission` sandbox support**:
+  - Updated [core/auto-verifier.mjs](core/auto-verifier.mjs) (`runFastLinterPrecheck`, preserving the workspace config security guard) and [skills/deep-stress-auditor/scripts/lib/native-runners.mjs](skills/deep-stress-auditor/scripts/lib/native-runners.mjs) for npm 11 extensionless `oxlint.cmd` shims and `oxlint 1.100.0` JSON diagnostics without `shell: true`.
+  - Added `resolveNativeToolReadRoots` (with nullish safety and strict rejection of wildcards, `$HOME`/ancestors, and filesystem roots) plus `--allow-addons` strictly gated on `--native`/`--deep` in [scripts/run-sandboxed-audit.mjs](scripts/run-sandboxed-audit.mjs).
+- **Minimalist Control Panel status indicators & regression tests**:
+  - Added `60 s` TTL-cached, zero-spawn `safeGetDevToolsStatus` in [sidecars/panel/lib/panel-telemetry-collectors.mjs](sidecars/panel/lib/panel-telemetry-collectors.mjs) and exposed `devTools` in `GET /api/telemetry` and `POST /api/state` fast-path toggles ([sidecars/panel/routes/state-telemetry.mjs](sidecars/panel/routes/state-telemetry.mjs)).
+  - Added compact 6px semantic status dots, inline subtitles (`TS-LSP · готов` / `AST · oxlint ✓` / `выкл.`), and live tooltip updates via `setTooltipTitle` inside `#chk-lspBridgeEnabled` (tab **Bugs**) and `#chk-selfVerify` (tab **Settings**) across [sidecars/panel/ui-src/head-body.html](sidecars/panel/ui-src/head-body.html), [sidecars/panel/ui-src/css/01-cards-controls.css](sidecars/panel/ui-src/css/01-cards-controls.css), [sidecars/panel/ui-src/css/04-themes-palette.css](sidecars/panel/ui-src/css/04-themes-palette.css), [sidecars/panel/ui-src/js/00-i18n.js](sidecars/panel/ui-src/js/00-i18n.js), [sidecars/panel/ui-src/js/02-telemetry-cards.js](sidecars/panel/ui-src/js/02-telemetry-cards.js), and [sidecars/panel/ui-src/js/04-sentinel-layout.js](sidecars/panel/ui-src/js/04-sentinel-layout.js); rebuilt [sidecars/panel/ui.html](sidecars/panel/ui.html).
+  - Expanded tests in [tests/lsp-bridge.test.mjs](tests/lsp-bridge.test.mjs), [tests/wave-06-native-runners-regressions.test.mjs](tests/wave-06-native-runners-regressions.test.mjs), [tests/install-pack-lifecycle.test.mjs](tests/install-pack-lifecycle.test.mjs), and [tests/router-panel.test.mjs](tests/router-panel.test.mjs).
 
 ---
 

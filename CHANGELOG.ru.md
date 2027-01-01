@@ -4,7 +4,25 @@
 
 Все заметные изменения в **The Tunnel** (`antigravity-model-router`) документируются в этом файле в формате [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/) и [SemVer](https://semver.org/lang/ru/).
 
-> Хронология с `v3.8.0` по `v4.14.4` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`11` базовых встроенных навыков и `278` наборов автотестов).
+> Хронология с `v3.8.0` по `v4.14.5` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`11` базовых встроенных навыков и `278` наборов автотестов).
+
+---
+
+## [4.14.5] — 2027-01-01
+
+### Добавлено и улучшено (Глобальный TS7 LSP, `oxlint` в песочнице и индикаторы в панели)
+- **Zero-dependency интеграция глобальных dev-инструментов (`b26014b`)**:
+  - Сохранена строгая zero-dependency архитектура `package.json` и `plugin.json` (без `dependencies`/`devDependencies`); добавлены скрипты `audit:native` и `audit:native:sandbox` для локального запуска Contour B при детерминированном CI `audit`.
+  - Добавлены корневые [jsconfig.json](jsconfig.json) (`ES2024` / `NodeNext`, `allowJs: true`, `checkJs: false` + opt-in `// @ts-check`) и [.oxlintrc.json](.oxlintrc.json) (`correctness: "error"`, `suspicious: "warn"`, `0` ошибок на `447` JS/MJS-файлах); оба dev-конфига добавлены в `EXCLUDE` в [install.js](install.js) и не попадают в установленный плагин.
+- **Нативный LSP TypeScript 7 и адаптивный холодный старт**:
+  - В [core/lsp-bridge.mjs](core/lsp-bridge.mjs) и [core/ram/ram-mcp-tools.mjs](core/ram/ram-mcp-tools.mjs) добавлены автоподдержка нативного LSP TypeScript 7 (`tsc.exe --lsp --stdio`, `shell: false`), pull-диагностика LSP 3.17 (`textDocument/diagnostic`), резолв npm 11 `.cmd`-шимов без `shell: true`, адаптивный бюджет `coldStartTimeoutMs` (`3500 мс` в MCP при сохранении `50 мс` в `/hook/post-edit`), явный статус `warming: true` во всех 3 LSP-методах и `unref()` + очистка stdio-потоков на `exit`.
+- **`oxlint 1.100.0` и песочница Node 24 (`--permission`)**:
+  - Обновлены [core/auto-verifier.mjs](core/auto-verifier.mjs) (`runFastLinterPrecheck` с сохранением контракта безопасности без конфига) и [skills/deep-stress-auditor/scripts/lib/native-runners.mjs](skills/deep-stress-auditor/scripts/lib/native-runners.mjs) под extensionless-шим `oxlint.cmd` (npm 11) и JSON-формат `oxlint 1.100.0` без `shell: true`.
+  - В [scripts/run-sandboxed-audit.mjs](scripts/run-sandboxed-audit.mjs) добавлены `resolveNativeToolReadRoots` (с nullish-защитой и строгим отклонением `*`, `$HOME`/предков и корней дисков) и `--allow-addons` строго для флагов `--native`/`--deep`.
+- **Минималистичные индикаторы статуса в панели и тесты**:
+  - В [sidecars/panel/lib/panel-telemetry-collectors.mjs](sidecars/panel/lib/panel-telemetry-collectors.mjs) добавлен кэшируемый на `60 с` коллектор `safeGetDevToolsStatus` (0 подпроцессов); поле `devTools` отдаётся в `GET /api/telemetry` и fast-path `POST /api/state` ([sidecars/panel/routes/state-telemetry.mjs](sidecars/panel/routes/state-telemetry.mjs)).
+  - Внутри `#chk-lspBridgeEnabled` (вкладка **«Баги»**) и `#chk-selfVerify` (вкладка **«Настройки»**) добавлены 6px семантические точки статуса, инлайн-подписи (`TS-LSP · готов` / `AST · oxlint ✓` / `выкл.`) и обновление тултипов через `setTooltipTitle` ([sidecars/panel/ui-src/head-body.html](sidecars/panel/ui-src/head-body.html), [sidecars/panel/ui-src/css/01-cards-controls.css](sidecars/panel/ui-src/css/01-cards-controls.css), [sidecars/panel/ui-src/css/04-themes-palette.css](sidecars/panel/ui-src/css/04-themes-palette.css), [sidecars/panel/ui-src/js/00-i18n.js](sidecars/panel/ui-src/js/00-i18n.js), [sidecars/panel/ui-src/js/02-telemetry-cards.js](sidecars/panel/ui-src/js/02-telemetry-cards.js), [sidecars/panel/ui-src/js/04-sentinel-layout.js](sidecars/panel/ui-src/js/04-sentinel-layout.js)); пересобран [sidecars/panel/ui.html](sidecars/panel/ui.html).
+  - Расширены автотесты в [tests/lsp-bridge.test.mjs](tests/lsp-bridge.test.mjs), [tests/wave-06-native-runners-regressions.test.mjs](tests/wave-06-native-runners-regressions.test.mjs), [tests/install-pack-lifecycle.test.mjs](tests/install-pack-lifecycle.test.mjs) и [tests/router-panel.test.mjs](tests/router-panel.test.mjs).
 
 ---
 

@@ -57,7 +57,7 @@ export function clampInt(val, min, max, fallback) {
 export function createDefaultProgressState() {
   const now = Date.now();
   return {
-    version: '4.14.4',
+    version: '4.14.5',
     activeConversationId: 'default',
     projectName: 'antigravity-model-router',
     workspaceRoot: '',
