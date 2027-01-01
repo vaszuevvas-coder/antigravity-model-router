@@ -4,7 +4,23 @@
 
 All notable changes to **The Tunnel** (`antigravity-model-router`) are documented in this file in accordance with [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [SemVer](https://semver.org/).
 
-> The timeline from `v3.8.0` to `v4.14.5` was reconstructed from development logs and verified against the codebase (`11` built-in core skills and `278` automated test suites).
+> The timeline from `v3.8.0` to `v4.14.6` was reconstructed from development logs and verified against the codebase (`11` built-in core skills and `278` automated test suites).
+
+---
+
+## [4.14.6] — 2027-01-01
+
+### Fixed & Hardened (Panel Host Watchdog, Async GPU Probes & UI Hydration Auto-Recovery)
+- **Resilient sidecar host watchdog & structured shutdown diagnostics (`a0e4d53`)**:
+  - Extended `startSidecarHostWatchdog` in [sidecars/panel/lib/panel-security.mjs](sidecars/panel/lib/panel-security.mjs) with backward-compatible safeguards: `parentFailThreshold` (`parent_probe_retry` before `parent_dead`), `probeTimeoutMs`, `neverReachableFailures`, event-loop lag skipping (`eventLoopLagGraceMs`, `maxConsecutiveLagSkips`, `ls_probe_lag_skip`), diagnostic `meta` passed to `onHostLost(reason, meta)`, and `parentFailures` / `lsLagSkips` in `getState()`.
+  - Tuned production watchdog settings in [sidecars/panel/server.mjs](sidecars/panel/server.mjs) (`intervalMs: 12000`, `probeTimeoutMs: 4500`, `maxConsecutiveFailures: 6`, `neverReachableFailures: 8`, `parentFailThreshold: 2`, `eventLoopLagGraceMs: 1500`), added structured shutdown logging in `triggerSidecarExitCleanup` to `stderr` and `debug-log.ndjson`, a `shutdownStarted` re-entrancy guard, `safeErrorString()` for Symbol/null-prototype throws, and `uncaughtException` / `unhandledRejection` handlers.
+- **Non-blocking async GPU probing on hot telemetry paths**:
+  - Added deduplicated, timeout-safe `probeNvidiaGpuAsync` (and `_setNvidiaExecFileAsyncForTest`) in [core/gpu/gpu-shared-state.mjs](core/gpu/gpu-shared-state.mjs) with shared `nvidiaProbeCache`, preservation of cached NVIDIA state on timeout, and a short 2 s cold-boot fallback TTL instead of blocking on synchronous `probeAnyGpu()`.
+  - Re-exported `probeNvidiaGpuAsync` from [core/gpu/gpu-vram-runtime.mjs](core/gpu/gpu-vram-runtime.mjs) and [core/local-gpu-engine.mjs](core/local-gpu-engine.mjs), and switched `getGpuStatusSnapshot`, `enforceVramCapInOllama`, `startGpuCascadePull`, `safeGetGpuStatus`, and `collectHwLiveFast` ([sidecars/panel/lib/panel-telemetry-collectors.mjs](sidecars/panel/lib/panel-telemetry-collectors.mjs)) to await it with mock-safe fallback.
+- **UI initial hydration auto-recovery & compact reconnect indicator**:
+  - Added `_initialStateHydrated`, backoff retries (`INITIAL_HYDRATE_BACKOFF_MS = [1500, 3000, 5000]`), and `PANEL_RECONNECT_ERROR_THRESHOLD = 3` in [sidecars/panel/ui-src/js/02-telemetry-cards.js](sidecars/panel/ui-src/js/02-telemetry-cards.js), wired into `refreshAll`, `pollTelemetryTick`, and `pollHwLiveTick` ([sidecars/panel/ui-src/js/03-hardware-gpu.js](sidecars/panel/ui-src/js/03-hardware-gpu.js)) while honoring `wsEpoch`/`_refreshAllSeq` guards and preserving last valid pills on transient failures.
+  - Updated `flashStatus` to honor `durationMs`, restored `preReconnectText`/`preReconnectTitle` on reconnect clear, used compact non-truncating pill labels (`RAM/GPU/CPU · Sync…` / `Связь…`) while keeping full `Reconnecting…` / `Переподключение…` status in `#statusPill`, `#panelStatusToast`, and tooltips, cleared retry timers on `beforeunload` ([sidecars/panel/ui-src/js/04-sentinel-layout.js](sidecars/panel/ui-src/js/04-sentinel-layout.js)), and bypassed the `15 s` throttle on `visibilitychange` / `online` ([sidecars/panel/ui-src/js/06-smart-composer.js](sidecars/panel/ui-src/js/06-smart-composer.js)); rebuilt [sidecars/panel/ui.html](sidecars/panel/ui.html).
+  - Expanded regression coverage in [tests/ram-hook-broker.test.mjs](tests/ram-hook-broker.test.mjs), [tests/core-wave02-p1-regressions.test.mjs](tests/core-wave02-p1-regressions.test.mjs), and [tests/wave-05-sidecars-ui-core-regressions.test.mjs](tests/wave-05-sidecars-ui-core-regressions.test.mjs).
 
 ---
 

@@ -4,7 +4,23 @@
 
 Все заметные изменения в **The Tunnel** (`antigravity-model-router`) документируются в этом файле в формате [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/) и [SemVer](https://semver.org/lang/ru/).
 
-> Хронология с `v3.8.0` по `v4.14.5` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`11` базовых встроенных навыков и `278` наборов автотестов).
+> Хронология с `v3.8.0` по `v4.14.6` восстановлена по журналам разработки и проверена по состоянию кодовой базы (`11` базовых встроенных навыков и `278` наборов автотестов).
+
+---
+
+## [4.14.6] — 2027-01-01
+
+### Исправлено и усилено (Watchdog панели, асинхронный опрос GPU и автовосстановление UI)
+- **Устойчивый watchdog sidecar-панели и диагностика завершения (`a0e4d53`)**:
+  - В [sidecars/panel/lib/panel-security.mjs](sidecars/panel/lib/panel-security.mjs) функция `startSidecarHostWatchdog` расширена обратно совместимыми параметрами: `parentFailThreshold` (`parent_probe_retry` перед `parent_dead`), `probeTimeoutMs`, `neverReachableFailures`, пропуск проверок при лаге event loop (`eventLoopLagGraceMs`, `maxConsecutiveLagSkips`, `ls_probe_lag_skip`), передача диагностического объекта `meta` в `onHostLost(reason, meta)`, а также поля `parentFailures` и `lsLagSkips` в `getState()`.
+  - В [sidecars/panel/server.mjs](sidecars/panel/server.mjs) настроены боевые параметры watchdog (`intervalMs: 12000`, `probeTimeoutMs: 4500`, `maxConsecutiveFailures: 6`, `neverReachableFailures: 8`, `parentFailThreshold: 2`, `eventLoopLagGraceMs: 1500`), добавлены структурированное логирование остановки в `triggerSidecarExitCleanup` (`stderr` и `debug-log.ndjson`), защита от повторного входа `shutdownStarted`, безопасная сериализация ошибок `safeErrorString()` (для `Symbol`/null-prototype) и обработчики `uncaughtException` / `unhandledRejection`.
+- **Неблокирующий асинхронный опрос GPU на горячих путях телеметрии**:
+  - В [core/gpu/gpu-shared-state.mjs](core/gpu/gpu-shared-state.mjs) добавлена дедуплицируемая функция `probeNvidiaGpuAsync` (и `_setNvidiaExecFileAsyncForTest`) с общим кэшем `nvidiaProbeCache`, сохранением закэшированной NVIDIA GPU при таймауте и коротким 2-секундным TTL фолбэка на холодном старте вместо блокирующего вызова синхронного `probeAnyGpu()`.
+  - Функция `probeNvidiaGpuAsync` реэкспортирована из [core/gpu/gpu-vram-runtime.mjs](core/gpu/gpu-vram-runtime.mjs) и [core/local-gpu-engine.mjs](core/local-gpu-engine.mjs); на неё переведены `getGpuStatusSnapshot`, `enforceVramCapInOllama`, `startGpuCascadePull`, `safeGetGpuStatus` и `collectHwLiveFast` ([sidecars/panel/lib/panel-telemetry-collectors.mjs](sidecars/panel/lib/panel-telemetry-collectors.mjs)) с безопасным фолбэком для моков.
+- **Автовосстановление начальной гидратации UI и компактный индикатор переподключения**:
+  - В [sidecars/panel/ui-src/js/02-telemetry-cards.js](sidecars/panel/ui-src/js/02-telemetry-cards.js) добавлены `_initialStateHydrated`, backoff-повторы (`INITIAL_HYDRATE_BACKOFF_MS = [1500, 3000, 5000]`) и порог `PANEL_RECONNECT_ERROR_THRESHOLD = 3`, подключённые к `refreshAll`, `pollTelemetryTick` и `pollHwLiveTick` ([sidecars/panel/ui-src/js/03-hardware-gpu.js](sidecars/panel/ui-src/js/03-hardware-gpu.js)) с сохранением защит `wsEpoch`/`_refreshAllSeq` и последних валидных пилюль при кратковременных сбоях.
+  - Исправлен учёт `durationMs` в `flashStatus`, добавлено восстановление `preReconnectText`/`preReconnectTitle`, в узких верхних пилюлях используется компактный текст без обрезки (`RAM/GPU/CPU · Связь…` / `Sync…`) при полном статусе `Переподключение…` / `Reconnecting…` в `#statusPill`, `#panelStatusToast` и тултипах; таймер повторов очищается на `beforeunload` ([sidecars/panel/ui-src/js/04-sentinel-layout.js](sidecars/panel/ui-src/js/04-sentinel-layout.js)), а `visibilitychange` и `online` обходят `15 s` троттлинг ([sidecars/panel/ui-src/js/06-smart-composer.js](sidecars/panel/ui-src/js/06-smart-composer.js)); пересобран [sidecars/panel/ui.html](sidecars/panel/ui.html).
+  - Расширены регрессионные тесты в [tests/ram-hook-broker.test.mjs](tests/ram-hook-broker.test.mjs), [tests/core-wave02-p1-regressions.test.mjs](tests/core-wave02-p1-regressions.test.mjs) и [tests/wave-05-sidecars-ui-core-regressions.test.mjs](tests/wave-05-sidecars-ui-core-regressions.test.mjs).
 
 ---
 
