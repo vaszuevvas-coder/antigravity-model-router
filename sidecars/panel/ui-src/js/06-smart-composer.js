@@ -1676,7 +1676,13 @@
       if (!isHidden) {
         if (!_isStandaloneGraphView) {
           const now = Date.now();
-          if (now - _lastVisibilityStateRefreshAt >= 15000 && typeof refreshAll === 'function') {
+          const needsInitialHydrate = typeof _initialStateHydrated === 'boolean' && !_initialStateHydrated;
+          if (needsInitialHydrate && typeof refreshAll === 'function') {
+            if (typeof _initialHydrateRetryAttempt === 'number') _initialHydrateRetryAttempt = 0;
+            if (typeof clearInitialHydrateRetryTimer === 'function') clearInitialHydrateRetryTimer();
+            _lastVisibilityStateRefreshAt = now;
+            void refreshAll({ silent: true });
+          } else if (now - _lastVisibilityStateRefreshAt >= 15000 && typeof refreshAll === 'function') {
             _lastVisibilityStateRefreshAt = now;
             void refreshAll({ silent: true });
           } else if (typeof refreshSidecarOpenWorkspacesFast === 'function') {
@@ -1687,11 +1693,30 @@
             pollTelemetryTick();
           }
         }
-      } else if (telemetryPollTimer) {
-        clearTimeout(telemetryPollTimer);
-        telemetryPollTimer = null;
+      } else {
+        if (telemetryPollTimer) {
+          clearTimeout(telemetryPollTimer);
+          telemetryPollTimer = null;
+        }
+        if (typeof clearInitialHydrateRetryTimer === 'function') {
+          clearInitialHydrateRetryTimer();
+        }
       }
     });
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('online', function () {
+        if (_isStandaloneGraphView) return;
+        const needsInitialHydrate = typeof _initialStateHydrated === 'boolean' && !_initialStateHydrated;
+        if (needsInitialHydrate && typeof refreshAll === 'function') {
+          if (typeof _initialHydrateRetryAttempt === 'number') _initialHydrateRetryAttempt = 0;
+          if (typeof clearInitialHydrateRetryTimer === 'function') clearInitialHydrateRetryTimer();
+          void refreshAll({ silent: true });
+        } else if (typeof _panelReconnectingActive === 'boolean' && _panelReconnectingActive && typeof pollTelemetryTick === 'function') {
+          pollTelemetryTick();
+        }
+      });
+    }
 
     (async function init() {
       if (_isStandaloneGraphView) {

@@ -503,19 +503,73 @@ export function startSidecarHostWatchdog({
   isPidAliveFn = isPidAlive,
   probeTcpFn = probeLoopbackTcpPort,
   intervalMs = 8000,
+  probeTimeoutMs = 1500,
   maxConsecutiveFailures = 2,
+  neverReachableFailures = null,
+  parentFailThreshold = 1,
+  eventLoopLagGraceMs = 1500,
+  maxConsecutiveLagSkips = 3,
+  nowFn = () => Date.now(),
+  getEventLoopLagMsFn = null,
   warmupDelayMs = 500,
   onHostLost = () => {},
 } = {}) {
   const endpoint = parseLoopbackHostPort(lsAddress);
   const pollMs = Math.max(250, Number(intervalMs) || 8000);
-  const failLimit = Math.max(1, Number(maxConsecutiveFailures) || 2);
+  const safeProbeTimeoutMs = Math.max(200, Number(probeTimeoutMs) || 1500);
+  const failLimit = Math.max(1, Math.floor(Number(maxConsecutiveFailures) || 2));
+  const parsedNeverReachable = Number(neverReachableFailures);
+  const safeNeverReachableFailures =
+    neverReachableFailures !== null
+    && neverReachableFailures !== undefined
+    && typeof neverReachableFailures !== 'boolean'
+    && Number.isFinite(parsedNeverReachable)
+    && parsedNeverReachable >= 1
+      ? Math.floor(parsedNeverReachable)
+      : Math.max(failLimit, 3);
+  const parsedParentFail = Number(parentFailThreshold);
+  const safeParentFailThreshold =
+    parentFailThreshold !== null
+    && parentFailThreshold !== undefined
+    && typeof parentFailThreshold !== 'boolean'
+    && Number.isFinite(parsedParentFail)
+    && parsedParentFail >= 1
+      ? Math.floor(parsedParentFail)
+      : 1;
+  const parsedLagGrace =
+    eventLoopLagGraceMs === null || eventLoopLagGraceMs === undefined || typeof eventLoopLagGraceMs === 'boolean'
+      ? 1500
+      : Number(eventLoopLagGraceMs);
+  const safeLagGraceMs = Number.isFinite(parsedLagGrace) ? Math.max(0, parsedLagGrace) : 1500;
+  const parsedMaxLagSkips =
+    maxConsecutiveLagSkips === null || maxConsecutiveLagSkips === undefined || typeof maxConsecutiveLagSkips === 'boolean'
+      ? 3
+      : Number(maxConsecutiveLagSkips);
+  const safeMaxLagSkips = Number.isFinite(parsedMaxLagSkips) ? Math.max(0, Math.floor(parsedMaxLagSkips)) : 3;
+  const readNowMs = () => {
+    if (typeof nowFn === 'function') {
+      try {
+        const v = Number(nowFn());
+        if (Number.isFinite(v)) return v;
+      } catch {}
+    }
+    return Date.now();
+  };
+  const toNonNegMs = (val) => {
+    if (typeof val !== 'number' && (typeof val !== 'string' || !val.trim())) return 0;
+    const n = Number(val);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+
   let stopped = false;
   let inFlight = false;
   let lsEverReachable = false;
   let lsFailures = 0;
+  let parentFailures = 0;
+  let lsLagSkips = 0;
   let timer = null;
   let warmupTimer = null;
+  let expectedNextTickAt = 0;
 
   const stop = () => {
     if (stopped) return;
@@ -530,19 +584,49 @@ export function startSidecarHostWatchdog({
     }
   };
 
-  const checkOnce = async () => {
+  const buildHostLostMeta = (reason, failures, curPpid, lagMs) => ({
+    reason,
+    failures,
+    parentFailures,
+    lsFailures,
+    lsLagSkips,
+    lsEverReachable,
+    initialPpid,
+    curPpid,
+    lagMs,
+    endpoint,
+    lsAddress: String(lsAddress || ''),
+  });
+
+  const checkOnce = async (checkOpts = {}) => {
     if (stopped || inFlight) return { alive: !stopped, skipped: true };
 
+    const opts = checkOpts && typeof checkOpts === 'object' ? checkOpts : {};
+    const explicitLagMs = toNonNegMs(opts.lagMs);
+    const intervalDriftMs = toNonNegMs(opts._intervalDriftMs);
+
+    let curPpid = initialPpid;
     if (Number.isInteger(initialPpid) && initialPpid > 1) {
-      let curPpid = initialPpid;
       try {
         curPpid = getCurrentPpidFn();
       } catch {}
-      if (curPpid !== initialPpid || !isPidAliveFn(initialPpid)) {
-        stop();
-        try { onHostLost('parent_dead'); } catch {}
-        return { alive: false, reason: 'parent_dead' };
+      let pidAlive = false;
+      try {
+        pidAlive = Boolean(isPidAliveFn(initialPpid));
+      } catch {
+        pidAlive = false;
       }
+      if (curPpid !== initialPpid || !pidAlive) {
+        parentFailures += 1;
+        if (parentFailures >= safeParentFailThreshold) {
+          const meta = buildHostLostMeta('parent_dead', parentFailures, curPpid, 0);
+          stop();
+          try { onHostLost('parent_dead', meta); } catch {}
+          return { alive: false, reason: 'parent_dead', failures: parentFailures, meta };
+        }
+        return { alive: true, reason: 'parent_probe_retry', failures: parentFailures };
+      }
+      parentFailures = 0;
     }
 
     if (!endpoint) {
@@ -551,35 +635,64 @@ export function startSidecarHostWatchdog({
 
     inFlight = true;
     let reachable = false;
+    const probeStartedAt = readNowMs();
     try {
-      reachable = Boolean(await probeTcpFn(endpoint.host, endpoint.port, 1500));
+      reachable = Boolean(await probeTcpFn(endpoint.host, endpoint.port, safeProbeTimeoutMs));
     } catch {
       reachable = false;
     } finally {
       inFlight = false;
     }
+    const probeElapsedMs = Math.max(0, readNowMs() - probeStartedAt);
+    const probeOvershootMs = Math.max(0, probeElapsedMs - safeProbeTimeoutMs);
 
     if (stopped) return { alive: false, skipped: true };
 
     if (reachable) {
       lsEverReachable = true;
       lsFailures = 0;
+      lsLagSkips = 0;
       return { alive: true, reason: 'ls_tcp_ok' };
     }
 
+    let injectedLagMs = 0;
+    if (typeof getEventLoopLagMsFn === 'function') {
+      try {
+        injectedLagMs = toNonNegMs(getEventLoopLagMsFn());
+      } catch {}
+    }
+    const lagMs = Math.max(explicitLagMs, injectedLagMs, intervalDriftMs, probeOvershootMs);
+
+    if (safeLagGraceMs > 0 && lagMs >= safeLagGraceMs && lsLagSkips < safeMaxLagSkips) {
+      lsLagSkips += 1;
+      return {
+        alive: true,
+        reason: 'ls_probe_lag_skip',
+        lagMs,
+        failures: lsFailures,
+        lagSkips: lsLagSkips,
+      };
+    }
+
+    lsLagSkips = 0;
     lsFailures += 1;
-    const threshold = lsEverReachable ? failLimit : Math.max(failLimit, 3);
+    const threshold = lsEverReachable ? failLimit : safeNeverReachableFailures;
     if (lsFailures >= threshold) {
+      const meta = buildHostLostMeta('ls_unreachable', lsFailures, curPpid, lagMs);
       stop();
-      try { onHostLost('ls_unreachable'); } catch {}
-      return { alive: false, reason: 'ls_unreachable', failures: lsFailures };
+      try { onHostLost('ls_unreachable', meta); } catch {}
+      return { alive: false, reason: 'ls_unreachable', failures: lsFailures, meta };
     }
 
     return { alive: true, reason: 'ls_probe_retry', failures: lsFailures };
   };
 
+  expectedNextTickAt = readNowMs() + pollMs;
   timer = setInterval(() => {
-    void checkOnce();
+    const tickNow = readNowMs();
+    const driftMs = expectedNextTickAt > 0 ? Math.max(0, tickNow - expectedNextTickAt) : 0;
+    expectedNextTickAt = tickNow + pollMs;
+    void checkOnce({ _intervalDriftMs: driftMs });
   }, pollMs);
   if (typeof timer.unref === 'function') timer.unref();
 
@@ -594,6 +707,6 @@ export function startSidecarHostWatchdog({
   return {
     stop,
     checkOnce,
-    getState: () => ({ stopped, lsEverReachable, lsFailures, endpoint }),
+    getState: () => ({ stopped, lsEverReachable, lsFailures, parentFailures, lsLagSkips, endpoint }),
   };
 }

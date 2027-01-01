@@ -1301,10 +1301,22 @@
           const data = await res.json();
           if (wsEpoch !== (typeof getWsEpochSafe === 'function' ? getWsEpochSafe() : 0) || (typeof _telemetryPollSeq === 'number' && pollSeq !== _telemetryPollSeq)) return;
           if (data && data.telemetry) {
+            if (typeof reportPanelBackendSuccess === 'function') {
+              reportPanelBackendSuccess('telemetry');
+            }
             applyLiveTelemetry(data);
+          } else if (typeof reportPanelBackendFailure === 'function') {
+            reportPanelBackendFailure(new Error('Invalid telemetry payload'));
           }
+        } else if (typeof reportPanelBackendFailure === 'function') {
+          reportPanelBackendFailure(new Error('HTTP ' + (res && res.status ? res.status : 0)));
         }
       } catch (e) {
+        if ((!e || e.name !== 'AbortError') && wsEpoch === (typeof getWsEpochSafe === 'function' ? getWsEpochSafe() : 0) && (typeof _telemetryPollSeq !== 'number' || pollSeq === _telemetryPollSeq)) {
+          if (typeof reportPanelBackendFailure === 'function') {
+            reportPanelBackendFailure(e);
+          }
+        }
         // Silent retry on next tick to keep panel responsive if sidecar restarts
       } finally {
         if (pollSeq === _telemetryPollSeq) {
@@ -1411,10 +1423,13 @@
       if (pill) {
         pill.textContent = msg;
         if (flashStatusTimer) clearTimeout(flashStatusTimer);
+        const pillDurationMs = Number.isFinite(Number(safeOpts.durationMs)) && Number(safeOpts.durationMs) > 0
+          ? Math.max(500, Math.min(60000, Math.round(Number(safeOpts.durationMs))))
+          : 2500;
         flashStatusTimer = setTimeout(() => {
           flashStatusTimer = null;
           pill.textContent = L('Готово · Синхронизировано', 'Ready · Synced');
-        }, 2500);
+        }, pillDurationMs);
       }
       const pgToast = document.getElementById('pgStatusToast');
       const pgModal = document.getElementById('projectGraphModal');
@@ -2203,6 +2218,10 @@
           throw new Error((data && data.error) ? data.error : L('Ошибка ответа сервера', 'Server response error'));
         }
         renderPayload(data);
+        if (typeof _initialStateHydrated === 'boolean') _initialStateHydrated = true;
+        if (typeof _initialHydrateRetryAttempt === 'number') _initialHydrateRetryAttempt = 0;
+        if (typeof clearInitialHydrateRetryTimer === 'function') clearInitialHydrateRetryTimer();
+        if (typeof reportPanelBackendSuccess === 'function') reportPanelBackendSuccess('refreshAll');
         telemetryLastSig = buildTelemetrySignature(data);
         if (!_loadedPanelSections.has('hw')) {
           void ensurePanelSectionsLoaded(['hw']);
@@ -2213,12 +2232,173 @@
       } catch (e) {
         if (!e || e.name !== 'AbortError') {
           console.error('Refresh error:', e);
+          const isCurrentRefresh =
+            wsEpoch === (typeof getWsEpochSafe === 'function' ? getWsEpochSafe() : 0) &&
+            (typeof _refreshAllSeq !== 'number' || reqSeq === _refreshAllSeq);
+          if (isCurrentRefresh) {
+            if (typeof reportPanelBackendFailure === 'function') {
+              reportPanelBackendFailure(e);
+            }
+            if (typeof _initialStateHydrated === 'boolean' && !_initialStateHydrated && typeof scheduleInitialHydrateRetry === 'function') {
+              scheduleInitialHydrateRetry(false);
+            }
+          }
         }
       } finally {
         if (typeof _refreshAllAbortCtrl !== 'undefined' && _refreshAllAbortCtrl === abortCtrl) {
           _refreshAllAbortCtrl = null;
         }
         scheduleTelemetryPoll();
+      }
+    }
+
+    let _initialStateHydrated = false;
+    let _initialHydrateRetryTimer = null;
+    let _initialHydrateRetryAttempt = 0;
+    let _panelBackendConsecutiveErrors = 0;
+    let _panelReconnectingActive = false;
+    const INITIAL_HYDRATE_BACKOFF_MS = [1500, 3000, 5000];
+    const PANEL_RECONNECT_ERROR_THRESHOLD = 3;
+
+    function clearInitialHydrateRetryTimer() {
+      if (_initialHydrateRetryTimer) {
+        clearTimeout(_initialHydrateRetryTimer);
+        _initialHydrateRetryTimer = null;
+      }
+    }
+
+    function scheduleInitialHydrateRetry(immediate = false) {
+      if (_initialStateHydrated) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      clearInitialHydrateRetryTimer();
+      const useImmediate = Boolean(immediate);
+      const idx = Math.min(_initialHydrateRetryAttempt, INITIAL_HYDRATE_BACKOFF_MS.length - 1);
+      const delay = useImmediate ? 50 : INITIAL_HYDRATE_BACKOFF_MS[idx];
+      if (useImmediate) {
+        _initialHydrateRetryAttempt = 0;
+      } else {
+        _initialHydrateRetryAttempt = Math.min(_initialHydrateRetryAttempt + 1, INITIAL_HYDRATE_BACKOFF_MS.length - 1);
+      }
+      _initialHydrateRetryTimer = setTimeout(function () {
+        _initialHydrateRetryTimer = null;
+        if (_initialStateHydrated) return;
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+        if (typeof refreshAll === 'function') {
+          void refreshAll({ silent: true });
+        }
+      }, delay);
+    }
+
+    function applyPanelReconnectingIndicator(isReconnecting) {
+      const active = Boolean(isReconnecting);
+      if (typeof document !== 'undefined' && document.body && document.body.classList) {
+        document.body.classList.toggle('is-panel-reconnecting', active);
+      }
+      const statusText = typeof L === 'function' ? L('Переподключение…', 'Reconnecting…') : 'Reconnecting…';
+      const pillStatusText = typeof L === 'function' ? L('Связь…', 'Sync…') : 'Sync…';
+      const titleText = typeof L === 'function'
+        ? L('Переподключение к серверу панели…', 'Reconnecting to panel server…')
+        : 'Reconnecting to panel server…';
+      const pillPairs = [
+        ['topRamLivePill', 'topRamLiveText', 'RAM'],
+        ['topGpuLivePill', 'topGpuLiveText', 'GPU'],
+        ['topCpuLivePill', 'topCpuLiveText', 'CPU'],
+      ];
+      if (typeof document === 'undefined' || typeof document.getElementById !== 'function') {
+        if (active && typeof flashStatus === 'function') {
+          flashStatus(statusText, { tone: 'running', durationMs: 60000 });
+        }
+        return;
+      }
+      const panelToast = document.getElementById('panelStatusToast');
+      const statusPill = document.getElementById('statusPill');
+      if (active) {
+        if (!_initialStateHydrated) {
+          for (let i = 0; i < pillPairs.length; i++) {
+            const pillEl = document.getElementById(pillPairs[i][0]);
+            const textEl = document.getElementById(pillPairs[i][1]);
+            const prefix = pillPairs[i][2];
+            if (textEl) {
+              if (textEl.dataset && textEl.dataset.preReconnectText === undefined) {
+                textEl.dataset.preReconnectText = textEl.textContent || '';
+              }
+              textEl.textContent = prefix + ' · ' + pillStatusText;
+              if (!pillEl) textEl.title = titleText;
+            }
+            if (pillEl) {
+              if (pillEl.dataset && pillEl.dataset.preReconnectTitle === undefined) {
+                pillEl.dataset.preReconnectTitle = pillEl.title || '';
+              }
+              pillEl.title = titleText;
+            }
+          }
+        }
+        if (typeof flashStatus === 'function') {
+          flashStatus(statusText, { tone: 'running', durationMs: 60000 });
+        } else if (statusPill) {
+          statusPill.textContent = statusText;
+        }
+        if (panelToast && panelToast.dataset) {
+          panelToast.dataset.reconnecting = '1';
+        }
+      } else {
+        for (let i = 0; i < pillPairs.length; i++) {
+          const pillEl = document.getElementById(pillPairs[i][0]);
+          const textEl = document.getElementById(pillPairs[i][1]);
+          if (textEl && textEl.dataset && textEl.dataset.preReconnectText !== undefined) {
+            if (textEl.textContent === pillPairs[i][2] + ' · ' + pillStatusText) {
+              textEl.textContent = textEl.dataset.preReconnectText;
+            }
+            delete textEl.dataset.preReconnectText;
+          }
+          if (pillEl && pillEl.dataset && pillEl.dataset.preReconnectTitle !== undefined) {
+            pillEl.title = pillEl.dataset.preReconnectTitle;
+            delete pillEl.dataset.preReconnectTitle;
+          }
+        }
+        if (panelToast && panelToast.dataset && panelToast.dataset.reconnecting === '1') {
+          delete panelToast.dataset.reconnecting;
+          if (typeof hidePanelStatusToast === 'function') {
+            hidePanelStatusToast();
+          } else {
+            panelToast.hidden = true;
+          }
+        }
+        if (typeof flashStatusTimer !== 'undefined' && flashStatusTimer) {
+          clearTimeout(flashStatusTimer);
+          flashStatusTimer = null;
+        }
+        if (statusPill && statusPill.textContent === statusText) {
+          statusPill.textContent = typeof L === 'function'
+            ? L('Готово · Синхронизировано', 'Ready · Synced')
+            : 'Ready · Synced';
+        }
+      }
+    }
+
+    function reportPanelBackendSuccess(source = '') {
+      const src = typeof source === 'string' ? source : '';
+      _panelBackendConsecutiveErrors = 0;
+      if (_panelReconnectingActive) {
+        _panelReconnectingActive = false;
+        applyPanelReconnectingIndicator(false);
+      }
+      if (!_initialStateHydrated && src !== 'refreshAll') {
+        _initialHydrateRetryAttempt = 0;
+        clearInitialHydrateRetryTimer();
+        const refreshInFlight = typeof _refreshAllAbortCtrl !== 'undefined' && Boolean(_refreshAllAbortCtrl);
+        if (!refreshInFlight && typeof refreshAll === 'function') {
+          void refreshAll({ silent: true });
+        }
+      }
+    }
+
+    function reportPanelBackendFailure(err) {
+      if (err && err.name === 'AbortError') return;
+      _panelBackendConsecutiveErrors += 1;
+      if (_panelBackendConsecutiveErrors >= PANEL_RECONNECT_ERROR_THRESHOLD && !_panelReconnectingActive) {
+        _panelReconnectingActive = true;
+        applyPanelReconnectingIndicator(true);
       }
     }
 

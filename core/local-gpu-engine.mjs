@@ -45,6 +45,7 @@ export {
   unloadModelsExceedingBudget,
   enforceVramCapInOllama,
   probeNvidiaGpu,
+  probeNvidiaGpuAsync,
   GPU_THERMAL_THROTTLE_TEMP_C,
   GPU_EXTERNAL_BUSY_UTIL_PCT,
   evaluateGpuThermalAndLoadGuard,

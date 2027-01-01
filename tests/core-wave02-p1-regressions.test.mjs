@@ -21,12 +21,15 @@ import {
 } from '../core/repo-mapper.mjs';
 import {
   _resetGpuLiveStreamForTest,
+  _setNvidiaExecFileAsyncForTest,
   getGpuLiveStreamSnapshot,
   gpuRuntime,
   probeNvidiaGpu,
+  probeNvidiaGpuAsync,
   stopGpuLiveStream,
   touchGpuLiveStream,
 } from '../core/gpu/gpu-shared-state.mjs';
+import { probeNvidiaGpuAsync as engineProbeNvidiaGpuAsync } from '../core/local-gpu-engine.mjs';
 
 registerSuiteLifecycle(test, {
   cleanupFns: [
@@ -34,6 +37,7 @@ registerSuiteLifecycle(test, {
       try {
         stopGpuLiveStream();
         _resetGpuLiveStreamForTest();
+        _setNvidiaExecFileAsyncForTest(null);
       } catch {}
     },
   ],
@@ -461,6 +465,115 @@ test('AUD-091: stopGpuLiveStream retains error listeners so async ENOENT or stdo
   } finally {
     stopGpuLiveStream();
     _resetGpuLiveStreamForTest();
+    gpuRuntime.nvidiaProbeCache = prevCache;
+  }
+});
+
+test('Stage 1B: probeNvidiaGpuAsync deduplicates concurrent calls, stays non-blocking, shares cache with probeNvidiaGpu, and preserves NVIDIA cache on timeout', async () => {
+  const prevCache = gpuRuntime.nvidiaProbeCache;
+  try {
+    // 1) local-gpu-engine.mjs re-exports probeNvidiaGpuAsync
+    assert.equal(engineProbeNvidiaGpuAsync, probeNvidiaGpuAsync);
+
+    // 2) Concurrent calls deduplicate into a single underlying exec invocation without blocking the event loop
+    gpuRuntime.nvidiaProbeCache = { ts: 0, data: null };
+    let execCalls = 0;
+    let timerTicksDuringProbe = 0;
+    const tickInterval = setInterval(() => {
+      timerTicksDuringProbe += 1;
+    }, 10);
+
+    _setNvidiaExecFileAsyncForTest(async (cmd, args, opts) => {
+      execCalls += 1;
+      assert.equal(cmd, 'nvidia-smi');
+      assert.ok(Array.isArray(args) && args.includes('--format=csv,noheader,nounits'));
+      assert.equal(opts.timeout, 1500);
+      assert.equal(opts.windowsHide, true);
+      await new Promise((r) => setTimeout(r, 55));
+      return {
+        stdout: [
+          'NVIDIA GeForce GTX 1650, 4096, 512, 3584, 41, 10',
+          'NVIDIA GeForce RTX 4070 Ti SUPER, 16376, 2048, 14328, 49, 27',
+        ].join('\n'),
+      };
+    });
+
+    const [r1, r2, r3] = await Promise.all([
+      probeNvidiaGpuAsync(false),
+      probeNvidiaGpuAsync(false),
+      probeNvidiaGpuAsync(false),
+    ]);
+    clearInterval(tickInterval);
+
+    assert.equal(execCalls, 1, 'concurrent default probeNvidiaGpuAsync calls must share one in-flight invocation');
+    assert.ok(timerTicksDuringProbe >= 1, 'async probe must not block the Node event loop');
+    assert.deepEqual(r1, {
+      available: true,
+      vendor: 'nvidia',
+      isDiscrete: true,
+      backendHint: 'cuda',
+      vramReliable: true,
+      name: 'NVIDIA GeForce RTX 4070 Ti SUPER',
+      totalMb: 16376,
+      usedMb: 2048,
+      freeMb: 14328,
+      tempC: 49,
+      utilPct: 27,
+    });
+    assert.deepEqual(r2, r1);
+    assert.deepEqual(r3, r1);
+
+    // 3) Shared cache: synchronous probeNvidiaGpu(false) hits cache populated by probeNvidiaGpuAsync without running exec
+    const syncCached = probeNvidiaGpu(false);
+    assert.equal(syncCached, r1, 'probeNvidiaGpu(false) must return the shared nvidiaProbeCache entry');
+
+    // Also verify reverse direction: cache populated by probeNvidiaGpu is read by probeNvidiaGpuAsync
+    const prevExecCalls = execCalls;
+    const asyncCached = await probeNvidiaGpuAsync(false);
+    assert.equal(asyncCached, r1);
+    assert.equal(execCalls, prevExecCalls, 'warm cache must skip async exec');
+
+    // 4) Custom execFileAsyncFn supports raw string / { stdout } and does not poison shared cache
+    const customStringHit = await probeNvidiaGpuAsync(true, () => 'Mocked RTX 5090, 32768, 1024, 31744, 38, 5\n');
+    assert.equal(customStringHit.name, 'Mocked RTX 5090');
+    assert.equal(customStringHit.totalMb, 32768);
+    assert.equal(gpuRuntime.nvidiaProbeCache.data.name, 'NVIDIA GeForce RTX 4070 Ti SUPER');
+
+    // 5) Anti-freeze safeguard: timeout/busy error while NVIDIA cache exists preserves cached NVIDIA GPU and refreshes ts
+    const expiredTs = Date.now() - 5000;
+    gpuRuntime.nvidiaProbeCache = { ts: expiredTs, data: r1 };
+    let timeoutExecCalls = 0;
+    _setNvidiaExecFileAsyncForTest(async () => {
+      timeoutExecCalls += 1;
+      throw Object.assign(new Error('nvidia-smi timed out'), { killed: true, signal: 'SIGTERM' });
+    });
+
+    const beforeTimeoutTs = Date.now();
+    const preserved = await probeNvidiaGpuAsync(false);
+    assert.equal(timeoutExecCalls, 1);
+    assert.equal(preserved, r1, 'timeout on busy NVIDIA GPU must preserve cached NVIDIA data without falling back');
+    assert.equal(preserved.vendor, 'nvidia');
+    assert.ok(
+      gpuRuntime.nvidiaProbeCache.ts >= beforeTimeoutTs,
+      'nvidiaProbeCache.ts must be refreshed so next 2s ticks do not hammer busy GPU'
+    );
+
+    // Subsequent call within 2s hits refreshed cache without re-running exec
+    const afterTimeoutCached = await probeNvidiaGpuAsync(false);
+    assert.equal(afterTimeoutCached, r1);
+    assert.equal(timeoutExecCalls, 1);
+
+    // Also verify ETIMEDOUT error code path
+    gpuRuntime.nvidiaProbeCache = { ts: Date.now() - 5000, data: r1 };
+    _setNvidiaExecFileAsyncForTest(async () => {
+      timeoutExecCalls += 1;
+      throw Object.assign(new Error('ETIMEDOUT'), { code: 'ETIMEDOUT' });
+    });
+    const preservedEtimedout = await probeNvidiaGpuAsync(false);
+    assert.equal(preservedEtimedout, r1);
+    assert.equal(timeoutExecCalls, 2);
+  } finally {
+    _setNvidiaExecFileAsyncForTest(null);
     gpuRuntime.nvidiaProbeCache = prevCache;
   }
 });

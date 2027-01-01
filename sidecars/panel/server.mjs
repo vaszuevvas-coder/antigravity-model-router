@@ -267,34 +267,108 @@ export async function startSidecarPanel(options = {}) {
 }
 
 if (isMainEntry() && SidecarApp) {
+  const sidecarBootAt = Date.now();
   let sidecarShutdownPromise = null;
+  let shutdownStarted = false;
   let shutdownRequested = false;
   let activeSidecarApp = null;
   let hostWatchdog = null;
-  const triggerSidecarExitCleanup = () => {
+  const safeErrorString = (val, fallback) => {
+    try {
+      if (val && typeof val === 'object' && typeof val.message === 'string' && val.message) {
+        return val.message;
+      }
+      if (typeof val === 'symbol') return val.toString();
+      const str = String(val ?? '');
+      return str || fallback;
+    } catch {
+      return fallback;
+    }
+  };
+  const triggerSidecarExitCleanup = (triggerReason = 'unknown', meta = null, exitCode = 0) => {
     shutdownRequested = true;
     if (sidecarShutdownPromise) return sidecarShutdownPromise;
+    if (shutdownStarted) return Promise.resolve();
+    shutdownStarted = true;
+    const safeExitCode = Number.isInteger(exitCode) ? exitCode : 0;
+    const diag = {
+      reason: safeErrorString(triggerReason, 'unknown'),
+      exitCode: safeExitCode,
+      uptimeMs: Math.max(0, Date.now() - sidecarBootAt),
+      pid: process.pid,
+      ppid: process.ppid,
+      lsAddress: process.env.ANTIGRAVITY_LS_ADDRESS || '',
+      ...(meta ? { meta } : {}),
+    };
+    try {
+      console.error('[sidecar] shutdown:', JSON.stringify(diag));
+    } catch {
+      try { console.error('[sidecar] shutdown:', diag.reason); } catch {}
+    }
+    try {
+      appendDebugLog({
+        level: safeExitCode !== 0 ? 'error' : 'warn',
+        source: 'panel-server',
+        event: 'sidecar_shutdown',
+        message: `Sidecar shutdown: ${diag.reason} (exitCode=${safeExitCode}, uptimeMs=${diag.uptimeMs})`,
+        meta: diag,
+      }, { pluginRoot: PLUGIN_ROOT });
+    } catch {}
     try { hostWatchdog?.stop(); } catch {}
-    const forceTimer = setTimeout(() => process.exit(0), 2500);
+    const forceTimer = setTimeout(() => process.exit(safeExitCode), 2500);
     if (typeof forceTimer.unref === 'function') forceTimer.unref();
     sidecarShutdownPromise = Promise.allSettled([
-      activeSidecarApp?.close ? activeSidecarApp.close() : Promise.resolve(),
-      handleSidecarExitCleanup(),
-      getTaskProgressMod()
+      Promise.resolve().then(() => (activeSidecarApp?.close ? activeSidecarApp.close() : undefined)),
+      Promise.resolve().then(() => handleSidecarExitCleanup()),
+      Promise.resolve()
+        .then(() => getTaskProgressMod())
         .then((progMod) => progMod?.markHostRestartAndReapActiveTasks?.({ bootAt: Date.now() }))
         .catch(() => {}),
     ])
       .catch(() => {})
       .finally(() => {
         clearTimeout(forceTimer);
-        process.exit(0);
+        process.exit(safeExitCode);
       });
     return sidecarShutdownPromise;
   };
-  process.on('SIGINT', () => void triggerSidecarExitCleanup());
-  process.on('SIGTERM', () => void triggerSidecarExitCleanup());
-  process.on('SIGHUP', () => void triggerSidecarExitCleanup());
-  process.on('SIGBREAK', () => void triggerSidecarExitCleanup());
+  process.on('SIGINT', () => void triggerSidecarExitCleanup('signal:SIGINT', null, 0));
+  process.on('SIGTERM', () => void triggerSidecarExitCleanup('signal:SIGTERM', null, 0));
+  process.on('SIGHUP', () => void triggerSidecarExitCleanup('signal:SIGHUP', null, 0));
+  process.on('SIGBREAK', () => void triggerSidecarExitCleanup('signal:SIGBREAK', null, 0));
+  process.on('uncaughtException', (err) => {
+    const message = safeErrorString(err, 'uncaughtException');
+    const stack = err && typeof err === 'object' && typeof err.stack === 'string' ? err.stack : '';
+    try {
+      console.error('[sidecar] uncaughtException:', message, stack);
+    } catch {}
+    try {
+      appendDebugLog({
+        level: 'error',
+        source: 'panel-server',
+        event: 'sidecar_uncaught_exception',
+        message,
+        meta: { stack, pid: process.pid, ppid: process.ppid },
+      }, { pluginRoot: PLUGIN_ROOT });
+    } catch {}
+    void triggerSidecarExitCleanup('uncaughtException', { message, stack }, 1);
+  });
+  process.on('unhandledRejection', (reason) => {
+    const message = safeErrorString(reason, 'unhandledRejection');
+    const stack = reason && typeof reason === 'object' && typeof reason.stack === 'string' ? reason.stack : '';
+    try {
+      console.error('[sidecar] unhandledRejection:', message, stack);
+    } catch {}
+    try {
+      appendDebugLog({
+        level: 'error',
+        source: 'panel-server',
+        event: 'sidecar_unhandled_rejection',
+        message,
+        meta: { stack, pid: process.pid, ppid: process.ppid },
+      }, { pluginRoot: PLUGIN_ROOT });
+    } catch {}
+  });
   startSidecarPanel()
     .then((app) => {
       activeSidecarApp = app;
@@ -307,8 +381,14 @@ if (isMainEntry() && SidecarApp) {
           .then((progMod) => progMod?.markHostRestartAndReapActiveTasks?.({ bootAt: Date.now() }))
           .catch(() => {});
         hostWatchdog = startSidecarHostWatchdog({
-          onHostLost: () => {
-            void triggerSidecarExitCleanup();
+          intervalMs: 12000,
+          probeTimeoutMs: 4500,
+          maxConsecutiveFailures: 6,
+          neverReachableFailures: 8,
+          parentFailThreshold: 2,
+          eventLoopLagGraceMs: 1500,
+          onHostLost: (reason, meta) => {
+            void triggerSidecarExitCleanup(`watchdog:${reason || 'unknown'}`, meta, 0);
           },
         });
       }

@@ -729,3 +729,220 @@ test('7. Wave A (#2): /hook/pre-invocation acquires P0 lease and coalesces warm 
     try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch {}
   }
 });
+
+test('8. Resilient sidecar host watchdog: probeTimeoutMs, parentFailThreshold, lag guard, neverReachableFailures, and diagnostic meta', async () => {
+  // 8a) probeTimeoutMs passed to probeTcpFn (custom value & clamped min 200)
+  const observedTimeouts = [];
+  const timeoutWd = startSidecarHostWatchdog({
+    lsAddress: '127.0.0.1:49401',
+    initialPpid: 7001,
+    getCurrentPpidFn: () => 7001,
+    isPidAliveFn: () => true,
+    probeTimeoutMs: 4500,
+    probeTcpFn: async (_host, _port, timeoutMs) => {
+      observedTimeouts.push(timeoutMs);
+      return true;
+    },
+    intervalMs: 60000,
+    warmupDelayMs: -1,
+  });
+  const clampedWd = startSidecarHostWatchdog({
+    lsAddress: '127.0.0.1:49402',
+    initialPpid: 7002,
+    getCurrentPpidFn: () => 7002,
+    isPidAliveFn: () => true,
+    probeTimeoutMs: 50,
+    probeTcpFn: async (_host, _port, timeoutMs) => {
+      observedTimeouts.push(timeoutMs);
+      return true;
+    },
+    intervalMs: 60000,
+    warmupDelayMs: -1,
+  });
+  try {
+    assert.equal((await timeoutWd.checkOnce()).reason, 'ls_tcp_ok');
+    assert.equal((await clampedWd.checkOnce()).reason, 'ls_tcp_ok');
+    assert.deepEqual(observedTimeouts, [4500, 200]);
+  } finally {
+    timeoutWd.stop();
+    clampedWd.stop();
+  }
+
+  // 8b) parentFailThreshold: 2 -> 1st fail retries, alive tick resets counter, 2 consecutive fails stop & report meta
+  let parentAlive = true;
+  let curPpidVal = 7100;
+  let parentLostCall = null;
+  const parentResilientWd = startSidecarHostWatchdog({
+    lsAddress: '127.0.0.1:49403',
+    initialPpid: 7100,
+    getCurrentPpidFn: () => curPpidVal,
+    isPidAliveFn: () => parentAlive,
+    probeTcpFn: async () => true,
+    parentFailThreshold: 2,
+    intervalMs: 60000,
+    warmupDelayMs: -1,
+    onHostLost: (reason, meta) => { parentLostCall = { reason, meta }; },
+  });
+  try {
+    // 1st transient failure -> parent_probe_retry
+    parentAlive = false;
+    const pRetry1 = await parentResilientWd.checkOnce();
+    assert.equal(pRetry1.alive, true);
+    assert.equal(pRetry1.reason, 'parent_probe_retry');
+    assert.equal(pRetry1.failures, 1);
+    assert.equal(parentResilientWd.getState().parentFailures, 1);
+    assert.equal(parentResilientWd.getState().stopped, false);
+    assert.equal(parentLostCall, null);
+
+    // Alive tick resets parentFailures back to 0
+    parentAlive = true;
+    const pRecovered = await parentResilientWd.checkOnce();
+    assert.equal(pRecovered.alive, true);
+    assert.equal(pRecovered.reason, 'ls_tcp_ok');
+    assert.equal(parentResilientWd.getState().parentFailures, 0);
+
+    // 2 consecutive failures -> parent_dead with full meta
+    curPpidVal = 1;
+    const pRetry2 = await parentResilientWd.checkOnce();
+    assert.equal(pRetry2.alive, true);
+    assert.equal(pRetry2.reason, 'parent_probe_retry');
+    assert.equal(pRetry2.failures, 1);
+    assert.equal(parentLostCall, null);
+
+    const pDead = await parentResilientWd.checkOnce();
+    assert.equal(pDead.alive, false);
+    assert.equal(pDead.reason, 'parent_dead');
+    assert.equal(pDead.failures, 2);
+    assert.equal(parentResilientWd.getState().stopped, true);
+    assert.equal(parentResilientWd.getState().parentFailures, 2);
+    assert.equal(parentLostCall?.reason, 'parent_dead');
+    assert.deepEqual(parentLostCall?.meta, pDead.meta);
+    assert.equal(parentLostCall?.meta?.reason, 'parent_dead');
+    assert.equal(parentLostCall?.meta?.failures, 2);
+    assert.equal(parentLostCall?.meta?.parentFailures, 2);
+    assert.equal(parentLostCall?.meta?.initialPpid, 7100);
+    assert.equal(parentLostCall?.meta?.curPpid, 1);
+    assert.equal(parentLostCall?.meta?.lsEverReachable, true);
+    assert.deepEqual(parentLostCall?.meta?.endpoint, { host: '127.0.0.1', port: 49403 });
+    assert.equal(parentLostCall?.meta?.lsAddress, '127.0.0.1:49403');
+  } finally {
+    parentResilientWd.stop();
+  }
+
+  // 8c) Event-loop lag guard (ls_probe_lag_skip) via injected lag & probe overshoot, bounded by maxConsecutiveLagSkips
+  let fakeNow = 10000;
+  let injectedLag = 0;
+  let lsReachable = true;
+  let simulateOvershootMs = 0;
+  let lagLostCall = null;
+  const lagWd = startSidecarHostWatchdog({
+    lsAddress: '127.0.0.1:49404',
+    initialPpid: 7200,
+    getCurrentPpidFn: () => 7200,
+    isPidAliveFn: () => true,
+    probeTimeoutMs: 1000,
+    maxConsecutiveFailures: 2,
+    eventLoopLagGraceMs: 1500,
+    maxConsecutiveLagSkips: 2,
+    nowFn: () => fakeNow,
+    getEventLoopLagMsFn: () => injectedLag,
+    probeTcpFn: async () => {
+      if (simulateOvershootMs > 0) fakeNow += 1000 + simulateOvershootMs;
+      return lsReachable;
+    },
+    intervalMs: 60000,
+    warmupDelayMs: -1,
+    onHostLost: (reason, meta) => { lagLostCall = { reason, meta }; },
+  });
+  try {
+    // Establish lsEverReachable = true
+    assert.equal((await lagWd.checkOnce()).reason, 'ls_tcp_ok');
+    assert.equal(lagWd.getState().lsEverReachable, true);
+
+    // Probe fails due to event-loop lag (overshoot >= 1500ms) -> skipped, lsFailures stays 0
+    lsReachable = false;
+    simulateOvershootMs = 1800;
+    const skip1 = await lagWd.checkOnce();
+    assert.equal(skip1.alive, true);
+    assert.equal(skip1.reason, 'ls_probe_lag_skip');
+    assert.equal(skip1.failures, 0);
+    assert.equal(skip1.lagSkips, 1);
+    assert.equal(skip1.lagMs, 1800);
+    assert.equal(lagWd.getState().lsLagSkips, 1);
+    assert.equal(lagWd.getState().lsFailures, 0);
+
+    // Recovery resets lsLagSkips back to 0
+    lsReachable = true;
+    simulateOvershootMs = 0;
+    assert.equal((await lagWd.checkOnce()).reason, 'ls_tcp_ok');
+    assert.equal(lagWd.getState().lsLagSkips, 0);
+
+    // Permanent dead host under sustained high lag still exits because lag skips are bounded (maxConsecutiveLagSkips = 2)
+    lsReachable = false;
+    injectedLag = 2200;
+    // Skip 1 & 2 before 1st counted failure
+    assert.equal((await lagWd.checkOnce()).reason, 'ls_probe_lag_skip');
+    assert.equal((await lagWd.checkOnce()).reason, 'ls_probe_lag_skip');
+    const fail1 = await lagWd.checkOnce();
+    assert.equal(fail1.alive, true);
+    assert.equal(fail1.reason, 'ls_probe_retry');
+    assert.equal(fail1.failures, 1);
+    assert.equal(lagWd.getState().lsLagSkips, 0);
+    assert.equal(lagLostCall, null);
+
+    // Next 2 lag skips, then 2nd counted failure -> ls_unreachable with diagnostic meta
+    assert.equal((await lagWd.checkOnce({ lagMs: 2500 })).reason, 'ls_probe_lag_skip');
+    assert.equal((await lagWd.checkOnce({ lagMs: 2500 })).reason, 'ls_probe_lag_skip');
+    const fail2 = await lagWd.checkOnce({ lagMs: 2500 });
+    assert.equal(fail2.alive, false);
+    assert.equal(fail2.reason, 'ls_unreachable');
+    assert.equal(fail2.failures, 2);
+    assert.equal(lagWd.getState().stopped, true);
+    assert.equal(lagLostCall?.reason, 'ls_unreachable');
+    assert.deepEqual(lagLostCall?.meta, fail2.meta);
+    assert.equal(lagLostCall?.meta?.lsFailures, 2);
+    assert.equal(lagLostCall?.meta?.lsLagSkips, 0);
+    assert.equal(lagLostCall?.meta?.lsEverReachable, true);
+    assert.equal(lagLostCall?.meta?.lagMs, 2500);
+    assert.deepEqual(lagLostCall?.meta?.endpoint, { host: '127.0.0.1', port: 49404 });
+    assert.equal(lagLostCall?.meta?.lsAddress, '127.0.0.1:49404');
+  } finally {
+    lagWd.stop();
+  }
+
+  // 8d) Custom neverReachableFailures threshold & meta reporting
+  let neverLostCall = null;
+  const customNeverWd = startSidecarHostWatchdog({
+    lsAddress: '127.0.0.1:49405',
+    initialPpid: 7300,
+    getCurrentPpidFn: () => 7300,
+    isPidAliveFn: () => true,
+    probeTcpFn: async () => false,
+    maxConsecutiveFailures: 2,
+    neverReachableFailures: 5,
+    intervalMs: 60000,
+    warmupDelayMs: -1,
+    onHostLost: (reason, meta) => { neverLostCall = { reason, meta }; },
+  });
+  try {
+    for (let i = 1; i <= 4; i++) {
+      const r = await customNeverWd.checkOnce();
+      assert.equal(r.alive, true);
+      assert.equal(r.reason, 'ls_probe_retry');
+      assert.equal(r.failures, i);
+      assert.equal(neverLostCall, null);
+    }
+    const r5 = await customNeverWd.checkOnce();
+    assert.equal(r5.alive, false);
+    assert.equal(r5.reason, 'ls_unreachable');
+    assert.equal(r5.failures, 5);
+    assert.equal(neverLostCall?.reason, 'ls_unreachable');
+    assert.equal(neverLostCall?.meta?.lsEverReachable, false);
+    assert.equal(neverLostCall?.meta?.failures, 5);
+    assert.equal(neverLostCall?.meta?.lsFailures, 5);
+    assert.equal(neverLostCall?.meta?.initialPpid, 7300);
+    assert.equal(neverLostCall?.meta?.curPpid, 7300);
+  } finally {
+    customNeverWd.stop();
+  }
+});

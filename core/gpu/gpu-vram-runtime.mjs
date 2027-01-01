@@ -48,12 +48,13 @@ import {
   normalizeGpuKvCacheType,
   ollamaHttpJson,
   probeNvidiaGpu,
+  probeNvidiaGpuAsync,
   ramDistillCache,
   recordGpuTelemetryPatch,
   resolveDefaultGpuModelsDir,
   sameEmbedModel,
 } from './gpu-shared-state.mjs';
-export { probeNvidiaGpu };
+export { probeNvidiaGpu, probeNvidiaGpuAsync };
 
 export function normalizeOllamaTag(name = '') {
   const clean = String(name || '').trim().toLowerCase();
@@ -657,9 +658,9 @@ export async function unloadModelsExceedingBudget({
  * Unloads currently warm Ollama models that violate gpuMaxVramMb and returns updated VRAM fit status.
  */
 export async function enforceVramCapInOllama({ cfgOverride = null, httpJsonFn = null, hwProbeFn = null, forceUnloadModels = [] } = {}) {
+  const hw = hwProbeFn ? await hwProbeFn() : await probeNvidiaGpuAsync();
   const cfg = cfgOverride ? loadGpuConfig(cfgOverride) : loadGpuConfig();
   const callHttp = httpJsonFn || ollamaHttpJson;
-  const hw = hwProbeFn ? hwProbeFn() : probeNvidiaGpu();
 
   const [psRes, tagsRes] = await Promise.all([
     callHttp('GET', '/api/ps', null, 800, cfg.gpuEndpoint),
@@ -1750,8 +1751,10 @@ function isOllamaProbeConnRefused(res) {
  * Возвращает полный снимок состояния локальной GPU, Ollama, скачанных моделей и сэкономленных токенов.
  */
 export async function getGpuStatusSnapshot(opts = {}) {
+  const hw = typeof opts?.hwProbeFn === 'function'
+    ? await opts.hwProbeFn(Boolean(opts?.forceHardware))
+    : await probeNvidiaGpuAsync(Boolean(opts?.forceHardware));
   const cfg = loadGpuConfig();
-  const hw = probeNvidiaGpu(Boolean(opts?.forceHardware));
   const installedBinary = findOllamaBinary(false);
   const probeTimeoutMs = clampInt(opts?.probeTimeoutMs, 300, 5000, 2500);
   const [tagsRes, psRes] = await Promise.all([
@@ -2639,7 +2642,7 @@ export async function startGpuCascadePull({
     const hadExplicitDisabled = rawExplicitModels.some((m) => isGpuModelDisabled(m));
     let candidateList = rawExplicitModels.filter((m) => !isGpuModelDisabled(m) && isSafeOllamaTag(m));
     if (candidateList.length === 0 && !hadExplicitDisabled) {
-      const hwVram = Number(totalVramMb) || probeNvidiaGpu()?.totalMb || 0;
+      const hwVram = Number(totalVramMb) || (await probeNvidiaGpuAsync())?.totalMb || 0;
       const bundle = buildGpuCascadeBundleForHardware(hwVram, {
         mode: mode === 'active_only' ? 'active_only' : 'cascade',
         selectedCapMb: Number(selectedCapMb) || cfg.gpuMaxVramMb || 4096,

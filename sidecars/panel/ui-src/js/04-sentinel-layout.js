@@ -2641,6 +2641,9 @@
       window.addEventListener('beforeunload', () => {
         clearPluginUpdatePollTimer();
         clearPluginUpdateToastTimer();
+        if (typeof clearInitialHydrateRetryTimer === 'function') {
+          clearInitialHydrateRetryTimer();
+        }
       });
     }
 

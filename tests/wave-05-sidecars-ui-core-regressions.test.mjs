@@ -920,3 +920,324 @@ test('AUD-1024: clearDebugLogFromPanel increments _debugStatusSeq so in-flight s
   await pClear2;
   assert.deepEqual(Array.from(ctx._debugLastEntries), [{ message: 'fresh-after-clear' }], 'Stale Clear response must NOT overwrite newer status fetch');
 });
+
+// =========================================================================
+// STAGE-1C: UI Initial Hydration Auto-Recovery & Reconnect Indicator
+// =========================================================================
+test('STAGE-1C: ui-src modules contain initial hydration backoff, reconnect indicator, online & unload hooks', () => {
+  const telSrc = readUiJs('02-telemetry-cards.js');
+  const hwSrc = readUiJs('03-hardware-gpu.js');
+  const senSrc = readUiJs('04-sentinel-layout.js');
+  const compSrc = readUiJs('06-smart-composer.js');
+
+  for (const token of [
+    '_initialStateHydrated',
+    'INITIAL_HYDRATE_BACKOFF_MS',
+    'PANEL_RECONNECT_ERROR_THRESHOLD',
+    'clearInitialHydrateRetryTimer',
+    'scheduleInitialHydrateRetry',
+    'applyPanelReconnectingIndicator',
+    'reportPanelBackendSuccess',
+    'reportPanelBackendFailure',
+    'Переподключение…',
+    'Reconnecting…',
+  ]) {
+    assert.ok(telSrc.includes(token), `02-telemetry-cards.js must include ${token}`);
+  }
+
+  assert.ok(hwSrc.includes("reportPanelBackendSuccess('hw-live')"), '03-hardware-gpu.js must report hw-live success');
+  assert.ok(hwSrc.includes('reportPanelBackendFailure'), '03-hardware-gpu.js must report hw-live failure');
+  assert.ok(senSrc.includes('clearInitialHydrateRetryTimer'), '04-sentinel-layout.js must clear retry timer on beforeunload');
+  assert.ok(compSrc.includes("window.addEventListener('online'"), '06-smart-composer.js must listen for window online event');
+  assert.ok(compSrc.includes('_initialStateHydrated'), '06-smart-composer.js visibilitychange/online must check _initialStateHydrated');
+});
+
+test('STAGE-1C: hydration backoff (1500->3000->5000), reconnect threshold, telemetry/hw-live recovery, and wsEpoch guard', async () => {
+  const telSrc = readUiJs('02-telemetry-cards.js');
+  const hwSrc = readUiJs('03-hardware-gpu.js');
+
+  const varsIdx = telSrc.indexOf('let _initialStateHydrated = false;');
+  assert.ok(varsIdx !== -1, 'Missing _initialStateHydrated declaration');
+  const varsEndIdx = telSrc.indexOf('function clearInitialHydrateRetryTimer()', varsIdx);
+  assert.ok(varsEndIdx !== -1, 'Missing clearInitialHydrateRetryTimer after state vars');
+  const hydrateVarsBlock = telSrc.slice(varsIdx, varsEndIdx);
+
+  const code = [
+    hydrateVarsBlock,
+    extractFn(telSrc, 'function clearInitialHydrateRetryTimer()'),
+    extractFn(telSrc, 'function scheduleInitialHydrateRetry(immediate = false)'),
+    extractFn(telSrc, 'function applyPanelReconnectingIndicator(isReconnecting)'),
+    extractFn(telSrc, 'function reportPanelBackendSuccess(source = \'\')'),
+    extractFn(telSrc, 'function reportPanelBackendFailure(err)'),
+    extractFn(telSrc, 'function inferFlashStatusTone(text, explicitTone)'),
+    extractFn(telSrc, 'function hidePanelStatusToast()'),
+    extractFn(telSrc, 'function flashStatus(text, opts)'),
+    extractFn(telSrc, 'async function pollTelemetryTick()'),
+    extractFn(telSrc, 'async function refreshAll(opts)'),
+    extractFn(hwSrc, 'async function pollHwLiveTick()'),
+    `this.__inspect = () => ({
+      hydrated: _initialStateHydrated,
+      attempt: _initialHydrateRetryAttempt,
+      retryTimer: _initialHydrateRetryTimer,
+      errors: _panelBackendConsecutiveErrors,
+      reconnecting: _panelReconnectingActive,
+      refreshAbortCtrl: _refreshAllAbortCtrl,
+    });`,
+    `this.__setHydrated = (v) => { _initialStateHydrated = Boolean(v); };`,
+    `this.__resetReconnect = () => {
+      _panelBackendConsecutiveErrors = 0;
+      _panelReconnectingActive = false;
+      _initialHydrateRetryAttempt = 0;
+      clearInitialHydrateRetryTimer();
+    };`,
+  ].join('\n');
+
+  function makeHarness({ lang = 'en' } = {}) {
+    const body = makeMockEl('body');
+    const topRamPill = makeMockEl('button', 'topRamLivePill');
+    topRamPill.title = 'RAM orig title';
+    const topRamText = makeMockEl('span', 'topRamLiveText');
+    topRamText.textContent = 'RAM · Waiting';
+    const topGpuPill = makeMockEl('button', 'topGpuLivePill');
+    topGpuPill.title = 'GPU orig title';
+    const topGpuText = makeMockEl('span', 'topGpuLiveText');
+    topGpuText.textContent = 'GPU · Waiting';
+    const topCpuPill = makeMockEl('button', 'topCpuLivePill');
+    topCpuPill.title = 'CPU orig title';
+    const topCpuText = makeMockEl('span', 'topCpuLiveText');
+    topCpuText.textContent = 'CPU · Waiting';
+    const statusPill = makeMockEl('span', 'statusPill');
+    statusPill.textContent = 'Ready · Synced';
+    const panelStatusToast = makeMockEl('div', 'panelStatusToast');
+    panelStatusToast.hidden = true;
+    const panelStatusToastText = makeMockEl('span', 'panelStatusToastText');
+
+    const els = new Map([
+      ['topRamLivePill', topRamPill],
+      ['topRamLiveText', topRamText],
+      ['topGpuLivePill', topGpuPill],
+      ['topGpuLiveText', topGpuText],
+      ['topCpuLivePill', topCpuPill],
+      ['topCpuLiveText', topCpuText],
+      ['statusPill', statusPill],
+      ['panelStatusToast', panelStatusToast],
+      ['panelStatusToastText', panelStatusToastText],
+    ]);
+
+    let nextTimerId = 0;
+    const activeTimers = new Map();
+    const scheduled = [];
+    const rendered = [];
+    const appliedTelemetry = [];
+    const appliedHw = [];
+    let wsEpoch = 1;
+    let fetchHandler = async () => ({ ok: false, status: 503, json: async () => ({ ok: false, error: 'down' }) });
+
+    class FakeAbortController {
+      constructor() {
+        this.signal = { aborted: false };
+      }
+      abort() {
+        this.signal.aborted = true;
+      }
+    }
+
+    const ctx = vm.createContext({
+      Object,
+      Array,
+      Set,
+      Map,
+      String,
+      Number,
+      Boolean,
+      Math,
+      Error,
+      Promise,
+      encodeURIComponent,
+      AbortController: FakeAbortController,
+      console: { error() {} },
+      document: {
+        visibilityState: 'visible',
+        body,
+        getElementById: (id) => els.get(id) || null,
+      },
+      setTimeout: (fn, ms) => {
+        const id = ++nextTimerId;
+        activeTimers.set(id, { fn, ms });
+        scheduled.push({ id, ms });
+        return id;
+      },
+      clearTimeout: (id) => {
+        activeTimers.delete(id);
+      },
+      L: (ru, en) => (lang === 'ru' ? ru : en),
+      _refreshAllSeq: 0,
+      _refreshAllAbortCtrl: null,
+      _telemetryPollSeq: 0,
+      _telemetryPollAbortCtrl: null,
+      _loadedPanelSections: new Set(),
+      telemetryPollInFlight: false,
+      telemetryLastSig: '',
+      flashStatusTimer: null,
+      pgStatusToastTimer: null,
+      panelStatusToastTimer: null,
+      _hwLiveTimer: null,
+      _hwLiveInFlight: false,
+      _hwLivePollSeq: 0,
+      _hwLiveAbortCtrl: null,
+      HW_LIVE_POLL_MS: 250,
+      getWsEpochSafe: () => wsEpoch,
+      invalidateInFlightTelemetryPoll() {},
+      computeActiveTelemetrySections: () => ['core'],
+      scheduleTelemetryPoll() {},
+      buildTelemetrySignature: (d) => JSON.stringify(d && d.telemetry ? d.telemetry : {}),
+      ensurePanelSectionsLoaded: async () => null,
+      hwShouldPollLiveFast: () => true,
+      stopHwLivePoll() {},
+      renderPayload(data) {
+        rendered.push(data);
+      },
+      applyLiveTelemetry(data) {
+        appliedTelemetry.push(data);
+      },
+      applyHwLiveFastPayload(data) {
+        appliedHw.push(data);
+      },
+      panelFetch: (url, opts) => fetchHandler(url, opts),
+    });
+
+    vm.runInContext(code, ctx);
+    return {
+      ctx,
+      body,
+      els,
+      activeTimers,
+      scheduled,
+      rendered,
+      appliedTelemetry,
+      appliedHw,
+      setFetchHandler(fn) { fetchHandler = fn; },
+      setWsEpoch(next) { wsEpoch = next; },
+    };
+  }
+
+  // (a) + (b) + (c): Initial refreshAll failures -> backoff 1500 -> 3000 -> 5000, threshold = 3
+  const h1 = makeHarness({ lang: 'ru' });
+  h1.setFetchHandler(async () => { throw new Error('ECONNREFUSED'); });
+
+  await h1.ctx.refreshAll();
+  assert.equal(h1.ctx.__inspect().hydrated, false);
+  assert.equal(h1.ctx.__inspect().errors, 1);
+  assert.equal(h1.ctx.__inspect().reconnecting, false, '1st error must NOT activate reconnecting');
+  assert.equal(h1.body.classList.contains('is-panel-reconnecting'), false);
+  assert.equal(h1.els.get('topRamLiveText').textContent, 'RAM · Waiting', '1st error must preserve pill text');
+  assert.equal(h1.scheduled[0].ms, 1500, '1st retry delay must be 1500ms');
+
+  // AbortError must be ignored and not increment consecutive error count
+  const abortErr = new Error('aborted');
+  abortErr.name = 'AbortError';
+  h1.ctx.reportPanelBackendFailure(abortErr);
+  assert.equal(h1.ctx.__inspect().errors, 1, 'AbortError must not count toward reconnect threshold');
+
+  // 2nd failure -> 3000ms backoff, still below threshold 3
+  await h1.ctx.refreshAll({ silent: true });
+  assert.equal(h1.ctx.__inspect().errors, 2);
+  assert.equal(h1.ctx.__inspect().reconnecting, false, '2nd error must NOT activate reconnecting');
+  assert.equal(h1.scheduled[1].ms, 3000, '2nd retry delay must be 3000ms');
+
+  // 3rd failure -> 5000ms backoff AND activates reconnecting indicator
+  await h1.ctx.refreshAll({ silent: true });
+  assert.equal(h1.ctx.__inspect().errors, 3);
+  assert.equal(h1.ctx.__inspect().reconnecting, true, '3rd error must activate reconnecting state');
+  assert.equal(h1.body.classList.contains('is-panel-reconnecting'), true);
+  assert.equal(h1.els.get('topRamLiveText').textContent, 'RAM · Связь…');
+  assert.equal(h1.els.get('topGpuLiveText').textContent, 'GPU · Связь…');
+  assert.equal(h1.els.get('topCpuLiveText').textContent, 'CPU · Связь…');
+  assert.equal(h1.els.get('topRamLivePill').title, 'Переподключение к серверу панели…');
+  assert.equal(h1.els.get('panelStatusToast').hidden, false);
+  assert.equal(h1.els.get('panelStatusToastText').textContent, 'Переподключение…');
+  assert.equal(h1.els.get('statusPill').textContent, 'Переподключение…');
+  assert.equal(h1.scheduled[h1.scheduled.length - 1].ms, 5000, '3rd retry delay must cap at 5000ms');
+
+  // (d1): HTTP 200 on /api/telemetry while !_initialStateHydrated clears reconnecting and triggers refreshAll({ silent: true })
+  const fetchedUrls = [];
+  h1.setFetchHandler(async (url) => {
+    fetchedUrls.push(url);
+    if (url.startsWith('/api/telemetry')) {
+      return { ok: true, status: 200, json: async () => ({ telemetry: { steps: 3 } }) };
+    }
+    if (url.startsWith('/api/state')) {
+      return { ok: true, status: 200, json: async () => ({ ok: true, state: { panelTheme: 'swiss_mono_light' }, telemetry: { steps: 3 } }) };
+    }
+    return { ok: false, status: 404, json: async () => ({ ok: false }) };
+  });
+  await h1.ctx.pollTelemetryTick();
+  await new Promise((r) => setImmediate(r));
+  assert.ok(fetchedUrls.some((u) => u.startsWith('/api/state')), 'HTTP 200 on /api/telemetry while unhydrated must trigger refreshAll');
+  assert.equal(h1.ctx.__inspect().hydrated, true, 'Recovered refreshAll must mark _initialStateHydrated = true');
+  assert.equal(h1.ctx.__inspect().reconnecting, false, 'Successful backend response must clear reconnecting state');
+  assert.equal(h1.body.classList.contains('is-panel-reconnecting'), false);
+  assert.equal(h1.els.get('panelStatusToast').hidden, true, 'Reconnecting toast must hide after recovery');
+  assert.equal(h1.els.get('topRamLivePill').title, 'RAM orig title', 'Pre-reconnect pill title must be restored');
+  assert.equal(h1.els.get('topRamLiveText').textContent, 'RAM · Waiting', 'Pre-reconnect pill text must be restored on clear');
+  assert.equal(h1.rendered.length, 1);
+
+  // (b2)+(c2): When ALREADY hydrated, 3 errors must NOT overwrite valid RAM/GPU/CPU pills
+  h1.els.get('topRamLiveText').textContent = 'RAM · 420 МБ';
+  h1.els.get('topGpuLiveText').textContent = 'GPU · 4.2 ГБ';
+  h1.els.get('topCpuLiveText').textContent = 'CPU · 8 пот.';
+  h1.setFetchHandler(async () => ({ ok: false, status: 502, json: async () => ({ ok: false }) }));
+  await h1.ctx.pollTelemetryTick();
+  await h1.ctx.pollTelemetryTick();
+  assert.equal(h1.ctx.__inspect().reconnecting, false, '2 errors after hydration must not flip reconnecting');
+  await h1.ctx.pollTelemetryTick();
+  assert.equal(h1.ctx.__inspect().reconnecting, true, '3rd error after hydration must flip reconnecting');
+  assert.equal(h1.els.get('topRamLiveText').textContent, 'RAM · 420 МБ', 'Hydrated RAM pill must NOT be overwritten');
+  assert.equal(h1.els.get('topGpuLiveText').textContent, 'GPU · 4.2 ГБ', 'Hydrated GPU pill must NOT be overwritten');
+  assert.equal(h1.els.get('topCpuLiveText').textContent, 'CPU · 8 пот.', 'Hydrated CPU pill must NOT be overwritten');
+  assert.equal(h1.els.get('panelStatusToast').hidden, false, 'Hydrated reconnect must show unobtrusive toast');
+
+  // (d2): HTTP 200 on /api/hw-live while !_initialStateHydrated clears reconnecting and triggers refreshAll
+  const h2 = makeHarness({ lang: 'en' });
+  h2.setFetchHandler(async () => ({ ok: false, status: 503, json: async () => ({ ok: false }) }));
+  await h2.ctx.pollHwLiveTick();
+  await h2.ctx.pollHwLiveTick();
+  await h2.ctx.pollHwLiveTick();
+  assert.equal(h2.ctx.__inspect().reconnecting, true);
+  assert.equal(h2.els.get('topGpuLiveText').textContent, 'GPU · Sync…');
+  assert.equal(h2.els.get('topGpuLivePill').title, 'Reconnecting to panel server…');
+
+  const h2Urls = [];
+  h2.setFetchHandler(async (url) => {
+    h2Urls.push(url);
+    if (url === '/api/hw-live') {
+      return { ok: true, status: 200, json: async () => ({ ok: true, ram: { active: true } }) };
+    }
+    if (url.startsWith('/api/state')) {
+      return { ok: true, status: 200, json: async () => ({ ok: true, state: { panelFullTab: 'hardware' }, telemetry: {} }) };
+    }
+    return { ok: false, status: 404, json: async () => ({ ok: false }) };
+  });
+  await h2.ctx.pollHwLiveTick();
+  await new Promise((r) => setImmediate(r));
+  assert.ok(h2Urls.some((u) => u.startsWith('/api/state')), 'HTTP 200 on /api/hw-live while unhydrated must trigger refreshAll');
+  assert.equal(h2.ctx.__inspect().hydrated, true);
+  assert.equal(h2.ctx.__inspect().reconnecting, false);
+  assert.equal(h2.appliedHw.length, 1);
+
+  // (e): Stale wsEpoch response in refreshAll must NOT overwrite fresh workspace state
+  const h3 = makeHarness({ lang: 'en' });
+  const slowResp = createDeferred();
+  h3.setFetchHandler(async () => slowResp.promise);
+  const pStale = h3.ctx.refreshAll({ silent: true });
+  h3.setWsEpoch(2);
+  slowResp.resolve({
+    ok: true,
+    status: 200,
+    json: async () => ({ ok: true, activeWorkspace: 'C:\\stale-ws', state: { panelTheme: 'stale' } }),
+  });
+  await pStale;
+  assert.equal(h3.rendered.length, 0, 'Stale wsEpoch response must NEVER call renderPayload');
+  assert.equal(h3.ctx.__inspect().hydrated, false, 'Stale wsEpoch response must NOT mark _initialStateHydrated = true');
+});
+

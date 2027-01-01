@@ -3,7 +3,7 @@
  * @description Shared GPU config, runtime caches/state bag, preemption, live telemetry, and Ollama HTTP client.
  */
 
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
@@ -427,6 +427,156 @@ export function probeNvidiaGpu(force = false, execFn = execFileSync) {
   };
   if (!isCustomExec) gpuRuntime.nvidiaProbeCache = { ts: now, data: fallback };
   return fallback;
+}
+
+let nvidiaProbeAsyncInFlight = null;
+
+function defaultExecFileAsync(cmd, args, opts) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    execFile(cmd, args, opts, (err, stdout) => {
+      if (err) {
+        rejectPromise(err);
+        return;
+      }
+      resolvePromise({ stdout: String(stdout ?? '') });
+    });
+  });
+}
+
+let _defaultNvidiaExecFileAsync = defaultExecFileAsync;
+
+/**
+ * Overrides the default async exec runner used by probeNvidiaGpuAsync (for unit tests only).
+ * @param {Function|null} [fn=null]
+ */
+export function _setNvidiaExecFileAsyncForTest(fn = null) {
+  _defaultNvidiaExecFileAsync = typeof fn === 'function' ? fn : defaultExecFileAsync;
+  nvidiaProbeAsyncInFlight = null;
+}
+
+/**
+ * Non-blocking async NVIDIA GPU probe sharing gpuRuntime.nvidiaProbeCache with probeNvidiaGpu.
+ * Deduplicates concurrent default calls and preserves cached NVIDIA metadata on transient timeouts.
+ * @param {boolean} [force=false]
+ * @param {Function|null} [execFileAsyncFn=null]
+ */
+export async function probeNvidiaGpuAsync(force = false, execFileAsyncFn = null) {
+  const now = Date.now();
+  const isCustomExec = typeof execFileAsyncFn === 'function';
+  const cachedData = gpuRuntime.nvidiaProbeCache.data;
+  const cacheTtlMs = cachedData && cachedData.vendor && cachedData.vendor !== 'nvidia' ? 60_000 : 2000;
+  if (!force && !isCustomExec && cachedData && (now - gpuRuntime.nvidiaProbeCache.ts) < cacheTtlMs) {
+    return cachedData;
+  }
+  if (!force && !isCustomExec && nvidiaProbeAsyncInFlight) {
+    return await nvidiaProbeAsyncInFlight;
+  }
+
+  const runExec = isCustomExec ? execFileAsyncFn : _defaultNvidiaExecFileAsync;
+  const execPromise = (async () => {
+    let lastErr = null;
+    try {
+      const rawRes = await runExec(
+        'nvidia-smi',
+        [
+          '--query-gpu=name,memory.total,memory.used,memory.free,temperature.gpu,utilization.gpu',
+          '--format=csv,noheader,nounits',
+        ],
+        { encoding: 'utf8', timeout: 1500, windowsHide: true }
+      );
+      const rawStdout = typeof rawRes === 'string'
+        ? rawRes
+        : (rawRes && typeof rawRes === 'object' && 'stdout' in rawRes ? rawRes.stdout : '');
+      const out = String(rawStdout ?? '').trim();
+      const lines = out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      let best = null;
+      for (const line of lines) {
+        const candidate = parseNvidiaSmiCsvLine(line);
+        if (!candidate) continue;
+        if (!best || candidate.totalMb > best.totalMb) {
+          best = candidate;
+        }
+      }
+      if (best) {
+        if (!isCustomExec) gpuRuntime.nvidiaProbeCache = { ts: Date.now(), data: best };
+        return best;
+      }
+    } catch (err) {
+      lastErr = err;
+      const isTimeoutOrBusy = Boolean(
+        err &&
+        err.code !== 'ENOENT' &&
+        (err.killed || err.code === 'ETIMEDOUT' || err.signal === 'SIGTERM')
+      );
+      if (isTimeoutOrBusy && !isCustomExec) {
+        if (cachedData && cachedData.vendor === 'nvidia') {
+          const preserved =
+            gpuRuntime.nvidiaProbeCache.data && gpuRuntime.nvidiaProbeCache.data.vendor === 'nvidia'
+              ? gpuRuntime.nvidiaProbeCache.data
+              : cachedData;
+          gpuRuntime.nvidiaProbeCache = { ts: Date.now(), data: preserved };
+          return preserved;
+        }
+        // Cold-boot nvidia-smi timeout: skip sync WMI/PowerShell fallback to avoid blocking event loop; retry after 2s
+        const busyFallback = {
+          available: false,
+          vendor: 'none',
+          isDiscrete: false,
+          backendHint: 'cpu',
+          vramReliable: false,
+          name: 'No discrete GPU detected',
+          totalMb: 0,
+          usedMb: 0,
+          freeMb: 0,
+          tempC: 0,
+          utilPct: 0,
+        };
+        gpuRuntime.nvidiaProbeCache = { ts: Date.now() - (60_000 - 2000), data: busyFallback };
+        return busyFallback;
+      }
+    }
+
+    const anyGpu = isCustomExec
+      ? probeAnyGpu({
+          force: Boolean(force),
+          execProbeFn: () => {
+            throw lastErr || new Error('ENOENT');
+          },
+          nvidiaProbeFn: () => null,
+        })
+      : probeAnyGpu({ force: Boolean(force) });
+    if (anyGpu && anyGpu.vendor && anyGpu.vendor !== 'none') {
+      if (!isCustomExec) gpuRuntime.nvidiaProbeCache = { ts: Date.now(), data: anyGpu };
+      return anyGpu;
+    }
+    const fallback = {
+      available: false,
+      vendor: 'none',
+      isDiscrete: false,
+      backendHint: 'cpu',
+      vramReliable: false,
+      name: 'No discrete GPU detected',
+      totalMb: 0,
+      usedMb: 0,
+      freeMb: 0,
+      tempC: 0,
+      utilPct: 0,
+    };
+    if (!isCustomExec) gpuRuntime.nvidiaProbeCache = { ts: Date.now(), data: fallback };
+    return fallback;
+  })();
+
+  if (!force && !isCustomExec) {
+    nvidiaProbeAsyncInFlight = execPromise;
+    try {
+      return await execPromise;
+    } finally {
+      if (nvidiaProbeAsyncInFlight === execPromise) {
+        nvidiaProbeAsyncInFlight = null;
+      }
+    }
+  }
+  return await execPromise;
 }
 
 const GPU_LIVE_HISTORY_MAX = 60;

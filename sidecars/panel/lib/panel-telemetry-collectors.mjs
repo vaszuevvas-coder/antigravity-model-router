@@ -324,7 +324,9 @@ export async function safeGetGpuStatus(rawOpts = {}) {
       if (autoStartIfOffline && gpuStatusPanelCache.value?.ollama?.installed && !gpuStatusPanelCache.value?.ollama?.running) {
         maybeTriggerSidecarOllamaAutoStart(mod, gpuStatusPanelCache.value, { allowInTests: Boolean(allowAutoStartInTests) });
       }
-      const liveHardware = mod?.probeNvidiaGpu ? mod.probeNvidiaGpu(false) : gpuStatusPanelCache.value.hardware;
+      const liveHardware = typeof mod?.probeNvidiaGpuAsync === 'function'
+        ? await mod.probeNvidiaGpuAsync(false)
+        : (mod?.probeNvidiaGpu ? mod.probeNvidiaGpu(false) : gpuStatusPanelCache.value.hardware);
       const liveActivity = mod?.getGpuLiveActivity ? mod.getGpuLiveActivity({ now }) : gpuStatusPanelCache.value.liveActivity;
       const thermalGuard = mod?.evaluateGpuThermalAndLoadGuard
         ? mod.evaluateGpuThermalAndLoadGuard(liveHardware, { isBackground: true, liveActivity })
@@ -2821,7 +2823,9 @@ export async function collectHwLiveFast(state = {}) {
       void safeGetGpuStatus({ force: false }).catch(() => null);
     }
     const cachedGpu = gpuStatusPanelCache.value || null;
-    const probedHw = mod?.probeNvidiaGpu ? mod.probeNvidiaGpu(false) : (cachedGpu?.hardware || null);
+    const probedHw = typeof mod?.probeNvidiaGpuAsync === 'function'
+      ? await mod.probeNvidiaGpuAsync(false)
+      : (mod?.probeNvidiaGpu ? mod.probeNvidiaGpu(false) : (cachedGpu?.hardware || null));
     const latestPoint = streamSnap.latest || null;
     const hw = probedHw
       ? {

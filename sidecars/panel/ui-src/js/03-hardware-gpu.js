@@ -1522,14 +1522,27 @@
         const fetchOpts = abortCtrl ? { method: 'GET', signal: abortCtrl.signal } : { method: 'GET' };
         const res = await panelFetch('/api/hw-live', fetchOpts);
         if (seq !== _hwLivePollSeq) return;
-        if (res && res.ok && hwShouldPollLiveFast()) {
+        if (res && res.ok) {
+          if (!hwShouldPollLiveFast()) return;
           const data = await res.json();
           if (seq !== _hwLivePollSeq) return;
-          if (data && data.ok && hwShouldPollLiveFast()) {
-            applyHwLiveFastPayload(data);
+          if (data && data.ok) {
+            if (typeof reportPanelBackendSuccess === 'function') {
+              reportPanelBackendSuccess('hw-live');
+            }
+            if (hwShouldPollLiveFast()) {
+              applyHwLiveFastPayload(data);
+            }
+          } else if (typeof reportPanelBackendFailure === 'function') {
+            reportPanelBackendFailure(new Error('Invalid hw-live payload'));
           }
+        } else if (typeof reportPanelBackendFailure === 'function') {
+          reportPanelBackendFailure(new Error('HTTP ' + (res && res.status ? res.status : 0)));
         }
-      } catch {
+      } catch (err) {
+        if (seq === _hwLivePollSeq && (!err || err.name !== 'AbortError') && typeof reportPanelBackendFailure === 'function') {
+          reportPanelBackendFailure(err);
+        }
         // Ignore transient aborts / network errors
       } finally {
         if (seq === _hwLivePollSeq) {
